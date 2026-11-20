@@ -133,7 +133,7 @@ test('the Job saves and publishes changes before posting and skips unchanged lis
   await running;
 });
 
-test('the next poll retries a failed receipt write after dismissal with an unchanged activity list', async () => {
+for (const newerError of [false, true]) test(`the next poll retries a failed receipt write and ${newerError ? 'preserves the newer error' : 'clears the save warning'}`, async () => {
   const fixture = schoolFixture();
   const { schoolLearning } = fixture;
   await schoolLearning.restore();
@@ -150,11 +150,18 @@ test('the next poll retries a failed receipt write after dismissal with an uncha
   await flush();
   assert.equal(saves, 1);
   assert.equal(fixture.files.get('learning'), before);
+  assert.match(schoolLearning.getSnapshot().message, /本机保存失败/);
   schoolLearning.attendanceDismissed({ ids: ['81'] });
   assert.deepEqual(schoolLearning.getSnapshot().rollcalls, []);
+  if (newerError) {
+    fixture.readTerms = () => { throw Error('NETWORK'); };
+    assert.equal(await schoolLearning.refresh(), false);
+    assert.match(schoolLearning.getSnapshot().message, /当前学期读取失败/);
+  }
 
   await fixture.advance(monday(10, 1));
   assert.equal(saves, 2);
+  assert.equal(schoolLearning.getSnapshot().message, newerError ? 'LNT 当前学期读取失败，已保留原数据' : null);
   await fixture.advance(monday(10, 2));
   assert.equal(saves, 2, 'the saved receipt does not cause another write');
   fixture.stop();

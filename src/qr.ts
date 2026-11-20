@@ -63,7 +63,11 @@ export function qrData(rawScanText: string, expectedId: string): unknown {
 }
 export function qrReceipt(httpStatus: number, value: unknown): AttendanceReceipt {
   if (value !== null && (typeof value !== 'object' || Array.isArray(value))) throw Error('INVALID_RESPONSE');
-  return httpStatus === 200 && (value as { status?: unknown } | null)?.status === 'on_call'
-    ? { result: 'success', message: '签到成功' }
-    : { result: 'failed', message: '提交结果未知，请核实本人记录' };
+  const body = value as { status?: unknown; error_code?: unknown } | null;
+  if (httpStatus === 200 && body?.status === 'on_call') return { result: 'success', message: '签到成功' };
+  if (httpStatus >= 400 && httpStatus < 500) {
+    if (body?.error_code === 'rollcall_already_closed') return { result: 'ended', message: '签到已结束' };
+    if (body?.error_code === 'qr_code_expired') return { result: 'failed', message: '二维码已过期，请重新扫描新码' };
+  }
+  return { result: 'failed', message: '提交结果未知，请核实本人记录' };
 }

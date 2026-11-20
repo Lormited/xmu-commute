@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import { AccessibilityInfo, AppState, Platform } from 'react-native';
 import { demoReducer, initialState, type DemoEvent, type DemoState } from './demo-state';
 import { TERM, courseFor, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
-import { createLearning, historyView, todoView, type LearningSnapshot } from './learning';
+import { createLearning, todoView, type LearningSnapshot } from './learning';
 import { clearSchoolReminders, schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders } from './school-reminder-device';
 import { schoolScheduleView } from './schedule';
 
@@ -46,13 +46,16 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     return changed;
   }
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
-  const timetable: ReturnType<typeof schoolScheduleView> = real ? schoolScheduleView(data) : {
+  const { courses, schedule } = data;
+  const timetableDay = new Date(now).setHours(0, 0, 0, 0);
+  const timetable = useMemo<ReturnType<typeof schoolScheduleView>>(() => real ? schoolScheduleView({ courses, schedule }, new Date(timetableDay)) : {
     ...TERM, sessions: preview.load === 'empty' ? [] : sessionsForWeek(TERM.currentWeek), minWeek: 1, periods: periods.map(period => [period[0], period[1]]),
+    weekFor: () => TERM.currentWeek,
     sessionsForWeek: week => preview.load === 'empty' ? [] : sessionsForWeek(week),
     courseFor: id => courseFor(id, preview.longText), weekDays,
-  };
+  }, [real, courses, schedule, timetableDay, preview.load, preview.longText]);
   const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : timetable.currentWeek;
-  const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: data.history.map(historyView), refreshSchedule: data.refreshSchedule, reminders: !!data.account && schoolReminders, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;
+  const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: [], refreshSchedule: data.refreshSchedule, reminders: !!data.account && schoolReminders, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;
   const dispatch = useCallback<Dispatch<DemoEvent>>(event => {
     if (real && event.type === 'week') {
       if (data.schedule) setSelectedWeek({ term: data.schedule.jwTermCode, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, event.week)) });

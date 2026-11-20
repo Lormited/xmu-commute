@@ -134,7 +134,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     JSXM: [...new Set(group.map(row => row.JSXM).filter(Boolean))].join('、'),
   }));
   const anchor = monday(new Date(schedule?.weekAt ?? now.getTime()));
-  const currentWeek = (schedule?.currentWeek ?? 1) + weeksSince(now, anchor);
+  const weekFor = (date: Date) => (schedule?.currentWeek ?? 1) + weeksSince(date, anchor);
   const courseId = (row: SchoolScheduleRow) => String(data.courses.find(course => course.course_code === row.BJDM)?.id ?? 'jw:' + row.BJDM);
   const periods = Array.from({ length: rows.reduce((length, row) => Math.max(length, row.JSJCDM), defaultPeriods.length) },
     (_, index) => defaultPeriods[index] ?? ['', '']);
@@ -146,7 +146,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
   const courseIds = [...new Set([...data.courses.map(course => String(course.id)), ...sessions.map(session => session.courseId)])];
   return {
     sessions, periods,
-    name: schedule?.name ?? '当前学期', currentWeek, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
+    name: schedule?.name ?? '当前学期', currentWeek: weekFor(now), weekFor, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
     sessionsForWeek(week: number): Session[] {
       if (!schedule?.weeks.includes(week)) return [];
       return sessions.filter(session => matchesTeachingWeek(teachingWeeks(session.weeks!), week));

@@ -1,27 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, Text, View, useWindowDimensions, type ScrollViewInstance } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { courseFor, methodLabel } from '@/demo-data';
 import { activeRollcalls } from '@/demo-state';
-import { currentCourseIndex, schoolScheduleView } from '@/schedule';
+import { currentCourseIndex } from '@/schedule';
 import { TodayCourseCard } from '@/today-course-card';
 import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
 
 export default function Today() {
-  const { state, real, data, todayDate, todos: list, login, timetable: savedTimetable, homeRefreshAt } = useDemo();
+  const { state, real, data, todayDate, todos: list, login, timetable, homeRefreshAt } = useDemo();
   const { width } = useWindowDimensions();
   const [{ firstShownAt, previousRefreshAt }] = useState(() => ({ firstShownAt: new Date(), previousRefreshAt: homeRefreshAt }));
   const courseAt = homeRefreshAt && homeRefreshAt !== previousRefreshAt ? homeRefreshAt : firstShownAt;
   const [carouselWidth, setCarouselWidth] = useState(width);
   const carousel = useRef<ScrollViewInstance>(null);
-  const timetable = real ? schoolScheduleView(data, courseAt) : savedTimetable;
-  const today = timetable.sessionsForWeek(timetable.currentWeek).filter(item => item.day === (real ? (courseAt.getDay() + 6) % 7 : 0))
-    .sort((a, b) => a.start - b.start);
+  const { week, today, courseIndex } = useMemo(() => {
+    const week = timetable.weekFor(courseAt);
+    const day = real ? (courseAt.getDay() + 6) % 7 : 0;
+    const today = timetable.sessionsForWeek(week).filter(item => item.day === day).sort((a, b) => a.start - b.start);
+    return { week, today, courseIndex: real ? currentCourseIndex(today, courseAt) : today.length ? 0 : -1 };
+  }, [timetable, courseAt, real]);
   const title = real ? todayDate.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).replace('星期', ' · 星期') : '10月26日 · 星期一';
   const active = real ? data.rollcalls : activeRollcalls(state);
   const cardWidth = Math.min(Math.min(carouselWidth, 440) - 84, 300);
-  const courseIndex = real ? currentCourseIndex(today, courseAt) : today.length ? 0 : -1;
   const courseId = today[courseIndex]?.id;
   const offset = Math.max(0, courseIndex) * (cardWidth + 12);
   const centerCourse = useCallback(() => carousel.current?.scrollTo({ x: offset, animated: false }), [offset]);
@@ -48,7 +50,7 @@ export default function Today() {
         horizontal directionalLockEnabled nestedScrollEnabled bounces overScrollMode="always" showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 12} decelerationRate="fast" contentContainerStyle={{ paddingHorizontal: (carouselWidth - cardWidth) / 2, gap: 12, paddingBottom: 20 }}>
         {today.map(session => {
           const course = timetable.courseFor(session.courseId, session)!;
-          return <Tap key={session.id} label={'查看' + course.title + '课程详情'} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week: timetable.currentWeek } })}>
+          return <Tap key={session.id} label={'查看' + course.title + '课程详情'} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
             <TodayCourseCard session={session} width={cardWidth} />
           </Tap>;
         })}

@@ -151,6 +151,8 @@ function cacheFrom(value: unknown): SavedLearning | { refreshSchedule: boolean; 
     todos: todosFrom({ todo_list: data.todos }), todosAt: data.todosAt, refreshSchedule, rollcalls, attendance, history, historyAt };
 }
 
+const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
+
 export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false) {
   const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, refreshSchedule: false, rollcalls: [], attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, message: null, needsLogin: false };
   let state: LearningSnapshot = { ...empty, ready: false };
@@ -167,7 +169,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   const submissions = new Map<string, { dismissed: boolean; task: Promise<AttendanceReceipt> }>();
   let writing = Promise.resolve();
   let attendanceNeedsSave = false;
-  let operation: Promise<boolean> | null = null;
+  let operation: { task: Promise<boolean>; includesHistory: boolean } | null = null;
   let historyOperation: Promise<boolean> | null = null;
   let restoring: Promise<boolean> | null = null;
   let clearing: Promise<boolean> | null = null;
@@ -186,6 +188,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     await device.save({ version: 1, account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt,
       refreshSchedule, rollcalls: remainingRollcalls(rollcalls, attendance), history, historyAt, attendance });
     attendanceNeedsSave = false;
+    if (state.message === attendanceSaveFailure) publish({ message: null });
   }
   function canNotifyRollcall(id: string) {
     return !Object.hasOwn(state.attendance, id) && !Object.hasOwn(state.pendingAttendance, id) && !submissions.has(id);
@@ -233,7 +236,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       attendanceNeedsSave = true;
       await saveLearning();
     }).catch(() => {
-      if (version === identity) publish({ message: '签到结果已收到，但本机保存失败，请刷新核对' });
+      if (version === identity) publish({ message: attendanceSaveFailure });
     });
   }
   function restore(): Promise<boolean> {
@@ -277,7 +280,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   }
   function update(login: boolean): Promise<boolean> {
     if (clearing || cleanupFailed) return Promise.resolve(false);
-    if (operation && (!login || state.loggingIn)) return operation;
+    if (operation && (!login || state.loggingIn)) return operation.task;
     if (!login && !state.authenticated) return Promise.resolve(false);
     if (!login && historyOperation) return historyOperation.then(() => update(false));
     if (login) { identity++; submissions.clear(); historyOperation = null; publish({ historyRefreshing: false, historyMessage: null }); }
@@ -346,7 +349,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           await saveLearning(next);
           if (!current(version)) return false;
           restoreFailed = false;
-          publish({ ...next, ready: true, needsLogin: false });
+          publish({ ...next, ready: true, needsLogin: false, ...(fullBatch ? { historyMessage: null } : {}) });
           return true;
         });
         writing = saved.then(() => {}, () => {});
@@ -365,7 +368,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (current(version)) { operation = null; publish({ loggingIn: false, refreshing: false }); }
       }
     })();
-    operation = task;
+    operation = { task, includesHistory: fullBatch };
     return task;
   }
   function submitAttendance(id: string, method: Rollcall['method'], valid: boolean, send: (account: Account) => Promise<AttendanceReceipt>): Promise<AttendanceReceipt> {
@@ -402,8 +405,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   }
   function refreshHistory(): Promise<boolean> {
     if (clearing || cleanupFailed) return Promise.resolve(false);
+    if (operation) {
+      const { task, includesHistory } = operation;
+      return task.then(saved => includesHistory && saved ? true : refreshHistory());
+    }
     if (!state.ready) return restore().then(refreshHistory);
-    if (operation) return operation.then(refreshHistory);
     if (historyOperation) return historyOperation;
     if (!state.authenticated) return Promise.resolve(false);
     const { account, courses, todosAt } = state;

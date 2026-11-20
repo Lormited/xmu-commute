@@ -66,15 +66,23 @@ test('default today filtering uses the same UTC+8 date as displayed history', t 
   assert.deepEqual(visibleHistory([item], 'today'), []);
 });
 
-test('login reads every course history and caches the complete batch before publishing or reopening', async () => {
-  const f = fixture(null), started = [], gates = new Map([[3, deferred()], [4, deferred()]]), saving = deferred();
+for (const method of ['login', 'refresh']) test(`${method} shares first-batch history once the complete batch is saved`, async () => {
+  const f = fixture(null, method === 'refresh' ? saved.account : null), started = [], gates = new Map([[3, deferred()], [4, deferred()]]), saving = deferred();
+  if (method === 'refresh') {
+    await f.learning.restore();
+    assert.equal(await f.learning.refreshHistory(), false);
+    assert.ok(f.learning.getSnapshot().historyMessage);
+  }
   const { read, save } = f.device;
   f.device.read = async (action, params) => {
     if (action === 'history') { started.push(params); await gates.get(params.courseId).promise; }
     return read(action, params);
   };
-  f.device.save = async value => { await saving.promise; return save(value); };
-  const pending = f.learning.login(); await tick();
+  let writes = 0, historyFinished = false;
+  f.device.save = async value => { writes++; await saving.promise; return save(value); };
+  const pending = f.learning[method](); await tick();
+  const history = f.learning.refreshHistory();
+  void history.then(() => { historyFinished = true; });
   try {
     assert.deepEqual([...started], [{ courseId: 3, studentId: 42 }, { courseId: 4, studentId: 42 }]);
     assert.equal(f.learning.getSnapshot().authenticated, true);
@@ -90,10 +98,15 @@ test('login reads every course history and caches the complete batch before publ
     assert.deepEqual(f.learning.getSnapshot().history, []); assert.equal(f.stored(), null);
     gates.get(3).resolve(); await tick();
     assert.deepEqual(f.learning.getSnapshot().history, []); assert.equal(f.stored(), null);
+    assert.equal(historyFinished, false);
     saving.resolve(); assert.equal(await pending, true);
+    assert.equal(await history, true);
+    assert.equal(f.calls.filter(([action]) => action === 'history').length, 2);
+    assert.equal(writes, 1);
     const snapshot = f.learning.getSnapshot(), cache = JSON.parse(f.stored());
     assert.deepEqual(snapshot.history.map(item => item.rollcall_id), [12, 11]);
     assert.equal(snapshot.historyAt, 2000);
+    assert.equal(snapshot.historyMessage, null);
     assert.deepEqual(cache.history, snapshot.history);
     assert.equal(cache.todosAt, 2000); assert.equal(cache.coursesAt, 2000); assert.equal(cache.historyAt, 2000);
     assert.equal(cache.scheduleAt, 2000); assert.equal(cache.schedule.rows.length, 1);
@@ -106,6 +119,26 @@ test('login reads every course history and caches the complete batch before publ
     assert.deepEqual(reopened.learning.getSnapshot().history, snapshot.history);
     assert.equal(reopened.learning.getSnapshot().historyAt, 2000);
   } finally { for (const gate of gates.values()) gate.resolve(); saving.resolve(); await pending; }
+});
+
+test('history queries the cached course scope after a first batch fails to save', async () => {
+  const sample = fixture(), saving = deferred();
+  await sample.learning.restore();
+  const { save } = sample.device;
+  let writes = 0;
+  sample.device.save = async value => {
+    if (++writes === 1) { await saving.promise; throw Error('DISK'); }
+    return save(value);
+  };
+  const login = sample.learning.login(); await tick();
+  const history = sample.learning.refreshHistory();
+  saving.resolve();
+  assert.equal(await login, false);
+  assert.equal(await history, true);
+  assert.deepEqual(sample.calls.filter(([action]) => action === 'history').map(([, params]) => params.courseId), [3, 4, 3, 4]);
+  assert.equal(writes, 2);
+  assert.equal(sample.learning.getSnapshot().coursesAt, 1000);
+  assert.deepEqual(JSON.parse(sample.stored()).history.map(item => item.rollcall_id), [12, 11]);
 });
 
 test('session rejection during refresh keeps the saved batch and does not start history queries', async () => {

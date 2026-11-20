@@ -1203,22 +1203,37 @@ test('a school p scan sends one PUT with decoded opaque data and returns the sch
   assert.match(deviceId, /^[0-9a-f-]{36}$/);
 });
 
-test('QR PUT preserves opaque data, shares the session and only accepts HTTP 200 with on_call', async () => {
+test('QR PUT preserves opaque data and only confirmed receipts settle the activity', async () => {
+  const success = { result: 'success', message: '签到成功' };
+  const ended = { result: 'ended', message: '签到已结束' };
+  const expired = { result: 'failed', message: '二维码已过期，请重新扫描新码' };
+  const unknown = { result: 'failed', message: '提交结果未知，请核实本人记录' };
+  const rollcall = { id: 'qr/83', courseId: '3', method: 'qr', time: '', title: '测试扫码活动' };
+  const opaque = '  opaque+/=%25\n码  ';
   for (const [status, body, expected] of [
-    [200, { status: 'on_call' }, 'success'], [200, { success: true }, 'failed'],
-    [201, { status: 'on_call' }, 'failed'], [409, { error_code: 'qr_code_expired' }, 'failed'],
-    [200, '', 'failed'], [200, { status: 'absent' }, 'failed'], [503, { status: 'on_call' }, 'failed'],
+    [200, { status: 'on_call' }, success], [200, { success: true }, unknown], [201, { status: 'on_call' }, unknown],
+    [409, { error_code: 'rollcall_already_closed' }, ended], [409, { error_code: 'qr_code_expired' }, expired],
+    [404, { error_code: 'not_found_qr_rollcall' }, unknown], [409, { errorCode: 'rollcall_already_closed', is_expired: true }, unknown],
+    [200, { error_code: 'rollcall_already_closed' }, unknown], [503, { error_code: 'rollcall_already_closed' }, unknown],
+    [200, '', unknown], [200, { status: 'absent' }, unknown], [503, { status: 'on_call' }, unknown],
   ]) {
-    const f = await boundFixture(); f.handler = async url => response(url, body, status);
-    const receipt = await f.schoolDevice.submitQr('qr/83', '  opaque+/=%25\n码  ', recoveryAccount);
-    assert.equal(receipt.result, expected);
+    const f = await boundFixture(learningFixture({ rollcalls: [rollcall] }));
+    await f.learning.restore();
+    f.handler = async url => response(url, body, status);
+    const receipt = await f.learning.submitQr(rollcall.id, JSON.stringify({ rollcallId: rollcall.id, data: opaque }));
+    assert.deepEqual(receipt, expected);
     const call = f.calls[0], payload = JSON.parse(call.options.body);
     assert.equal(call.url, 'https://lnt.xmu.edu.cn/api/rollcall/qr%2F83/answer_qr_rollcall');
     assert.equal(call.options.method, 'PUT');
     assert.deepEqual(Object.keys(payload).sort(), ['data', 'deviceId']);
-    assert.equal(payload.data, '  opaque+/=%25\n码  ');
+    assert.equal(payload.data, opaque);
     assert.match(payload.deviceId, /^[0-9a-f-]{36}$/);
-    assert.equal(f.calls.length, 1); assert.equal(f.logs.length, 0); assert.deepEqual(f.cacheMoves, []);
+    assert.deepEqual(f.learning.getSnapshot().rollcalls, [rollcall]);
+    f.learning.attendanceDismissed({ ids: [rollcall.id] }); await tick();
+    const remaining = expected.result === 'failed' ? [rollcall] : [];
+    assert.deepEqual(f.learning.getSnapshot().rollcalls, remaining);
+    assert.deepEqual(JSON.parse(f.files.get(cacheName)).learning.rollcalls, remaining);
+    assert.equal(f.calls.length, 1); assert.equal(f.logs.length, 0);
   }
   for (const [kind, code] of [['401', 'AUTH_REQUIRED'], ['redirect', 'AUTH_REQUIRED'], ['html', 'AUTH_REQUIRED'], ['json', 'INVALID_RESPONSE']]) {
     const f = await boundFixture();
@@ -1265,6 +1280,12 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   let preview = demoState.demoReducer(demoState.initialState(), { type: 'scenario', scenario: 'signed-out' });
   const slots = [], navigations = [], focusEffects = [], effects = [];
   const todayEffects = [], todayFocusEffects = [];
+  const derivations = { timetable: 0, history: 0 };
+  const schedule = { ...scheduleModule, schoolScheduleView(...args) {
+    derivations.timetable++;
+    return scheduleModule.schoolScheduleView(...args);
+  } };
+  const learningViews = { todoView, historyView(item) { derivations.history++; return historyView(item); } };
   const todoClock = { now: Date.now(), timer: null, listener: null };
   class TodoDate extends Date {
     constructor(...args) { super(...(args.length ? args : [todoClock.now])); }
@@ -1291,11 +1312,11 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400 }) };
   const provider = loadModule('../src/demo-context.tsx', {
-    react, 'react-native': { ...native, AppState: { addEventListener(_event, listener) {
+    react: { ...react, useMemo: memo }, 'react-native': { ...native, AppState: { addEventListener(_event, listener) {
       todoClock.listener = listener;
       return { remove() { todoClock.listener = null; } };
     } } }, './demo-state': demoState, './demo-data': demoData,
-    './schedule': scheduleModule, './learning': { historyView, todoView }, './school-device': f,
+    './schedule': schedule, './learning': learningViews, './school-device': f,
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null,
       clearSchoolReminders: async () => {}, syncSchoolReminders: async () => remindersEnabled },
   }, { Date: TodoDate,
@@ -1326,9 +1347,9 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   });
   const todayCard = loadModule('../src/today-course-card.tsx', { 'react-native': native, './demo-context': demo, './demo-data': demoData, './ui': ui });
   const pageMocks = { react, 'react-native': native, 'expo-router': { router, useFocusEffect: callback => focusEffects.push(callback) }, '@/demo-context': demo,
-    '@/demo-state': demoState, '@/demo-data': demoData, '@/schedule': scheduleModule, '@/ui': ui,
+    '@/demo-state': demoState, '@/demo-data': demoData, '@/schedule': schedule, '@/ui': ui,
     '@/today-course-card': todayCard };
-  function todayMemo(factory, deps) {
+  function memo(factory, deps) {
     const index = cursor++, slot = slots[index];
     if (!slot || deps.some((value, position) => !Object.is(value, slot.deps[position]))) {
       slots[index] = { deps, value: factory() };
@@ -1336,8 +1357,8 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     return slots[index].value;
   }
   const today = loadModule('../app/(tabs)/index.tsx', { ...pageMocks,
-    react: { ...react, useCallback: (callback, deps) => todayMemo(() => callback, deps),
-      useEffect: (effect, deps) => todayMemo(() => todayEffects.push(effect), deps) },
+    react: { ...react, useMemo: memo, useCallback: (callback, deps) => memo(() => callback, deps),
+      useEffect: (effect, deps) => memo(() => todayEffects.push(effect), deps) },
     'expo-router': { router, useFocusEffect: callback => todayFocusEffects.push(callback) },
   }, {
     Date: TodayDate,
@@ -1352,7 +1373,8 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   }
   const profilePage = loadModule('../app/(tabs)/profile.tsx', pageMocks);
   const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions });
-  const historyPage = loadModule('../app/history.tsx', { ...pageMocks, '@/swipe-pages': { SwipePages: 'SwipePages' } });
+  const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
+    '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions });
   const learningMocks = { 'react-native': native, 'expo-router': { router }, './demo-context': demo,
     './demo-data': demoData, './ui': ui };
@@ -1384,7 +1406,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     return screen.type(screen.props);
   }
   return {
-    navigations, find, todoClock, todayClock,
+    navigations, find, todoClock, todayClock, derivations,
     focusToday() { const cleanups = todayFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     historyPage() { cursor = 30; return historyPage.default(); },
     focusHistory() { focusEffects.at(-1)?.(); },
@@ -1856,9 +1878,14 @@ test('history page entry, toolbar and pull context refresh history independently
   const app = pages(f); app.render(); let screen = app.historyPage();
   f.calls.length = 0; app.focusHistory(); await tick(); app.render();
   assert.equal(f.calls.length, 1); assert.match(f.calls[0].url, /\/course\/3\/student\/42\/rollcalls/);
+  assert.equal(app.derivations.history, 0, 'the provider leaves history formatting to its page');
   screen = app.historyPage();
   let swipe = app.find(screen, props => props?.max === 1);
   const today = app.historyContents(0), all = app.historyContents(1);
+  assert.equal(app.derivations.history, 5, 'both pages reuse the formatted history');
+  const historyRows = app.find(all, props => Array.isArray(props?.children) && props.children.some(item => item?.key === '3:13'));
+  const fixedRecords = historyRows.props.children.map(item => item.key).filter(key => ['3:13', '3:14', '3:15'].includes(key));
+  assert.deepEqual(fixedRecords, ['3:15', '3:13', '3:14']);
   const text = tree => JSON.stringify(tree, (key, value) => key === '_owner' || typeof value === 'function' ? undefined : value);
   assert.doesNotMatch(text(all), /本日课堂|昨日课堂|2026-11-09 08:17 课堂签到|零点课堂|23:59/);
   assert.ok(app.find(today, props => props?.children === course.name), 'the card title is only the course name');
@@ -2080,27 +2107,38 @@ test('today keeps the initial lesson until an ordinary refresh, then uses the ca
   assert.deepEqual(f.calls.slice(requests).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, ...ordinaryPaths].sort());
 });
 
-test('today advances the heading across days on resume and keeps the course card until refresh', async () => {
+test('today reuses its timetable across rollcall changes and keeps the course card across weeks until refresh', async () => {
   const monday = new Date(2026, 10, 16, 9, 30).getTime();
   const row = { WID: 'monday', BJDM: '001-A', KCMC: '周一课程', JASMC: '教室', JSXM: '张老师', XQ: 1, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   const learning = learningFixture({ todosAt: monday,
     schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows: [row] }, scheduleAt: monday });
-  const f = fixture(new Map([[cacheName, cacheEnvelope(learning)]])), app = pages(f);
+  const f = await boundFixture(learning), app = pages(f);
   app.todoClock.now = app.todayClock.now = monday;
   app.render(); app.runStartupEffects(); await tick(); await f.learning.refresh(); app.render();
+  const timetable = app.render().timetable;
+  const builds = app.derivations.timetable;
   const carousel = page => app.find(page, props => props?.horizontal);
   const home = app.today(), scrolls = [];
+  assert.equal(app.derivations.timetable, builds, 'today uses the provider timetable');
   assert.equal(home.props.title, '11月16日 · 星期一');
   assert.ok(app.find(carousel(home), props => props?.label === '查看周一课程课程详情'));
   carousel(home).props.ref.current = { scrollTo: value => scrolls.push(value) };
+  f.handler = async url => url === rollcallsUrl ? response(url, { rollcalls: [{ rollcall_id: 81, course_id: 3, course_title: '测试签到' }] }) : undefined;
+  await f.learning.refreshPendingRollcalls(recoveryAccount, new AbortController().signal, () => true);
+  assert.strictEqual(app.render().timetable, timetable);
+  assert.ok(app.attendanceEntry('测试签到'));
+  assert.equal(app.derivations.timetable, builds, 'a rollcall-only update does not rebuild the timetable');
   const requests = f.calls.length;
 
-  app.todoClock.now = app.todayClock.now = new Date(2026, 10, 17, 9).getTime();
+  app.todoClock.now = app.todayClock.now = new Date(2026, 10, 24, 9).getTime();
   app.todoClock.listener('active');
-  app.render();
+  assert.equal(app.render().timetable.currentWeek, 9);
   const resumed = app.today();
-  assert.equal(resumed.props.title, '11月17日 · 星期二');
-  assert.ok(app.find(carousel(resumed), props => props?.label === '查看周一课程课程详情'));
+  assert.equal(resumed.props.title, '11月24日 · 星期二');
+  const courseCard = app.find(carousel(resumed), props => props?.label === '查看周一课程课程详情');
+  assert.ok(courseCard);
+  courseCard.props.onPress();
+  assert.equal(app.navigations.at(-1)[1].params.week, 8);
   assert.deepEqual(scrolls, [], 'the date change does not recenter the carousel');
   assert.equal(f.calls.length, requests);
 });

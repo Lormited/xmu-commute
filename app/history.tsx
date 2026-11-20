@@ -1,8 +1,9 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { Text, View } from 'react-native';
 import { useDemo } from '@/demo-context';
-import { DEMO_DAY, historyLabel, visibleHistory } from '@/demo-data';
+import { DEMO_DAY, historyDate, historyLabel, visibleHistory } from '@/demo-data';
+import { historyView } from '@/learning';
 import { Badge, Screen, Glass, ResourceBlock, Segments, StateCard, s } from '@/ui';
 import { SwipePages } from '@/swipe-pages';
 export default function History() {
@@ -11,10 +12,13 @@ export default function History() {
     if (real && data.ready && data.authenticated) refreshHistory();
   }, [real, data.ready, data.authenticated, refreshHistory]));
   const [page, setPage] = useState(0);
+  const schoolHistory = useMemo(() => real ? data.history.map(historyView) : [], [real, data.history]);
+  const day = real ? historyDate() : DEMO_DAY;
+  const today = useMemo(() => schoolHistory.filter(item => item.date === day), [schoolHistory, day]);
   return <Screen back scroll={false} title="历史签到" resource="history">
     <View style={{ marginHorizontal: 24, marginBottom: 18 }}><Segments labels={['当日', '全部']} index={page} onChange={setPage} /></View>
     <SwipePages index={page} max={1} onChange={setPage}>{index => {
-      const items = visibleHistory(state.history, index === 0 ? 'today' : 'all', real ? undefined : DEMO_DAY);
+      const items = real ? (index === 0 ? today : schoolHistory) : visibleHistory(state.history, index === 0 ? 'today' : 'all', DEMO_DAY);
       return <ResourceBlock resource="history" emptyTitle="暂无签到记录">
       <View style={{ marginHorizontal: 24, gap: 14 }}>
         {items.length ? items.map(item => <Glass key={item.id} style={{ padding: 20, gap: 12 }}>
