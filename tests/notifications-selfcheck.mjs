@@ -678,7 +678,7 @@ for (const [action, stop] of [
 }
 
 test('cold and warm taps wait for local readiness and open the given ID even when signed out', async () => {
-  const makeResponse = (identifier, data) => ({ actionIdentifier: 'default', notification: { request: { identifier, content: { data } } } });
+  const makeResponse = (identifier, data, date = monday(10)) => ({ actionIdentifier: 'default', notification: { date, request: { identifier, content: { data } } } });
   const cold = makeResponse('cold', { source: 'school', rollcallId: '81' });
   let last = cold, listener, cleanup, cleared = 0, removed = 0, ready = false, key;
   const routes = [];
@@ -699,17 +699,25 @@ test('cold and warm taps wait for local readiness and open the given ID even whe
   assert.equal(listener, undefined);
   ready = true;
   bridge.AttendanceNotificationBridge(); await flush();
-  listener(cold); await flush();
+  listener(structuredClone(cold)); await flush();
   assert.deepEqual(routes.map(route => route.params.id), ['81']);
   assert.equal(cleared, 1);
   listener(last = makeResponse('foreign', { source: 'other', rollcallId: '82' })); await flush();
   listener(last = makeResponse('legacy', { source: 'school' })); await flush();
-  listener(last = makeResponse('ended', { source: 'school', rollcallId: '99' }));
-  assert.equal(last, null, 'the handled response is cleared before the next event can arrive');
-  assert.deepEqual(routes.map(route => [route.pathname, route.params.id]), [['/attendance', '81'], ['/attendance', '99']]);
+  const data = { source: 'school', rollcallId: '99' };
+  const original = makeResponse('ended', data);
+  const reposted = makeResponse('ended', data, monday(10, 1));
+  last = reposted;
+  listener(original);
+  const afterOriginal = last;
+  listener(reposted);
+  listener(structuredClone(reposted));
+  assert.deepEqual(routes.map(route => [route.pathname, route.params.id]), [['/attendance', '81'], ['/attendance', '99'], ['/attendance', '99']]);
+  assert.equal(afterOriginal, reposted, 'an older response does not clear a newer delivery with the same identifier');
+  assert.equal(last, null, 'the handled reposted response is cleared');
   assert.equal(cleared, 4);
   cleanup();
   assert.equal(removed, 1);
   listener(makeResponse('after-cleanup', { source: 'school', rollcallId: '100' })); await flush();
-  assert.equal(routes.length, 2);
+  assert.equal(routes.length, 3);
 });

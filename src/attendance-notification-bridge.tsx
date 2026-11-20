@@ -16,15 +16,17 @@ export function AttendanceNotificationBridge() {
       const seen = new Set<string>();
       function handle(response: NotificationResponse | null) {
         if (!active || response?.actionIdentifier !== api.DEFAULT_ACTION_IDENTIFIER) return;
-        const { identifier, content: { data } } = response.notification.request;
-        if (seen.has(identifier)) return;
-        seen.add(identifier);
+        const { date, request: { identifier, content: { data } } } = response.notification;
+        const key = `${identifier}:${date}`;
+        if (seen.has(key)) return;
+        seen.add(key);
         const { source, rollcallId } = data ?? {};
         try {
           if (source === 'school' && typeof rollcallId === 'string' && rollcallId.trim()) {
             router.push({ pathname: '/attendance', params: { id: rollcallId } });
           }
-          if (active && api.getLastNotificationResponse()?.notification.request.identifier === identifier) {
+          const latest = active ? api.getLastNotificationResponse()?.notification : undefined;
+          if (latest?.request.identifier === identifier && latest.date === date) {
             api.clearLastNotificationResponse();
           }
         } catch {}
