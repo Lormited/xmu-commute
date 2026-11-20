@@ -345,7 +345,7 @@ async function authenticate(version: number) {
     active = session;
     restored = true;
     sessionFailure = 'AUTH_REQUIRED';
-    return { account, raw: learning && JSON.stringify(learning) };
+    return { account, learning };
   } catch (cause) {
     const { code: rawCode, httpStatus, nativeCode } = (cause as { code?: string; httpStatus?: number; nativeCode?: number }) ?? {};
     // Only known codes and numeric statuses may leave the authentication boundary.
@@ -475,11 +475,10 @@ export const schoolDevice: SchoolDevice = {
       }
       restored = true;
     }
-    return { raw: learning && JSON.stringify(learning), account: active?.account ?? null };
+    return { learning, account: active?.account ?? null };
   },
-  async save(value) {
+  async save(learning) {
     await persistCache(previous => {
-      const learning = JSON.parse(value) as CachedLearning;
       if (learning?.version !== 1) throw fail('INVALID_CACHE');
       const account = learningAccount(learning);
       if (account) {

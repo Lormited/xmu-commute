@@ -31,6 +31,7 @@ export default function Attendance() {
   const locationRequest = useRef<{ cancelled: boolean } | null>(null);
   const overlay = Platform.OS === 'web';
   const busy = phase === 'submitting' || phase === 'locating';
+  const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
   const eligible = canAttend(state, rollcallId) && (!real || (data.authenticated && !data.loggingIn));
   const method = rollcall?.method ?? 'number';
   const panelHeight = method === 'number' ? phase === 'failed' ? 316 : 256 : 408;
@@ -130,12 +131,12 @@ export default function Attendance() {
   return <View style={overlay ? [a.root, a.overlay] : { height: panelHeight + 12, backgroundColor: '#fcf8fc' }}>
     {overlay && <Tap label="关闭签到遮罩" onPress={close} style={StyleSheet.absoluteFill} />}
     <View accessibilityViewIsModal role={overlay ? 'dialog' : undefined} style={[a.panel, { height: panelHeight, maxHeight: overlay ? '88%' : undefined, borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden', paddingTop: 8, paddingBottom: overlay ? Math.max(insets.bottom, 12) : 12 }]}>
-      <View style={a.header}><Text accessibilityRole="header" style={a.course}>{rollcall ? rollcall.title ?? courseFor(rollcall.courseId, state.longText)?.title ?? '签到活动' : '签到不可用'}</Text><Tap label="关闭签到" onPress={close} style={s.iconButton}><Icon name="close" size={21} /></Tap></View>
+      <View style={a.header}><Text accessibilityRole="header" style={a.course}>{rollcall ? rollcall.title ?? courseFor(rollcall.courseId, state.longText)?.title ?? '签到活动' : receiptTitle ?? '签到不可用'}</Text><Tap label="关闭签到" onPress={close} style={s.iconButton}><Icon name="close" size={21} /></Tap></View>
       <ScrollView bounces alwaysBounceVertical overScrollMode="always" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={a.content}>
         {phase === 'success' || busy ? <View accessibilityLiveRegion="polite" style={a.result}>
           <AttendanceMark success={phase === 'success'} />
-          <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? real ? message || '签到成功' : '签到成功（模拟）' : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
-        </View> : phase === 'ended' ? <View style={a.result}><Icon name="time-outline" size={34} /><Text style={s.rowLabel}>{message || '签到已结束'}</Text></View>
+          <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? real ? message || receiptTitle : '签到成功（模拟）' : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
+        </View> : phase === 'ended' ? <View style={a.result}><Icon name="time-outline" size={34} /><Text style={s.rowLabel}>{message || receiptTitle}</Text></View>
         : phase === 'failed' ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text accessibilityRole="alert" style={[s.rowLabel, { textAlign: 'center' }]}>{message || (method === 'number' && code !== DEMO_CODE ? '签到码不正确' : '签到失败，请重试')}</Text><Button secondary label={eligible ? '重新签到' : '返回'} onPress={eligible ? resetInput : close} /></View>
         : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>{real && data.needsLogin ? '学校登录失效，请重新登录' : '签到不可用，请刷新后重试'}</Text><Button secondary label="返回" onPress={close} /></View>
         : method === 'number' ? <>

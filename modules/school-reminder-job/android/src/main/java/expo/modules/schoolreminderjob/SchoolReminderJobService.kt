@@ -148,6 +148,7 @@ class SchoolReminderJobService : JobService() {
     private const val TASK_NAME = "SchoolReminderJob"
     private const val JOB_ID = 0x584D5509
     private const val GENERATION = "generation"
+    private const val SCHEDULED_AT = "scheduledAt"
     @Volatile private var current: Run? = null
     private var executing: Run? = null
     internal val stopListeners = CopyOnWriteArraySet<(String) -> Unit>()
@@ -178,14 +179,22 @@ class SchoolReminderJobService : JobService() {
 
     private fun enqueue(context: Context, at: Double) {
       require(at in -8.64e15..8.64e15 && at % 1.0 == 0.0) { "Expected an absolute Unix timestamp in milliseconds" }
-      val extras = PersistableBundle().apply { putString(GENERATION, UUID.randomUUID().toString()) }
+      val scheduledAt = at.toLong()
+      val now = System.currentTimeMillis()
+      val scheduler = scheduler(context)
+      if (current == null && scheduledAt > now &&
+        scheduler.getPendingJob(JOB_ID)?.extras?.getLong(SCHEDULED_AT, Long.MIN_VALUE) == scheduledAt) return
+      val extras = PersistableBundle().apply {
+        putString(GENERATION, UUID.randomUUID().toString())
+        putLong(SCHEDULED_AT, scheduledAt)
+      }
       val job = JobInfo.Builder(JOB_ID, ComponentName(context, SchoolReminderJobService::class.java))
         .setPersisted(true)
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-        .setMinimumLatency((at.toLong() - System.currentTimeMillis()).coerceAtLeast(0L))
+        .setMinimumLatency((scheduledAt - now).coerceAtLeast(0L))
         .setExtras(extras)
         .build()
-      check(scheduler(context).schedule(job) == JobScheduler.RESULT_SUCCESS) { "Could not schedule the reminder Job" }
+      check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS) { "Could not schedule the reminder Job" }
     }
   }
 }

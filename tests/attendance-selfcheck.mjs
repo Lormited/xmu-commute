@@ -273,8 +273,8 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
     { rollcall_id: 82, course_id: 301, course_title: '同课另一个活动', is_number: true },
   ];
   const device = {
-    load: async () => ({ raw: null, account: null }), save: async () => {}, clear: async () => {},
-    authenticate: async () => ({ raw: null, account: { lntId: 42, studentNumber: '001234', name: '' } }),
+    load: async () => ({ learning: null, account: null }), save: async () => {}, clear: async () => {},
+    authenticate: async () => ({ learning: null, account: { lntId: 42, studentNumber: '001234', name: '' } }),
     read: async action => ({
       todos: { todo_list: [] }, rollcalls: { rollcalls: activities },
       lntTerms: { semesters: [{ id: 9, name: 'LNT 当前学期', is_active: true }] },
@@ -350,18 +350,19 @@ test('a notification preserves the unfinished underlying code when the second sh
   assert.deepEqual(a.state.attendance, { '81': 'success', '82': 'success' });
 });
 
-test('a notification shows the saved receipt after the Job removes its activity', async () => {
-  const { app, learning, answers, device } = await realScreen();
+for (const [result, title] of [['success', '签到成功'], ['ended', '签到已结束']]) test(`a notification shows the saved ${result} receipt and title after the Job removes its activity`, async () => {
+  const { app, learning, answers, device } = await realScreen(async () => ({ result, message: title }));
   let saved;
-  device.save = async value => { saved = JSON.parse(value); };
+  device.save = async value => { saved = value; };
   app.enter('0206'); await app.flush(); app.nativeDismiss();
   const read = device.read;
   device.read = action => action === 'rollcalls' ? Promise.resolve({ rollcalls: [] }) : read(action);
   await learning.refreshPendingRollcalls(learning.getSnapshot().account, new AbortController().signal, () => true);
   assert.deepEqual(saved.rollcalls, []);
-  assert.equal(saved.attendance['81'], 'success');
+  assert.equal(saved.attendance['81'], result);
   const reopened = await notificationScreen(app, learning, '81');
-  assert.ok(reopened.find(node => node.type === 'Text' && node.props.children === '签到成功'));
+  assert.equal(reopened.find(node => node.type === 'Text' && node.props.accessibilityRole === 'header').props.children, title);
+  assert.ok(reopened.find(node => node.type === 'Text' && node.props.accessibilityRole !== 'header' && node.props.children === title));
   assert.equal(reopened.find(node => node.type === 'TextInput'), undefined);
   assert.equal(answers.length, 1);
 });
@@ -403,7 +404,7 @@ for (const timing of ['before', 'after']) test('native exit settles a refreshed-
   if (timing === 'after') { resolveReceipt({ result: 'success', message: '学校确认签到成功' }); await app.flush(); }
   assert.deepEqual(learning.getSnapshot().pendingAttendance, {});
   assert.equal(learning.getSnapshot().attendance['81'], 'success');
-  assert.equal(JSON.parse(saved).attendance['81'], 'success', 'confirmed results remain cached');
+  assert.equal(saved.attendance['81'], 'success', 'confirmed results remain cached');
   assert.equal(answers.length, 1, 'closing cannot retry a school submission');
 });
 

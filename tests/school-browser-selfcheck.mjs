@@ -200,10 +200,9 @@ test('unsupported top-level cache versions reach the invalid-cache path without 
 
 test('current learning data loads without an authenticated school session or network request', async () => {
   const learning = learningFixture();
-  const raw = JSON.stringify(learning);
   const f = fixture(new Map([[cacheName, cacheEnvelope(learning)]]));
   const loaded = await f.schoolDevice.load();
-  assert.equal(loaded.raw, raw);
+  assert.deepEqual(loaded.learning, learning);
   assert.equal(loaded.account, null);
   await f.learning.restore();
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
@@ -220,12 +219,13 @@ test('a current learning cache keeps its data and gains a durable session on man
   assert.equal(f.learning.getSnapshot().needsLogin, true);
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
   const login = f.schoolDevice.authenticate();
-  await authorize(f); await initialize(f); await login;
+  await authorize(f); await initialize(f);
+  assert.deepEqual(structuredClone((await login).learning), learning);
   const reopened = fixture(files);
   const loaded = await reopened.schoolDevice.load();
   assert.deepEqual(loaded.account && JSON.parse(JSON.stringify(loaded.account)), recoveryAccount);
-  assert.deepEqual(JSON.parse(loaded.raw), learning);
-  assert.doesNotMatch(loaded.raw, /manual-lnt|web-ids/);
+  assert.deepEqual(loaded.learning, learning);
+  assert.doesNotMatch(JSON.stringify(loaded.learning), /manual-lnt|web-ids/);
   await reopened.schoolDevice.read('todos');
   assert.match(requestCookie(reopened.calls[0]), /lnt_session=manual-lnt/);
   assert.deepEqual([...files.keys()], ['school-learning.json']);
@@ -234,11 +234,10 @@ test('a current learning cache keeps its data and gains a durable session on man
 test('pre-login preferences round-trip in a v3 envelope with a null session', async () => {
   const f = fixture();
   const preferences = { version: 1, refreshSchedule: true };
-  const raw = JSON.stringify(preferences);
-  await f.schoolDevice.save(raw);
+  await f.schoolDevice.save(preferences);
   assert.deepEqual(JSON.parse(f.files.get(cacheName)), { version: 3, learning: preferences, session: null });
   const loaded = await fixture(f.files).schoolDevice.load();
-  assert.equal(loaded.raw, raw);
+  assert.deepEqual(loaded.learning, preferences);
   assert.equal(loaded.account, null);
 });
 
@@ -249,7 +248,7 @@ test('the device rejects wrong-account reads, submissions and saves, and never r
   const learning = learningFixture({ account: other });
   await assert.rejects(f.schoolDevice.read('todos', undefined, other), { code: 'AUTH_REQUIRED' });
   await assert.rejects(f.schoolDevice.answerNumber('81', '0007', other), { code: 'AUTH_REQUIRED' });
-  await assert.rejects(f.schoolDevice.save(JSON.stringify(learning)), { code: 'AUTH_REQUIRED' });
+  await assert.rejects(f.schoolDevice.save(learning), { code: 'AUTH_REQUIRED' });
   assert.deepEqual(f.calls, []);
   assert.equal(f.files.get(cacheName), previous);
   const reopened = fixture(new Map([[cacheName, cacheEnvelope(learning, savedSession(f))]]));
@@ -269,7 +268,7 @@ test('overlapping learning and cookie writes preserve the latest data and sessio
     f.handler = async url => response(url, { todo_list: [todo] }, 200, 'application/json', [
       ['Set-Cookie', 'lnt_session=rotated-lnt; Path=/; Secure'],
     ]);
-    const save = () => f.schoolDevice.save(JSON.stringify(learning));
+    const save = () => f.schoolDevice.save(learning);
     const rotate = () => f.schoolDevice.read('todos');
     const first = (cookiesFirst ? rotate : save)();
     await committing.promise;
@@ -280,7 +279,7 @@ test('overlapping learning and cookie writes preserve the latest data and sessio
     assert.deepEqual(f.cacheMoves, [cacheName, cacheName]);
     assert.deepEqual([...f.files.keys()], [cacheName]);
     const reopened = fixture(f.files);
-    assert.deepEqual(JSON.parse((await reopened.schoolDevice.load()).raw), learning);
+    assert.deepEqual((await reopened.schoolDevice.load()).learning, learning);
     await reopened.schoolDevice.read('todos');
     assert.equal(requestCookie(reopened.calls[0]), 'lnt_session=rotated-lnt');
   }
@@ -469,7 +468,7 @@ test('failed renewal or an expired retry keeps the confirmed learning batch', as
     assert.equal(f.learning.getSnapshot().historyAt, before.historyAt);
     if (replayed) {
       const loaded = await fixture(f.files).schoolDevice.load();
-      assert.deepEqual(JSON.parse(loaded.raw), cache);
+      assert.deepEqual(loaded.learning, cache);
       assert.match(requestCookie(f.calls.filter(call => call.url.includes(target)).at(-1)), /lnt_session=renewed/);
       const app = pages(f);
       app.render();
@@ -706,7 +705,7 @@ test('two-site login saves the verified session before success and the first tim
   const stored = savedSession(f);
   assert.deepEqual(JSON.parse(authorized.cache), { version: 3, learning: null, session: stored });
   const sessionOnly = await fixture(new Map([[cacheName, authorized.cache]])).schoolDevice.load();
-  assert.equal(sessionOnly.raw, null);
+  assert.equal(sessionOnly.learning, null);
   assert.deepEqual({ ...sessionOnly.account }, recoveryAccount);
   assert.deepEqual(stored.account, recoveryAccount);
   assert.equal(CookieJar.deserializeSync(stored.cookies).getCookieStringSync(lntRoot), 'lnt_session=manual-lnt');
@@ -714,14 +713,13 @@ test('two-site login saves the verified session before success and the first tim
   assert.equal(f.learning.getSnapshot().account.studentNumber, '001234');
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
   const saved = f.files.get('school-learning.json');
-  const { raw } = await f.schoolDevice.load();
-  const learning = JSON.parse(raw);
+  const { learning } = await f.schoolDevice.load();
   assert.equal(learning.version, 1);
   assert.deepEqual(learning.account, recoveryAccount);
   assert.deepEqual(learning.history, []);
   assert.equal(learning.historyAt, learning.todosAt);
   assert.doesNotMatch(saved, /single-code|access-token|code_verifier/);
-  assert.doesNotMatch(raw, /manual-lnt|web-(lnt|ids|identity|mobile|jw)|TGC|JSESSIONID|cookies/i);
+  assert.doesNotMatch(JSON.stringify(learning), /manual-lnt|web-(lnt|ids|identity|mobile|jw)|TGC|JSESSIONID|cookies/i);
   const reopened = fixture(f.files); await reopened.learning.restore();
   assert.deepEqual(reopened.learning.getSnapshot().todos, [todo]);
   assert.equal(reopened.learning.getSnapshot().authenticated, true);
@@ -869,15 +867,15 @@ test('callback validation is centralized and stale pages cannot complete a later
 });
 test('failed file replacement keeps the old cache and removes temporary data', async () => {
   const previous = { version: 1, refreshSchedule: false };
-  const replacement = JSON.stringify({ version: 1, refreshSchedule: true });
+  const replacement = { version: 1, refreshSchedule: true };
   const f = fixture(new Map([[cacheName, cacheEnvelope(previous)]]));
   f.failMove = true;
   await assert.rejects(f.schoolDevice.save(replacement), { code: 'CACHE_STORAGE' });
   assert.equal(f.files.get(cacheName), cacheEnvelope(previous));
-  assert.equal((await f.schoolDevice.load()).raw, JSON.stringify(previous));
+  assert.deepEqual((await f.schoolDevice.load()).learning, previous);
   assert.equal(f.files.has('school-learning.tmp'), false);
   f.failMove = false; await f.schoolDevice.save(replacement);
-  assert.equal((await f.schoolDevice.load()).raw, replacement);
+  assert.deepEqual((await f.schoolDevice.load()).learning, replacement);
 });
 test('the existing settings cleanup clears an invalid cache and enables official login', async () => {
   const f = fixture(new Map([[cacheName, '{invalid-json']])), app = pages(f);
@@ -987,7 +985,7 @@ test('manual login replaces the session and keeps learning or preferences only f
     const expected = keepBatch ? { ...oldLearning, account } : keepPreference ? preferences : null;
     assert.deepEqual(JSON.parse(f.files.get(cacheName)).learning, expected);
     assert.equal(CookieJar.deserializeSync(savedSession(f).cookies).getCookieStringSync(lntRoot), 'lnt_session=manual-lnt');
-    if (lntId !== recoveryAccount.lntId) await assert.rejects(f.schoolDevice.save(JSON.stringify(oldLearning)), { code: 'AUTH_REQUIRED' });
+    if (lntId !== recoveryAccount.lntId) await assert.rejects(f.schoolDevice.save(oldLearning), { code: 'AUTH_REQUIRED' });
     await reopened.learning.restore();
     assert.deepEqual({ ...reopened.learning.getSnapshot().account }, account);
     if (!keepBatch) {
@@ -1254,7 +1252,7 @@ test('logout drains late requests before removing both sessions; pending logout 
     await assert.rejects(broken.schoolDevice.authenticate(), { code: 'CLEANUP_REQUIRED' });
     const reopened = fixture(broken.files);
     const loaded = await reopened.schoolDevice.load();
-    assert.equal(loaded.raw, null);
+    assert.equal(loaded.learning, null);
     assert.equal(loaded.account, null);
     assert.equal(reopened.files.size, 0);
     assert.deepEqual(reopened.cookieCalls, ['clearAllStores']);

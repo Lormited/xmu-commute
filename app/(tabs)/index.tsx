@@ -19,7 +19,7 @@ export default function Today() {
   const today = timetable.sessionsForWeek(timetable.currentWeek).filter(item => item.day === (real ? (courseAt.getDay() + 6) % 7 : 0))
     .sort((a, b) => a.start - b.start);
   const title = real ? todayDate.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).replace('星期', ' · 星期') : '10月26日 · 星期一';
-  const active = activeRollcalls(state);
+  const active = real ? data.rollcalls : activeRollcalls(state);
   const cardWidth = Math.min(Math.min(carouselWidth, 440) - 84, 300);
   const courseIndex = real ? currentCourseIndex(today, courseAt) : today.length ? 0 : -1;
   const courseId = today[courseIndex]?.id;

@@ -29,10 +29,10 @@ export type LearningSnapshot = {
   authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; message: string | null; needsLogin: boolean;
 };
 export type SchoolDevice = {
-  load(): Promise<{ raw: string | null; account: Account | null }>;
-  save(value: string): Promise<void>;
+  load(): Promise<{ learning: unknown; account: Account | null }>;
+  save(learning: SavedLearning | { version: 1; refreshSchedule: boolean; account?: never }): Promise<void>;
   clear(): Promise<void>;
-  authenticate(): Promise<{ raw: string | null; account: Account }>;
+  authenticate(): Promise<{ learning: unknown; account: Account }>;
   read(action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms' | 'jwWeek' | 'courses' | 'history' | 'jwSchedule', params?: { semesterId?: number; jwTermCode?: string; courseId?: number; studentId?: number; studentNumber?: string }, account?: Account, signal?: AbortSignal): Promise<unknown>;
   answerNumber(rollcallId: string, numberCode: string, account: Account): Promise<AttendanceReceipt>;
   submitLocation(rollcallId: string, position: Position, account: Account): Promise<AttendanceReceipt>;
@@ -102,6 +102,8 @@ function historyFrom(value: unknown, course: SchoolCourse): SchoolHistory[] {
   return list.map(item => ({ ...item, course_id: course.id, course_name: course.name, student_status_detail: item.student_status_detail ?? null }));
 }
 const sortHistory = (items: SchoolHistory[]) => items.sort((a, b) => Date.parse(b.rollcall_time) - Date.parse(a.rollcall_time));
+const remainingRollcalls = (rollcalls: Rollcall[], attendance: CompletedAttendance) =>
+  rollcalls.filter(({ id }) => !Object.hasOwn(attendance, id));
 type SavedLearning = { version: 1; account: Account; todos: SchoolTodo[]; todosAt: number;
   term: SchoolTerm; courses: SchoolCourse[]; coursesAt: number; schedule: SchoolSchedule | null; scheduleAt: number | null; refreshSchedule: boolean; rollcalls: Rollcall[]; attendance: CompletedAttendance; history: SchoolHistory[]; historyAt: number | null };
 const loginFailures: Record<string, string> = {
@@ -114,8 +116,9 @@ const loginFailures: Record<string, string> = {
   lnt: 'LNT 登录失败，请重试',
   flush: '登录状态保存失败，请重新登录',
 };
-function cacheFrom(raw: string): SavedLearning | { refreshSchedule: boolean; account?: never } {
-  const data = JSON.parse(raw) as SavedLearning;
+function cacheFrom(value: unknown): SavedLearning | { refreshSchedule: boolean; account?: never } | null {
+  if (value === null) return null;
+  const data = value as SavedLearning;
   if (data?.version !== 1 || typeof data.refreshSchedule !== 'boolean') throw Error('INVALID_CACHE');
   const { account, term, schedule: cachedSchedule, scheduleAt, historyAt, rollcalls, attendance, refreshSchedule } = data;
   if (!Object.hasOwn(data, 'account') && Object.keys(data).length === 2) return { refreshSchedule };
@@ -152,13 +155,18 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, refreshSchedule: false, rollcalls: [], attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, message: null, needsLogin: false };
   let state: LearningSnapshot = { ...empty, ready: false };
   const listeners = new Set<() => void>();
-  const publish = (patch: Partial<LearningSnapshot>) => { state = { ...state, ...patch }; listeners.forEach(listener => listener()); };
+  const publish = (patch: Partial<LearningSnapshot>) => {
+    state = { ...state, ...patch };
+    if (patch.rollcalls || patch.attendance) state.rollcalls = remainingRollcalls(state.rollcalls, state.attendance);
+    listeners.forEach(listener => listener());
+  };
   let generation = 0;
   let identity = 0;
   let pollRevision = 0;
   let foregroundRollcalls: { identity: number; accountId: number; result: Promise<Rollcall[]> } | undefined;
   const submissions = new Map<string, { dismissed: boolean; task: Promise<AttendanceReceipt> }>();
   let writing = Promise.resolve();
+  let attendanceNeedsSave = false;
   let operation: Promise<boolean> | null = null;
   let historyOperation: Promise<boolean> | null = null;
   let restoring: Promise<boolean> | null = null;
@@ -171,10 +179,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     publish({ authenticated: false, needsLogin: true, refreshing: false, historyRefreshing: false, message });
   }
   const completed = () => ({ ...state.attendance, ...state.pendingAttendance });
-  function saveLearning(changes: Partial<SavedLearning> = {}) {
-    const { account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt, refreshSchedule, rollcalls, history, historyAt } = state;
-    return device.save(JSON.stringify({ version: 1, account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt,
-      refreshSchedule, rollcalls, history, historyAt, attendance: completed(), ...changes }));
+  async function saveLearning(changes: Partial<SavedLearning> = {}) {
+    const { account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt, refreshSchedule, rollcalls, history, historyAt } = { ...state, ...changes };
+    if (!account || !term || todosAt === null || coursesAt === null) throw Error('INVALID_CACHE');
+    const attendance = completed();
+    await device.save({ version: 1, account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt,
+      refreshSchedule, rollcalls: remainingRollcalls(rollcalls, attendance), history, historyAt, attendance });
+    attendanceNeedsSave = false;
   }
   function canNotifyRollcall(id: string) {
     return !Object.hasOwn(state.attendance, id) && !Object.hasOwn(state.pendingAttendance, id) && !submissions.has(id);
@@ -198,19 +209,19 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     }
     const saved = writing.then(async () => {
       if (!valid() || !sameSession() || state.todosAt === null) return [];
-      const rollcalls = activities.filter(({ id }) => !Object.hasOwn(state.attendance, id));
+      const rollcalls = remainingRollcalls(activities, state.attendance);
       const unchanged = rollcalls.length === state.rollcalls.length && rollcalls.every((activity, index) => {
         const previous = state.rollcalls[index];
         return activity.id === previous.id && activity.courseId === previous.courseId && activity.method === previous.method
           && activity.time === previous.time && activity.title === previous.title;
       });
-      if (!unchanged) {
+      if (!unchanged || attendanceNeedsSave) {
         await saveLearning({ rollcalls });
         if (!sameIdentity()) return [];
       }
       pollRevision++;
       if (!unchanged) publish({ rollcalls });
-      return valid() && sameSession() ? rollcalls : [];
+      return valid() && sameSession() ? state.rollcalls : [];
     });
     writing = saved.then(() => {}, () => {});
     return saved;
@@ -219,6 +230,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const version = identity;
     writing = writing.then(async () => {
       if (version !== identity || !state.account || state.todosAt === null) return;
+      attendanceNeedsSave = true;
       await saveLearning();
     }).catch(() => {
       if (version === identity) publish({ message: '签到结果已收到，但本机保存失败，请刷新核对' });
@@ -233,13 +245,14 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const attempt = (async () => {
       let boundAccount: Account | null = null;
       try {
-        const { raw, account } = await device.load();
+        const { learning, account } = await device.load();
         if (!current(version)) return false;
         boundAccount = account;
-        const saved = raw ? cacheFrom(raw) : null;
+        const saved = cacheFrom(learning);
         const cachedAccount = saved?.account ?? null;
         const recovered = restoreFailed;
         restoreFailed = false;
+        attendanceNeedsSave = false;
         publish({ ...saved, account: account ?? cachedAccount, ready: true, authenticated: !!account, needsLogin: !account && !!cachedAccount,
           ...(recovered ? { message: null } : {}) });
         return true;
@@ -279,14 +292,15 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         await writing;
         if (!current(version)) return false;
         if (login) {
-          const { account, raw } = await device.authenticate();
+          const { account, learning } = await device.authenticate();
           if (!current(version)) return false;
-          let saved: ReturnType<typeof cacheFrom> | null = null;
+          let saved: ReturnType<typeof cacheFrom> = null;
           try {
-            saved = raw ? cacheFrom(raw) : null;
+            saved = cacheFrom(learning);
             restoreFailed = false;
           } catch { restoreFailed = true; }
           authorized = true;
+          attendanceNeedsSave = false;
           publish({ ...empty, ...saved, account, loggingIn: true, refreshing: true, authenticated: true });
         }
         if (!current(version)) return false;
@@ -312,7 +326,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const courses = coursesFrom(await device.read('courses', { semesterId: term.id }, account), term);
         if (!current(version)) return false;
         failure = '教务课表更新失败，已保留原数据';
-        const schedule = includeSchedule ? await readSchedule(device, account.studentNumber, now, fullBatch ? null : state.schedule) : state.schedule;
+        const schedule = includeSchedule ? await readSchedule(device, account.studentNumber, now, state.schedule) : state.schedule;
         if (!current(version)) return false;
         const keepHistory = state.term?.id === term.id;
         if (fullBatch) failure = '历史签到读取失败，已保留原数据';
@@ -445,7 +459,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       const saved = writing.then(async () => {
         if (version !== identity || clearing || cleanupFailed || restoreFailed) return false;
         if (state.todosAt !== null) await saveLearning({ refreshSchedule: enabled });
-        else await device.save(JSON.stringify({ version: 1, refreshSchedule: enabled }));
+        else await device.save({ version: 1, refreshSchedule: enabled });
         if (version !== identity) return false;
         publish({ refreshSchedule: enabled, message: null });
         return true;
@@ -490,7 +504,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       publish(empty);
       const task = writing.then(() => device.clear());
       writing = task.catch(() => {});
-      clearing = task.then(() => { cleanupFailed = false; restoreFailed = false; return true; }, () => {
+      clearing = task.then(() => { cleanupFailed = false; restoreFailed = false; attendanceNeedsSave = false; return true; }, () => {
         cleanupFailed = true;
         if (current(version)) publish({ message: '学校本机数据或网页登录状态清理失败，请重试退出' });
         return false;

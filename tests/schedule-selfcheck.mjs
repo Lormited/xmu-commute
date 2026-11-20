@@ -19,6 +19,18 @@ test('reminders use each lesson’s actual times with ten minutes on either side
   assert.equal(scheduleModule.nextReminderWindow({ ...schedule, weeks: [8] }, local(15, 55)), null);
 });
 
+test('reminders honor teaching-week parity and choose the shorter of windows with the same start', () => {
+  const { schedule } = makeData([
+    { ...row, ZCMC: '7-10周，双周' },
+    { ...row, WID: 'shorter', ZCMC: '7-10双周', JSSJ: '0830' },
+    { ...row, WID: 'odd', ZCMC: '7-10单周', XQ: 2, KSSJ: '1030', JSSJ: '1100' },
+  ]);
+  const local = (daysLater, hour, minute = 0) => new Date(2026, 9, 26 + daysLater, hour, minute).getTime();
+  assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(0, 8)), { start: local(0, 7, 50), end: local(0, 8, 40) });
+  assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(0, 8, 40)), { start: local(0, 7, 50), end: local(0, 9, 50) });
+  assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(0, 9, 50)), { start: local(8, 10, 20), end: local(8, 11, 10) });
+});
+
 test('schedule needs only arrangement rows, keeps late sections, and validates their bounds', () => {
   const view = scheduleModule.schoolScheduleView(makeData([{ ...row, KSJCDM: 11, JSJCDM: 12 }]), new Date(at));
   assert.deepEqual(view.periods, [...defaultPeriods, ['', '']]);

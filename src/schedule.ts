@@ -58,7 +58,7 @@ function weeksFrom(value: unknown): Pick<SchoolSchedule, 'currentWeek' | 'weeks'
   return { currentWeek: response.currentZc == null || response.currentZc === '' ? 0 : weekNumber(response.currentZc), weeks };
 }
 export async function readSchedule(device: SchoolDevice, studentNumber: string, now = Date.now, cached: SchoolSchedule | null = null): Promise<SchoolSchedule> {
-  const elapsedWeeks = cached ? Math.round((monday(new Date(now())).getTime() - monday(new Date(cached.weekAt)).getTime()) / 604800000) : 0;
+  const elapsedWeeks = cached ? weeksSince(new Date(now()), monday(new Date(cached.weekAt))) : 0;
   if (cached && cached.weeks.includes(cached.currentWeek + elapsedWeeks)) {
     const rows = await device.read('jwSchedule', { jwTermCode: cached.jwTermCode, studentNumber });
     return { ...cached, rows: scheduleRowsFrom(rows) };
@@ -85,28 +85,34 @@ function teachingWeeks(value: string) {
     return { start, end, parity: match[3] ?? globalParity };
   });
 }
+function matchesTeachingWeek(ranges: ReturnType<typeof teachingWeeks>, week: number) {
+  return ranges.some(range => week >= range.start && week <= range.end
+    && (range.parity === '单' ? week % 2 === 1 : range.parity === '双' ? week % 2 === 0 : true));
+}
 function monday(date: Date) {
   const result = new Date(date); result.setHours(12, 0, 0, 0);
   result.setDate(result.getDate() - (result.getDay() + 6) % 7);
   return result;
 }
+function weeksSince(date: Date, anchor: Date) {
+  return Math.round((monday(date).getTime() - anchor.getTime()) / 604800000);
+}
 export function nextReminderWindow(schedule: SchoolSchedule | null, now: number) {
   if (!schedule) return null;
   const anchor = monday(new Date(schedule.weekAt));
-  const view = schoolScheduleView({ schedule, courses: [] }, new Date(now));
+  const firstWeek = schedule.currentWeek + weeksSince(new Date(now), anchor) - 1;
+  const weeks = schedule.weeks.filter(week => week >= firstWeek);
   let next: { start: number; end: number } | null = null;
-  for (const week of schedule.weeks) {
-    if (week < view.currentWeek - 1) continue;
-    for (const session of view.sessionsForWeek(week)) {
+  for (const row of schedule.rows) {
+    const ranges = teachingWeeks(row.ZCMC);
+    const [startHour, startMinute] = row.KSSJ.split(':').map(Number);
+    const [endHour, endMinute] = row.JSSJ.split(':').map(Number);
+    for (const week of weeks) {
+      if (!matchesTeachingWeek(ranges, week)) continue;
       const date = new Date(anchor);
-      date.setDate(date.getDate() + (week - schedule.currentWeek) * 7 + session.day);
-      const [from, to] = sessionTime(session).split(' — ');
-      const timestamp = (time: string) => {
-        const [hour, minute] = time.split(':').map(Number);
-        return date.setHours(hour, minute, 0, 0);
-      };
-      const start = timestamp(from) - 600000;
-      const end = timestamp(to) + 600000;
+      date.setDate(date.getDate() + (week - schedule.currentWeek) * 7 + row.XQ - 1);
+      const start = date.setHours(startHour, startMinute, 0, 0) - 600000;
+      const end = date.setHours(endHour, endMinute, 0, 0) + 600000;
       if (end <= now) continue;
       if (!next || start < next.start || start === next.start && end < next.end) next = { start, end };
     }
@@ -118,8 +124,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
   const grouped = new Map<string, SchoolScheduleRow[]>();
   for (const row of schedule?.rows ?? []) {
     const ranges = teachingWeeks(row.ZCMC);
-    const weeks = schedule!.weeks.filter(week => ranges.some(range => week >= range.start && week <= range.end
-      && (range.parity === '单' ? week % 2 === 1 : range.parity === '双' ? week % 2 === 0 : true)));
+    const weeks = schedule!.weeks.filter(week => matchesTeachingWeek(ranges, week));
     const key = JSON.stringify([row.BJDM, weeks, row.XQ, row.KSSJ, row.JSSJ, row.KSJCDM, row.JSJCDM, row.JCFADM]);
     const group = grouped.get(key);
     if (group) group.push(row); else grouped.set(key, [row]);
@@ -129,7 +134,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     JSXM: [...new Set(group.map(row => row.JSXM).filter(Boolean))].join('、'),
   }));
   const anchor = monday(new Date(schedule?.weekAt ?? now.getTime()));
-  const currentWeek = (schedule?.currentWeek ?? 1) + Math.round((monday(now).getTime() - anchor.getTime()) / 604800000);
+  const currentWeek = (schedule?.currentWeek ?? 1) + weeksSince(now, anchor);
   const courseId = (row: SchoolScheduleRow) => String(data.courses.find(course => course.course_code === row.BJDM)?.id ?? 'jw:' + row.BJDM);
   const periods = Array.from({ length: rows.reduce((length, row) => Math.max(length, row.JSJCDM), defaultPeriods.length) },
     (_, index) => defaultPeriods[index] ?? ['', '']);
@@ -144,8 +149,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     name: schedule?.name ?? '当前学期', currentWeek, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
     sessionsForWeek(week: number): Session[] {
       if (!schedule?.weeks.includes(week)) return [];
-      return sessions.filter(session => teachingWeeks(session.weeks!).some(range => week >= range.start && week <= range.end
-        && (range.parity === '单' ? week % 2 === 1 : range.parity === '双' ? week % 2 === 0 : true)));
+      return sessions.filter(session => matchesTeachingWeek(teachingWeeks(session.weeks!), week));
     },
     courseFor(id: string, session?: Session): Course | undefined {
       const row = session ? rows.find((row, index) => row.WID + ':' + index === session.id && courseId(row) === id) : rows.find(row => courseId(row) === id);

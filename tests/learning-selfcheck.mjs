@@ -21,16 +21,17 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   const calls = [];
   let loginAccount = boundAccount;
   const device = {
-    load: async () => { calls.push('load'); return { raw, account }; },
-    save: async value => { calls.push('save'); raw = value; },
+    load: async () => { calls.push('load'); return { learning: JSON.parse(raw), account }; },
+    save: async value => { calls.push('save'); raw = JSON.stringify(value); },
     clear: async () => { calls.push('clear'); raw = null; account = null; },
     authenticate: async () => {
       calls.push('authenticate');
       account = loginAccount;
       let cached;
       try { cached = JSON.parse(raw); } catch {}
-      raw = cached?.account?.lntId === account.lntId ? JSON.stringify({ ...cached, account }) : null;
-      return { account, raw };
+      const learning = cached?.account?.lntId === account.lntId ? { ...cached, account } : null;
+      raw = learning && JSON.stringify(learning);
+      return { account, learning };
     },
     read: async action => { calls.push(action); return schoolData(action); },
   };
@@ -215,8 +216,8 @@ test('late authentication, reads, saves, and restores cannot undo logout', async
     if (phase !== 'load') await f.learning.restore();
     if (phase === 'read') f.device.read = async action => { await gate.promise; return schoolData(action); };
     if (phase === 'save') { const save = f.device.save; f.device.save = async value => { await gate.promise; await save(value); }; }
-    if (phase === 'load') f.device.load = async () => { await gate.promise; return { raw: previous, account: boundAccount }; };
-    if (phase === 'authenticate') f.device.authenticate = async () => { await gate.promise; return { raw: previous, account: boundAccount }; };
+    if (phase === 'load') f.device.load = async () => { await gate.promise; return { learning: JSON.parse(previous), account: boundAccount }; };
+    if (phase === 'authenticate') f.device.authenticate = async () => { await gate.promise; return { learning: JSON.parse(previous), account: boundAccount }; };
     const pending = phase === 'load' ? f.learning.restore() : phase === 'authenticate' ? f.learning.login() : f.learning.refresh();
     await tick();
     const logout = f.learning.logout();
@@ -327,9 +328,12 @@ test('invalid term, week, and course responses retain the entire saved batch', a
     ['courses', { success: false, courses: [] }],
   ];
   for (const [failedAction, response] of invalid) {
-    const f = fixture(); assert.equal(await f.learning.login(), true);
+    let clock = 2000;
+    const f = fixture(); f.learning = createLearning(f.device, () => clock);
+    assert.equal(await f.learning.login(), true);
     await f.learning.setRefreshSchedule(true);
     const saved = f.stored(), before = f.learning.getSnapshot();
+    clock += 20 * 604800000;
     f.device.read = async action => action === failedAction ? response : schoolData(action);
     assert.equal(await (failedAction === 'jwTerms' || failedAction === 'jwWeek' ? f.learning.login() : f.learning.refresh()), false, failedAction);
     assert.equal(f.stored(), saved);
@@ -386,11 +390,19 @@ test('empty school courses and todos are saved independently and damaged course 
 
 test('late term, week, or course responses cannot restore courses after logout', async () => {
   for (const paused of ['jwTerms', 'jwWeek', 'courses']) {
-    const f = fixture(); await f.learning.login();
+    let clock = 2000;
+    const f = fixture(); f.learning = createLearning(f.device, () => clock);
+    await f.learning.login();
     await f.learning.setRefreshSchedule(true);
     const gate = deferred(), read = f.device.read;
-    f.device.read = async (action, params) => { if (action === paused) await gate.promise; return read(action, params); };
+    let waiting = false;
+    f.device.read = async (action, params) => {
+      if (action === paused) { waiting = true; await gate.promise; }
+      return read(action, params);
+    };
+    clock += 20 * 604800000;
     const pending = f.learning.login(); await tick();
+    assert.equal(waiting, true, paused);
     assert.equal(await f.learning.logout(), true);
     gate.resolve(); assert.equal(await pending, false);
     assert.equal(f.stored(), null);
@@ -425,6 +437,10 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), ['jwSchedule']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   assert.equal(schoolScheduleView(f.learning.getSnapshot(), new Date(clock)).currentWeek, 9);
+  f.calls.length = 0;
+  assert.equal(await f.learning.login(), true);
+  assert.deepEqual(f.calls, ['authenticate', 'todos', 'rollcalls', 'lntTerms', 'courses', 'jwSchedule', 'history', 'save']);
+  assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   const current = JSON.parse(f.stored());
   const reopened = fixture(JSON.stringify({ ...current, schedule: { ...current.schedule, extra: ['unused'] } }));
   await reopened.learning.restore();
@@ -533,6 +549,7 @@ test('failed login timetable reads retain only the batch belonging to the verifi
     assert.equal(f.learning.getSnapshot().authenticated, true);
     assert.equal(f.learning.getSnapshot().needsLogin, false);
     assert.deepEqual(f.learning.getSnapshot().account, account);
+    assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), keep ? ['jwSchedule'] : ['jwTerms', 'jwWeek', 'jwSchedule']);
     assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : null);
     for (const [key, blank] of Object.entries({ todos: [], courses: [], rollcalls: [], history: [], attendance: {}, schedule: null, term: null, refreshSchedule: false })) {
       assert.deepEqual(f.learning.getSnapshot()[key], keep ? oldBatch[key] : blank, key);
@@ -640,6 +657,29 @@ test('refresh drops an ongoing activity marked complete by school and restores o
   assert.deepEqual(reopened.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
 });
 
+test('refresh and reopen do not revive an activity with a local ended receipt', async () => {
+  const { device, learning, stored } = await attendanceFixture();
+  device.answerNumber = async () => ({ result: 'ended', message: '学校确认结束' });
+  assert.equal((await learning.submitNumber('81', '0206')).result, 'ended');
+  assert.equal(await learning.refresh(), true);
+  assert.deepEqual(JSON.parse(stored()).rollcalls.map(item => item.id), ['82', '83']);
+  assert.deepEqual(learning.getSnapshot().rollcalls.map(item => item.id), ['81', '82', '83']);
+
+  learning.attendanceDismissed({ ids: ['81'] });
+  assert.deepEqual(learning.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
+  assert.equal(await learning.refresh(), true);
+  assert.deepEqual(learning.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
+  const saved = JSON.parse(stored());
+  assert.deepEqual(saved.rollcalls.map(item => item.id), ['82', '83']);
+
+  for (const rollcalls of [saved.rollcalls, rollcallsFrom({ rollcalls: schoolRollcalls })]) {
+    const reopened = fixture(JSON.stringify({ ...saved, rollcalls })).learning;
+    assert.equal(await reopened.restore(), true);
+    assert.deepEqual(reopened.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
+    assert.deepEqual(reopened.getSnapshot().attendance, { '81': 'ended' });
+  }
+});
+
 test('number submission validates the activity, keeps leading zeroes and sends one request while busy', async () => {
   const f = await attendanceFixture(), gate = deferred();
   f.device.answerNumber = async (id, code) => { f.answers.push({ id, code }); return gate.promise; };
@@ -738,6 +778,7 @@ test('refresh and cache failures cannot undo an accepted school write', async ()
   assert.equal((await f.learning.submitNumber('81', '0206')).result, 'success');
   f.learning.attendanceDismissed({ ids: ['81', '82', '83'] }); gate.resolve(); assert.equal(await refresh, true); await tick();
   assert.equal(f.learning.getSnapshot().attendance['81'], 'success');
+  assert.deepEqual(f.learning.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
   assert.equal(JSON.parse(f.stored()).attendance['81'], 'success');
   f.device.read = async () => { throw Error('NETWORK'); };
   assert.equal(await f.learning.refresh(), false);

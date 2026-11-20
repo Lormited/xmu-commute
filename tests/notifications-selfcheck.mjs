@@ -49,8 +49,8 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     deleteFile: uri => files.delete(uri),
     async moveFile({ from, to }) { files.set(to, files.get(from)); files.delete(from); },
     getPermissions: async () => ({ granted: fixture.permission }),
-    loadLearning: async () => ({ raw: files.get('learning') ?? JSON.stringify(cached), account }),
-    saveLearning: async value => { files.set('learning', value); },
+    loadLearning: async () => ({ learning: files.has('learning') ? JSON.parse(files.get('learning')) : cached, account }),
+    saveLearning: async value => { files.set('learning', JSON.stringify(value)); },
     async advance(at) { now = at; for (const [timer, time] of timers) if (time <= now) { timers.delete(timer); timer(); } await flush(); },
     stop(token = current) { if (current === token) current = null; onStop?.({ token }); },
     read: async () => ({ rollcalls: [pending, { ...pending, rollcall_id: 82, status: 'on_call_fine' }, { ...pending, rollcall_id: 83 }] }),
@@ -131,6 +131,39 @@ test('the Job saves and publishes changes before posting and skips unchanged lis
   unsubscribe();
   fixture.stop();
   await running;
+});
+
+test('the next poll retries a failed receipt write after dismissal with an unchanged activity list', async () => {
+  const fixture = schoolFixture();
+  const { schoolLearning } = fixture;
+  await schoolLearning.restore();
+  await fixture.setSchoolReminders(true);
+  await fixture.advance(monday(10));
+  const running = fixture.runSchoolReminderJob('job-1');
+  await flush();
+  const before = fixture.files.get('learning'), save = fixture.saveLearning;
+  assert.deepEqual(JSON.parse(before).rollcalls.map(item => item.id), ['81']);
+  let saves = 0;
+  fixture.saveLearning = async value => { if (++saves === 1) throw Error('DISK'); await save(value); };
+  fixture.answerNumber = async () => ({ result: 'ended', message: '学校确认结束' });
+  assert.equal((await schoolLearning.submitNumber('81', '0206')).result, 'ended');
+  await flush();
+  assert.equal(saves, 1);
+  assert.equal(fixture.files.get('learning'), before);
+  schoolLearning.attendanceDismissed({ ids: ['81'] });
+  assert.deepEqual(schoolLearning.getSnapshot().rollcalls, []);
+
+  await fixture.advance(monday(10, 1));
+  assert.equal(saves, 2);
+  await fixture.advance(monday(10, 2));
+  assert.equal(saves, 2, 'the saved receipt does not cause another write');
+  fixture.stop();
+  await running;
+
+  const reopened = schoolFixture(fixture.files).schoolLearning;
+  assert.equal(await reopened.restore(), true);
+  assert.equal(reopened.getSnapshot().attendance['81'], 'ended');
+  assert.deepEqual(reopened.getSnapshot().rollcalls, []);
 });
 
 for (const stage of ['submitting', 'receipt open', 'receipt dismissed']) {
@@ -503,7 +536,7 @@ test('a failed learning load leaves the Job retryable in the same process', asyn
   await retry;
   assert.deepEqual(headless.finished, [['job-1', null]]);
   const signedOut = schoolFixture();
-  signedOut.loadLearning = async () => ({ raw: null, account: null });
+  signedOut.loadLearning = async () => ({ learning: null, account: null });
   await signedOut.runSchoolReminderJob('job-1');
   assert.deepEqual(signedOut.finished, [['job-1', null]]);
 });

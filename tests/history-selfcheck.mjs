@@ -17,12 +17,13 @@ function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account
   const calls = [];
   let loginAccount = saved.account;
   const device = {
-    load: async () => ({ raw, account }), save: async value => { raw = value; }, clear: async () => { raw = null; account = null; },
+    load: async () => ({ learning: JSON.parse(raw), account }), save: async value => { raw = JSON.stringify(value); }, clear: async () => { raw = null; account = null; },
     authenticate: async () => {
       const previous = JSON.parse(raw);
       account = loginAccount;
-      raw = previous?.account?.lntId === account.lntId ? JSON.stringify({ ...previous, account }) : null;
-      return { raw, account };
+      const learning = previous?.account?.lntId === account.lntId ? { ...previous, account } : null;
+      raw = learning && JSON.stringify(learning);
+      return { learning, account };
     },
     read: async (action, params) => {
       calls.push([action, params]);
@@ -405,7 +406,8 @@ test('both ordinary/history orders preserve all collections, accepted receipts a
     assert.deepEqual(f.calls.map(([action]) => action), order[0] === 'refreshHistory' ? [...history, ...ordinary] : [...ordinary, ...history]);
     const stored = JSON.parse(f.stored());
     assert.equal(stored.refreshSchedule, enabled); assert.equal(stored.attendance['81'], 'success');
-    assert.deepEqual(stored.rollcalls, before.rollcalls); assert.deepEqual(stored.history, before.history);
+    assert.deepEqual(f.learning.getSnapshot().rollcalls, before.rollcalls);
+    assert.deepEqual(stored.rollcalls, []); assert.deepEqual(stored.history, before.history);
     assert.deepEqual(stored.schedule, before.schedule); assert.equal(stored.scheduleAt, before.scheduleAt);
     const reopened = fixture(f.stored()); await reopened.learning.restore();
     for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'rollcalls', 'schedule', 'scheduleAt', 'history', 'historyAt', 'attendance', 'refreshSchedule']) {
@@ -428,7 +430,9 @@ test('history, setting and accepted receipt writes preserve each other while sha
     gate.resolve(); assert.equal(await first, true); assert.equal(await second, true); await tick();
     const stored = JSON.parse(f.stored());
     assert.equal(stored.refreshSchedule, true); assert.equal(stored.attendance['81'], 'success');
-    for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'rollcalls', 'schedule', 'scheduleAt', 'history', 'historyAt']) assert.deepEqual(stored[key], before[key], key);
+    assert.deepEqual(f.learning.getSnapshot().rollcalls, before.rollcalls);
+    assert.deepEqual(stored.rollcalls, []);
+    for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'schedule', 'scheduleAt', 'history', 'historyAt']) assert.deepEqual(stored[key], before[key], key);
     const reopened = fixture(f.stored()); await reopened.learning.restore();
     assert.equal(reopened.learning.getSnapshot().refreshSchedule, true);
     assert.equal(reopened.learning.getSnapshot().attendance['81'], 'success');
