@@ -194,7 +194,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   let historyOperation: Promise<boolean> | null = null;
   let restoring: Promise<boolean> | null = null;
   let initialLogin: Promise<boolean> | null = null;
-  let restoreFailed = false;
+  let metadataRestoreFailed = false;
   let changingAccount = false;
   const current = (version: number) => generation === version;
   function invalidateSession(message: string) {
@@ -263,24 +263,25 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   function restore(): Promise<boolean> {
     if (changingAccount) return Promise.resolve(false);
     if (restoring) return restoring;
-    if (state.ready && !restoreFailed) return Promise.resolve(true);
+    if (state.ready && !metadataRestoreFailed) return Promise.resolve(true);
     if (state.loggingIn || state.refreshing) return Promise.resolve(false);
     const version = generation;
     const attempt = (async () => {
       try {
         const { learning, account, selected, accounts, settings } = await device.load();
         if (!current(version)) return false;
+        metadataRestoreFailed = false;
         let saved: SavedLearning | null = null;
-        try { saved = cacheFrom(learning); restoreFailed = false; }
-        catch { restoreFailed = true; }
+        let message: string | null = null;
+        try { saved = cacheFrom(learning); }
+        catch { message = '学校本机数据读取失败，请重试或退出清理'; }
         const cachedAccount = saved?.account ?? null;
         attendanceNeedsSave = false;
-        publish({ ...empty, ...saved, ...settings, accounts, account: account ?? selected ?? cachedAccount, ready: true, authenticated: !!account, needsLogin: !account && !!(selected ?? cachedAccount),
-          ...(restoreFailed ? { message: '学校本机数据读取失败，请重试或退出清理' } : {}) });
-        return !restoreFailed;
+        publish({ ...empty, ...saved, ...settings, accounts, account: account ?? selected ?? cachedAccount, ready: true, authenticated: !!account, needsLogin: !account && !!(selected ?? cachedAccount), message });
+        return true;
       } catch {
         if (current(version)) {
-          restoreFailed = true;
+          metadataRestoreFailed = true;
           publish({ ready: true, message: '学校本机数据读取失败，请重试或退出清理' });
         }
         return false;
@@ -319,11 +320,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (login) {
           const { account, learning, accounts, settings } = await device.authenticate();
           if (!current(version)) return false;
+          metadataRestoreFailed = false;
           let saved: ReturnType<typeof cacheFrom> = null;
-          try {
-            saved = cacheFrom(learning);
-            restoreFailed = false;
-          } catch { restoreFailed = true; }
+          try { saved = cacheFrom(learning); } catch {}
           authorized = true;
           attendanceNeedsSave = false;
           publish({ ...empty, ...saved, ...settings, accounts, account, loggingIn: true, refreshing: true, authenticated: true });
@@ -370,7 +369,6 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             rollcalls: latestRollcalls, history, historyAt };
           await saveLearning(next);
           if (!current(version)) return false;
-          restoreFailed = false;
           publish({ ...next, ready: true, needsLogin: false, ...(fullBatch ? { historyMessage: null } : {}) });
           return true;
         });
@@ -495,11 +493,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (remove) await clearReminders(id);
       const { account, selected, learning, accounts, settings } = await (remove ? device.remove(id) : device.select(id));
       if (changesCurrent) {
-        restoreFailed = false;
+        metadataRestoreFailed = false;
         attendanceNeedsSave = false;
         let saved: SavedLearning | null = null;
-        try { saved = cacheFrom(learning); } catch { restoreFailed = true; }
-        publish({ ...empty, ...saved, ...settings, accounts, account: selected, authenticated: !!account, needsLogin: !!selected && !account });
+        let message: string | null = null;
+        try { saved = cacheFrom(learning); }
+        catch { message = '学校本机数据读取失败，请重试或退出清理'; }
+        publish({ ...empty, ...saved, ...settings, accounts, account: selected, authenticated: !!account, needsLogin: !!selected && !account, message });
       } else publish({ accounts });
     } catch {
       publish({ loggingIn: false, message: '账号操作失败，请重试' });
@@ -558,10 +558,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     },
     async logout(): Promise<boolean> {
       if (state.account) return changeAccount(state.account.lntId, true);
-      if (!restoreFailed || changingAccount || state.loggingIn) return false;
+      if (!metadataRestoreFailed || changingAccount || state.loggingIn) return false;
       try {
         await device.clear();
-        restoreFailed = false;
+        metadataRestoreFailed = false;
         publish({ ...empty, ...defaultSettings(), accounts: [] });
         return true;
       } catch { publish({ message: '学校本机数据清理失败，请重试' }); return false; }

@@ -256,6 +256,24 @@ test('pre-login preferences round-trip in a v4 envelope without an account', asy
   assert.equal(loaded.account, null);
 });
 
+test('global settings persist through the device when the selected learning cache is damaged', async () => {
+  const damaged = learningFixture({ coursesAt: null });
+  const second = { lntId: 43, studentNumber: '004343', name: '第二账号' };
+  const before = JSON.parse(cacheEnvelope(damaged));
+  before.settings.reminders = true;
+  before.accounts.push({ account: second, learning: learningFixture({ account: second }), session: null });
+  const f = fixture(new Map([[cacheName, JSON.stringify(before)]]));
+  await f.learning.restore();
+  assert.equal(await f.learning.setSettings({ reminders: false, showWeekends: true }), true);
+  assert.deepEqual(envelope(f), { ...before, settings: { ...before.settings, reminders: false, showWeekends: true } });
+  const reopened = fixture(f.files);
+  assert.equal(await reopened.learning.restore(), true);
+  assert.equal(reopened.learning.getSnapshot().reminders, false);
+  assert.equal(reopened.learning.getSnapshot().showWeekends, true);
+  assert.match(reopened.learning.getSnapshot().message, /读取失败/);
+  assert.deepEqual([...f.calls, ...reopened.calls], []);
+});
+
 test('two authorized accounts keep independent caches and sessions across switching, cancellation, reopening and removal', async () => {
   const f = await boundFixture(learningFixture());
   const second = { lntId: 43, studentNumber: '004343', name: '第二账号' };

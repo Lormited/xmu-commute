@@ -148,10 +148,12 @@ test('incomplete and obsolete learning snapshots are rejected without changing t
 });
 
 test('invalid learning data preserves the independently restored accounts and global settings', async () => {
-  const f = fixture(previous), second = { ...boundAccount, lntId: 43 };
-  const settings = { ...defaultSettings(), reminders: true, showWeekends: true };
-  f.device.load = async () => ({ learning: { version: 1 }, account: null, selected: boundAccount, accounts: [boundAccount, second], settings });
-  assert.equal(await f.learning.restore(), false);
+  const f = fixture(JSON.stringify({ ...JSON.parse(previous), coursesAt: null }), null);
+  const second = { ...boundAccount, lntId: 43 }, load = f.device.load;
+  await f.device.saveSettings({ reminders: true, showWeekends: true });
+  const raw = f.stored();
+  f.device.load = async () => ({ ...await load(), accounts: [boundAccount, second] });
+  await f.learning.restore();
   const snapshot = f.learning.getSnapshot();
   assert.deepEqual(snapshot.accounts, [boundAccount, second]);
   assert.deepEqual(snapshot.account, boundAccount);
@@ -160,6 +162,17 @@ test('invalid learning data preserves the independently restored accounts and gl
   assert.equal(snapshot.needsLogin, true);
   assert.equal(snapshot.todosAt, null);
   assert.match(snapshot.message, /读取失败/);
+  assert.equal(await f.learning.setSettings({ reminders: false, courseStyle: 'list' }), true);
+  assert.equal(f.learning.getSnapshot().reminders, false);
+  assert.equal(f.learning.getSnapshot().courseStyle, 'list');
+  assert.equal(f.stored(), raw);
+  const reopened = createLearning(f.device);
+  assert.equal(await reopened.restore(), true);
+  assert.deepEqual(reopened.getSnapshot().accounts, [boundAccount, second]);
+  assert.equal(reopened.getSnapshot().reminders, false);
+  assert.equal(reopened.getSnapshot().courseStyle, 'list');
+  assert.equal(reopened.getSnapshot().showWeekends, true);
+  assert.match(reopened.getSnapshot().message, /读取失败/);
 });
 
 test('login waits for cold restoration and cancellation retains the existing account', async () => {
