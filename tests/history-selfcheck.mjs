@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLearning, historyView } from '../src/learning.ts';
 import { visibleHistory } from '../src/demo-data.ts';
+import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
 const course = { id: 3, course_code: '001-A', name: '学校课程', semester_id: 9 };
 const otherCourse = { ...course, id: 4, name: '另一课程' };
@@ -36,6 +37,20 @@ function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
+
+test('history refresh logs its known validation failure without disclosing the response', async () => {
+  const f = fixture(), records = [];
+  await f.learning.restore();
+  configureRuntimeLogger((...fields) => records.push(fields));
+  try {
+    f.device.read = async () => ({ rollcalls: ['private-history'] });
+    assert.equal(await f.learning.refreshHistory(), false);
+    assert.deepEqual(records.map(([operation, result, , status, code]) => [operation, result, status, code]), [
+      ['refresh-history', 'failed', null, 'INVALID_HISTORY'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(records), /private-history/);
+  } finally { configureRuntimeLogger(() => {}); }
+});
 
 test('history display uses UTC+8 dates and times and keeps actual-instant sorting', () => {
   const cases = [

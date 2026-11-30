@@ -16,6 +16,10 @@ fun main() {
     check("private-" !in first && "\"durationMs\":31" in first && "\"httpStatus\":503" in first)
     val exported = RuntimeLog.export(directory, cache)
     check(exported.extension == "txt" && exported.readText() == first)
+    RuntimeLog.append(directory, "cache-clear", "failed", code = "CLEANUP_FAILED")
+    RuntimeLog.append(directory, "background-job-work", "failed", code = "INVALID_HISTORY")
+    check("\"code\":\"CLEANUP_FAILED\"" in RuntimeLog.read(directory))
+    check("\"operation\":\"background-job-work\",\"result\":\"failed\",\"code\":\"INVALID_HISTORY\"" in RuntimeLog.read(directory))
 
     RuntimeLog.append(directory, "school-request", "success", 1, 200)
     val currentLine = RuntimeLog.read(directory).trimEnd().lineSequence().last() + "\n"

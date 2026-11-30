@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createLearning, todoView } from '../src/learning.ts';
 import { numberReceipt, rollcallsFrom } from '../src/attendance.ts';
 import { schoolScheduleView } from '../src/schedule.ts';
+import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
 const boundAccount = { lntId: 42, studentNumber: '001234', name: '测试同学' };
 const todo = { id: 7, course_id: 3, course_name: '测试课程', title: '学校待办', type: 'homework', end_time: '2026-11-10T12:00:00Z', is_locked: false };
@@ -37,6 +38,19 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
+test('refresh logs the known validation failure without recording the invalid response', async () => {
+  const f = fixture(previous), records = [];
+  await f.learning.restore();
+  configureRuntimeLogger((...fields) => records.push(fields));
+  try {
+    f.device.read = async action => action === 'todos' ? { todo_list: ['private-todo'] } : schoolData(action);
+    assert.equal(await f.learning.refresh(), false);
+    assert.deepEqual(records.map(([operation, result, , status, code]) => [operation, result, status, code]), [
+      ['refresh', 'failed', null, 'INVALID_TODOS'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(records), /private-todo/);
+  } finally { configureRuntimeLogger(() => {}); }
+});
 test('a late reminder failure cannot invalidate a newly authenticated session for the same account', async () => {
   const f = fixture(previous);
   await f.learning.restore();

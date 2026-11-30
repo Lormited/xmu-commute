@@ -201,7 +201,7 @@ export function runSchoolReminderJob(token: string): Promise<void> {
           const rollcalls = await untilAborted(schoolLearning.refreshPendingRollcalls(account, signal, valid), signal);
           if (rollcalls?.length) await untilAborted(notifyRollcalls(job, token, account, rollcalls, window.end, valid), signal);
         } catch (error) {
-          void logRuntime('background-job', 'failed', error);
+          void logRuntime('background-job-work', 'failed', error);
           delay *= 2;
         }
         if (valid()) await wait(Math.min(delay, window.end - Date.now()), signal);
@@ -213,7 +213,7 @@ export function runSchoolReminderJob(token: string): Promise<void> {
     }
   })().then(async following => {
     if (!stopped && job.isCurrent(token)) await job.finish(token, following);
-  }).catch(error => { void logRuntime('background-job', 'failed', error); }).finally(() => { if (running?.token === token) running = undefined; });
+  }).catch(error => { void logRuntime('background-job-work', 'failed', error); }).finally(() => { if (running?.token === token) running = undefined; });
   running = { token, stop, task };
   return task;
 }

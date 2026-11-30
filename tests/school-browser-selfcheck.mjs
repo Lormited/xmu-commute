@@ -1271,6 +1271,7 @@ test('logout drains late requests before removing both sessions; pending logout 
     broken.failClear = blockedFile === null;
     broken.failDelete = blockedFile;
     await assert.rejects(broken.schoolDevice.clear(), { code: 'CLEANUP_FAILED' });
+    assert.ok(broken.runtimeRecords.some(([operation, result, , , code]) => operation === 'cache-clear' && result === 'failed' && code === 'CLEANUP_FAILED'));
     assert.equal(broken.files.get('school-logout'), 'pending');
     assert.equal(broken.cookieCalls.includes('clearAllStores'), true, 'file errors do not skip session removal');
     await assert.rejects(broken.schoolDevice.authenticate(), { code: 'CLEANUP_REQUIRED' });

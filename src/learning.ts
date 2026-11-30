@@ -287,6 +287,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     if (login) { identity++; submissions.clear(); historyOperation = null; publish({ historyRefreshing: false, historyMessage: null }); }
     const version = ++generation;
     const started = Date.now();
+    let diagnosticError: unknown;
     const fullBatch = login || state.todosAt === null;
     const includeSchedule = fullBatch || state.refreshSchedule;
     publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : {}) });
@@ -357,6 +358,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         writing = saved.then(() => {}, () => {});
         return await saved;
       } catch (error) {
+        diagnosticError = error;
         if (current(version)) {
           const { code, loginStage, needsLogin: sessionUnverified } = (error as SchoolFailure) ?? {};
           const retry = loginRetryMessage(code, sessionUnverified);
@@ -370,7 +372,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (current(version)) { operation = null; publish({ loggingIn: false, refreshing: false }); }
       }
     })();
-    void task.then(saved => logRuntime('refresh', saved ? 'success' : 'failed', undefined, Date.now() - started));
+    void task.then(saved => logRuntime('refresh', saved ? 'success' : 'failed', diagnosticError, Date.now() - started));
     operation = { task, includesHistory: fullBatch };
     return task;
   }
@@ -424,6 +426,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     }
     const version = generation;
     const started = Date.now();
+    let diagnosticError: unknown;
     publish({ historyRefreshing: true, historyMessage: null });
     const task = (async () => {
       let failure = '历史签到读取失败，已保留原数据';
@@ -442,6 +445,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         writing = saved.then(() => {}, () => {});
         return await saved;
       } catch (error) {
+        diagnosticError = error;
         if (current(version)) {
           const { code, needsLogin } = (error as SchoolFailure) ?? {};
           const retry = loginRetryMessage(code, needsLogin);
@@ -452,7 +456,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (current(version)) { historyOperation = null; publish({ historyRefreshing: false }); }
       }
     })();
-    void task.then(saved => logRuntime('refresh-history', saved ? 'success' : 'failed', undefined, Date.now() - started));
+    void task.then(saved => logRuntime('refresh-history', saved ? 'success' : 'failed', diagnosticError, Date.now() - started));
     historyOperation = task;
     return task;
   }

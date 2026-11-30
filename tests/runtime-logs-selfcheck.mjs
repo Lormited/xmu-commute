@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
+import React from 'react';
+import ts from 'typescript';
 import { configureRuntimeLogger, createRuntimeLogger, trackRuntime } from '../src/runtime-logger.ts';
 
 test('only approved diagnostic values reach the store', () => {
@@ -7,11 +12,15 @@ test('only approved diagnostic values reach the store', () => {
   const log = createRuntimeLogger((...fields) => records.push(fields));
   log('refresh', 'failed', { code: 'HTTP_ERROR', httpStatus: 503, account: 'private', cookie: 'private', message: 'private' }, 123);
   log('login', 'failed', { code: 'private', httpStatus: 123456, message: 'private' });
+  log('cache-clear', 'failed', { code: 'CLEANUP_FAILED', message: 'private-cookie' });
+  log('refresh', 'failed', Error('private-response'));
   log('private', 'success');
   log('login', 'private');
   assert.deepEqual(records, [
     ['refresh', 'failed', 123, 503, 'HTTP_ERROR'],
     ['login', 'failed', null, null, null],
+    ['cache-clear', 'failed', null, null, 'CLEANUP_FAILED'],
+    ['refresh', 'failed', null, null, null],
   ]);
   assert.ok(!JSON.stringify(records).includes('private'));
 });
@@ -35,4 +44,50 @@ test('a tracked operation returns the original result or failure without leaking
     ]);
     assert.doesNotMatch(JSON.stringify(records), /private-/);
   } finally { configureRuntimeLogger(() => {}); }
+});
+
+test('the runtime logs page reads on focus, refreshes, shares and clears via the native module', async () => {
+  const require = createRequire(import.meta.url);
+  const source = ts.transpileModule(readFileSync(new URL('../app/runtime-logs.tsx', import.meta.url), 'utf8'), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const exports = {}, calls = [], hooks = [];
+  let cursor = 0, focus, saved = 'old\nnew\n', tree;
+  const native = {
+    async readRuntimeLogs() { calls.push('read'); return saved; },
+    async clearRuntimeLogs() { calls.push('clear'); saved = ''; },
+    async shareRuntimeLogs() { calls.push('share'); },
+  };
+  runInNewContext(source, { exports, require(name) {
+    if (name === 'react') return { ...React, useCallback: callback => callback, useState(value) {
+      const slot = hooks[cursor++] ??= { value }; return [slot.value, next => { slot.value = next; }];
+    } };
+    if (name === 'expo-router') return { useFocusEffect: callback => { focus = callback; } };
+    if (name === 'react-native') return { FlatList: 'FlatList', View: 'View', Text: 'Text' };
+    if (name === '@/runtime-logs') return { runtimeLogs: native };
+    if (name === '@/ui') return { Button: 'Button', Note: 'Note', Screen: 'Screen', s: {} };
+    return require(name);
+  } });
+  function find(predicate, node = tree) {
+    if (!node || typeof node !== 'object') return;
+    if (predicate(node)) return node;
+    for (const child of React.Children.toArray(node.props?.children)) { const found = find(predicate, child); if (found) return found; }
+  }
+  function render() { cursor = 0; tree = exports.default(); }
+  async function flush() { await new Promise(resolve => setImmediate(resolve)); render(); }
+  render(); focus(); await flush();
+  assert.deepEqual(Array.from(find(node => node.type === 'FlatList').props.data), ['new', 'old']);
+  for (const label of ['刷新', '分享 TXT', '清空']) {
+    find(node => node.props?.label === label).props.onPress(); await flush();
+  }
+  assert.deepEqual(Array.from(find(node => node.type === 'FlatList').props.data), []);
+  assert.deepEqual(calls, ['read', 'read', 'share', 'clear']);
+});
+
+test('native Job terminal logging has a single ownership-release path', () => {
+  const source = readFileSync(new URL('../modules/school-reminder-job/android/src/main/java/expo/modules/schoolreminderjob/SchoolReminderJobService.kt', import.meta.url), 'utf8');
+  assert.equal((source.match(/RuntimeLog\.append\([^\n]+"background-job"/g) ?? []).length, 2);
+  assert.match(source, /private fun releaseJob\(result: String\) \{\s*current = null\s*RuntimeLog\.append\(service\.filesDir, "background-job", result\)/);
+  assert.match(source, /fun revoke\(result: String = if \(finished\) "success" else "stop"\) \{\s*if \(current !== this\) return\s*releaseJob\(result\)\s*startup\?\.cancel\(\)/);
+  assert.match(source, /if \(ownsJob\) \{\s*val result = if \(finished\) "success" else "failed"\s*if \(abandon\) revoke\(result\) else releaseJob\(result\)/);
 });

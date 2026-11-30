@@ -511,7 +511,7 @@ test('Job preflight leaves transient permission and storage errors to native ret
     await headless.runSchoolReminderJob('job-1');
     assert.deepEqual(headless.calls, []);
     assert.deepEqual(headless.finished, [], failure);
-    assert.ok(headless.runtimeRecords.some(([operation, result]) => operation === 'background-job' && result === 'failed'));
+    assert.ok(headless.runtimeRecords.some(([operation, result]) => operation === 'background-job-work' && result === 'failed'));
   }
   const denied = schoolFixture(foreground.files);
   denied.permission = false;

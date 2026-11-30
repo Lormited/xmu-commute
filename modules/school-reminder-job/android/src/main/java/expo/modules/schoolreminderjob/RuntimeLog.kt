@@ -8,9 +8,9 @@ import java.util.TimeZone
 
 internal object RuntimeLog {
   private const val CAPACITY = 5 * 1024 * 1024
-  private val operations = setOf("login", "login-browser", "renewal", "account-switch", "refresh", "refresh-history", "cache-read", "cache-write", "cache-clear", "attendance", "background-job", "notification", "school-request")
+  private val operations = setOf("login", "login-browser", "renewal", "account-switch", "refresh", "refresh-history", "cache-read", "cache-write", "cache-clear", "attendance", "background-job", "background-job-work", "notification", "school-request")
   private val results = setOf("start", "success", "failed", "cancelled", "ended", "skipped", "stop")
-  private val codes = setOf("AUTH_REQUIRED", "HTTP_ERROR", "NETWORK", "TIMEOUT", "INVALID_RESPONSE", "INVALID_TOKEN", "INVALID_ACADEMIC_SESSION", "INVALID_CALLBACK", "AUTH_FAILED", "BUSY", "UNTRUSTED_LINK", "INVALID_AUTHORIZATION", "WEBVIEW_PROCESS_GONE", "COOKIE_STORAGE", "CACHE_STORAGE", "INVALID_CACHE", "CANCELLED", "CLEANUP_REQUIRED", "SESSION_DRAINING", "INVALID_ROLLCALLS", "INVALID_TODOS", "INVALID_COURSES", "INVALID_HISTORY", "INVALID_LNT_TERM", "INVALID_ATTENDANCE", "UNEXPECTED")
+  private val codes = setOf("AUTH_REQUIRED", "HTTP_ERROR", "NETWORK", "TIMEOUT", "INVALID_RESPONSE", "INVALID_TOKEN", "INVALID_ACADEMIC_SESSION", "INVALID_CALLBACK", "AUTH_FAILED", "BUSY", "UNTRUSTED_LINK", "INVALID_AUTHORIZATION", "WEBVIEW_PROCESS_GONE", "COOKIE_STORAGE", "CACHE_STORAGE", "INVALID_CACHE", "CANCELLED", "CLEANUP_REQUIRED", "CLEANUP_FAILED", "SESSION_DRAINING", "INVALID_ROLLCALLS", "INVALID_TODOS", "INVALID_COURSES", "INVALID_HISTORY", "INVALID_LNT_TERM", "INVALID_ATTENDANCE", "UNEXPECTED")
   private val clock = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
   private fun file(directory: File) = File(directory, "runtime-logs.txt")
   private fun exports(cache: File) = File(cache, "runtime-log-export")
