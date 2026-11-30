@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { jsx } from 'react/jsx-runtime';
+import { jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { checkLatestRelease, createVersionUpdateChecks, versionCode } from '../src/version-updates.ts';
 
@@ -105,15 +105,19 @@ try {
 }
 {
   const alerts = [], opened = [];
+  let feedbackCount = 0;
+  const automaticChanges = [];
   const modules = {
     react: {
       createContext: () => ({ Provider: 'UpdateContext' }),
+      useContext: () => () => {},
       useState: initialize => [initialize()],
       useEffect: effect => effect(),
     },
-    'react/jsx-runtime': { jsx },
+    'react/jsx-runtime': { jsx, jsxs },
     'react-native': {
       Platform: { OS: 'android' },
+      Switch: 'Switch',
       Alert: { alert: (...args) => alerts.push(args) },
       Linking: { openURL: async url => { opened.push(url); } },
     },
@@ -122,13 +126,18 @@ try {
       createVersionUpdateChecks,
       checkLatestRelease: installed => checkLatestRelease(installed, response(latest)),
     },
-    './ui': {},
+    './ui': { RowGroup: 'RowGroup', SettingRow: 'SettingRow' },
+    './haptics': { withLightFeedback: action => value => { feedbackCount++; action(value); } },
   };
   const exports = {};
   const source = ts.transpileModule(readFileSync(new URL('../src/version-update-view.tsx', import.meta.url), 'utf8'), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   runInNewContext(source, { exports, require: name => modules[name] });
+  const settings = exports.VersionUpdateSettings({ automatic: true, onAutomaticChange: enabled => automaticChanges.push(enabled) });
+  settings.props.children[0].props.trailing.props.onValueChange(false);
+  assert.deepEqual(automaticChanges, [false]);
+  assert.equal(feedbackCount, 1);
   const provider = exports.VersionUpdateProvider({ automatic: false, children: null });
   const manual = async () => {
     provider.props.value();

@@ -1276,7 +1276,7 @@ test('logout drains late requests before removing both sessions; pending logout 
 });
 // Execute the Provider and page callbacks with native rendering/effects replaced.
 function pages(f, previewMode = false, development = true, remindersEnabled = null) {
-  let context, cursor = 0;
+  let context, cursor = 0, pulses = 0;
   let preview = demoState.demoReducer(demoState.initialState(), { type: 'scenario', scenario: 'signed-out' });
   const slots = [], navigations = [], focusEffects = [], effects = [];
   const todayEffects = [], todayFocusEffects = [];
@@ -1308,7 +1308,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const native = { AppState: { addEventListener(_event, listener) {
     todayClock.listener = listener;
     return { remove() { todayClock.listener = null; } };
-  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch',
+  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400 }) };
   const provider = loadModule('../src/demo-context.tsx', {
@@ -1337,13 +1337,17 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
   });
   const router = Object.fromEntries(['push', 'back', 'navigate', 'replace', 'dismissTo'].map(name => [name, value => navigations.push([name, value])]));
+  const haptics = loadModule('../src/haptics.ts', { 'react-native': native, 'expo-haptics': {
+    AndroidHaptics: { Context_Click: 'context-click' }, performAndroidHapticsAsync: async () => { pulses++; },
+  } });
+  const pressGuard = loadModule('../src/press-guard.ts', { react, './demo-data': demoData, './haptics': haptics });
   const ui = loadModule('../src/ui.tsx', {
     react, 'react-native': native, './demo-context': demo, 'expo-router': { router },
     'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView' },
       useSharedValue: shared, useAnimatedStyle: factory => factory() },
     '@expo/vector-icons': {}, 'expo-blur': { BlurView: 'BlurView' }, 'expo-linear-gradient': {},
-    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) }, './press-guard': {},
-    './page-scroll': pageScroll, './status-motion': {},
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) }, './press-guard': pressGuard,
+    './page-scroll': pageScroll, './status-motion': {}, './haptics': haptics,
   });
   const todayCard = loadModule('../src/today-course-card.tsx', { 'react-native': native, './demo-context': demo, './demo-data': demoData, './ui': ui });
   const pageMocks = { react, 'react-native': native, 'expo-router': { router, useFocusEffect: callback => focusEffects.push(callback) }, '@/demo-context': demo,
@@ -1375,7 +1379,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions });
   const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
-  const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions, '@/version-update-view': { VersionUpdateSettings: () => null } });
+  const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const learningMocks = { 'react-native': native, 'expo-router': { router }, './demo-context': demo,
     './demo-data': demoData, './ui': ui };
   const courseList = loadModule('../src/course-list.tsx', learningMocks);
@@ -1407,16 +1411,26 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   }
   return {
     navigations, find, todoClock, todayClock, derivations,
+    get pulses() { return pulses; },
     focusToday() { const cleanups = todayFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     historyPage() { cursor = 30; return historyPage.default(); },
     focusHistory() { focusEffects.at(-1)?.(); },
     pageTree(screen) { const page = screen.type(screen.props); return page.type(page.props); },
     historyContents(index) { cursor = 30; const screen = historyPage.default(); const swipe = find(screen, props => props?.max === 1); const block = swipe.props.children(index); return block.type(block.props); },
-    pull(config) { scrollConfig = config; pageScroll.PageScroll({ children: null }); assert.equal(drag.enabled, true); nativeScroll.onScroll({ contentOffset: { y: 0 } }); drag.onBegin(); drag.onUpdate({ translationY: 200 }); drag.onDeactivate({ canceled: false }); drag.onFinalize(); },
+    pull(config, distance = 200, canceled = false) { scrollConfig = config; pageScroll.PageScroll({ children: null }); assert.equal(drag.enabled, true); nativeScroll.onScroll({ contentOffset: { y: 0 } }); drag.onBegin(); drag.onUpdate({ translationY: distance }); drag.onDeactivate({ canceled }); drag.onFinalize(); },
     runStartupEffects: () => effects.splice(0).map(effect => effect()),
-    pullToRefresh(page) { this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value); },
+    pullToRefresh(page, distance, canceled) { this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
     learningPage: () => learningPage.LearningScreen(),
     settings: () => settingsPage.default(),
+    tabBar(navigateToTab) {
+      const Tabs = Object.assign(() => null, { Screen: 'Screen' });
+      const layout = loadModule('../app/(tabs)/_layout.tsx', { ...pageMocks, 'expo-router': { Tabs },
+        'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) } }).default();
+      return layout.props.tabBar({ state: { index: 0, routes: ['index', 'schedule', 'learning', 'profile'].map(name => ({ name, key: name })) },
+        emitter: { emit: () => ({ defaultPrevented: false }) }, navigateToTab });
+    },
+    stylePage: name => loadModule(`../app/${name}-styles.tsx`, { ...pageMocks,
+      '@/style-options': styleOptions, '@/course-list': courseList }).default(),
     lab: () => labPage.default(),
     courseList: (preview = false) => courseList.CourseList({ preview }),
     courseDetail: (id, session, week) => { Object.assign(params, { id, session, week }); return courseDetail.default(); },
@@ -1436,6 +1450,69 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     },
   };
 }
+
+test('home content navigation, settings switches and valid home pull each vibrate once', () => {
+  const app = pages(fixture(), true);
+  app.render().dispatch({ type: 'scenario', scenario: 'normal' });
+  app.render();
+  for (const action of ['全部课表', '查看全部']) {
+    const section = app.find(app.today(), props => props?.action === action);
+    const tap = app.find(section.type(section.props), props => props?.label === action);
+    const before = app.pulses;
+    tap.type(tap.props).props.onPress();
+    assert.equal(app.pulses, before + 1);
+  }
+  assert.deepEqual(app.navigations, [['navigate', '/schedule'], ['navigate', '/learning']]);
+  const before = app.pulses;
+  app.pullToRefresh('today', 80);
+  app.pullToRefresh('today', 200, true);
+  app.refreshButton('today').props.onPress();
+  app.pullToRefresh('profile');
+  assert.equal(app.pulses, before, 'short, canceled, toolbar and non-home refreshes keep original feedback');
+  app.pullToRefresh('today');
+  assert.equal(app.pulses, before + 1);
+  for (const title of ['签到提醒', '刷新课表', '课表显示周末']) {
+    const row = app.find(app.settings(), props => props?.title === title);
+    const count = app.pulses;
+    row.props.trailing.props.onValueChange(!row.props.trailing.props.value);
+    assert.equal(app.pulses, count + 1, title);
+  }
+});
+
+test('course cards vibrate once; bottom tabs and style choices retain their original feedback', () => {
+  const app = pages(fixture(), true);
+  app.render().dispatch({ type: 'scenario', scenario: 'normal' });
+  app.render();
+  for (const [tree, label, params] of [
+    [app.today(), '查看设计思维与方法课程详情', { id: 'design', session: 'design-mon', week: 8 }],
+    [app.courseList(), '查看课程：设计思维与方法', { id: 'design', session: 'design-mon', week: 8 }],
+  ]) {
+    const card = app.find(tree, props => props?.label === label);
+    const before = app.pulses;
+    card.type(card.props).props.onPress();
+    assert.equal(app.pulses, before + 1, label);
+    assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/course', params }]);
+  }
+  const before = app.pulses, tabs = [];
+  const bar = app.tabBar(key => tabs.push(key));
+  for (const label of ['今日', '课表', '学习', '我的']) {
+    const tab = app.find(bar, props => props?.label === label);
+    tab.type(tab.props).props.onPress();
+    assert.equal(app.pulses, before, label);
+  }
+  assert.deepEqual(tabs, ['schedule', 'learning', 'profile']);
+  for (const [page, title, field, value] of [
+    ['course', '留白列表', 'courseStyle', 'list'],
+    ['conflict', '重叠', 'conflictStyle', 'stack'],
+    ['list', '独立浅底', 'listStyle', 'soft'],
+  ]) {
+    const choice = app.find(app.stylePage(page), props => props?.title === title);
+    const tap = choice.type(choice.props);
+    tap.type(tap.props).props.onPress();
+    assert.equal(app.pulses, before, title);
+    assert.equal(app.render().state[field], value);
+  }
+});
 
 test('every login button opens the WebView directly; cancellation stays on the caller and refresh recovers first data failures', async () => {
   for (const [page, failure] of [['today', 'semesters'], ['profile', 'todos'], ['lnt', 'save'], ['jw', 'todos']]) {

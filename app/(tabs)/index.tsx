@@ -32,7 +32,7 @@ export default function Today() {
     const course = real ? timetable.courseFor(item.courseId) : courseFor(item.courseId, state.longText);
     const name = item.title ?? course?.title ?? '签到活动';
     const method = item.method;
-    return <Tap key={item.id} label={name + '，' + methodLabel[method] + '，去签到'} onPress={() => router.push({ pathname: '/attendance', params: { id: item.id } })}>
+    return <Tap haptic key={item.id} label={name + '，' + methodLabel[method] + '，去签到'} onPress={() => router.push({ pathname: '/attendance', params: { id: item.id } })}>
         <Glass style={{ padding: 14, minHeight: 72, flexDirection: 'row', gap: 12, alignItems: 'center', borderRadius: 22 }}>
           <View style={{ width: 36, height: 36, borderRadius: 13, backgroundColor: course?.tint ?? c.pale, alignItems: 'center', justifyContent: 'center' }}><Icon name={method === 'number' ? 'keypad-outline' : method === 'qr' ? 'scan-outline' : 'locate-outline'} size={20} color={course?.color ?? c.icon} /></View>
           <View style={{ flex: 1, gap: 4 }}><Text style={s.todoTitle} numberOfLines={1}>{name}</Text><Text style={s.todoMeta}>{methodLabel[method]}</Text></View>
@@ -43,14 +43,14 @@ export default function Today() {
   if (!state.loggedIn) return <Screen tab title={title}>
     <StateCard icon="school-outline" title="登录后查看学习数据" action="学校统一登录" busy={real && data.loggingIn} onPress={login} />
   </Screen>;
-  return <Screen tab resource="jw" title={title}>
+  return <Screen tab pullHaptic resource="jw" title={title}>
     <Section title="今日课程" action="全部课表" onPress={() => router.navigate('/schedule')} />
     <ResourceBlock resource="jw" emptyTitle="今天没有课程">
       {courseId ? <ScrollView ref={carousel} onLayout={event => setCarouselWidth(event.nativeEvent.layout.width)} onContentSizeChange={centerCourse}
         horizontal directionalLockEnabled nestedScrollEnabled bounces overScrollMode="always" showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 12} decelerationRate="fast" contentContainerStyle={{ paddingHorizontal: (carouselWidth - cardWidth) / 2, gap: 12, paddingBottom: 20 }}>
         {today.map(session => {
           const course = timetable.courseFor(session.courseId, session)!;
-          return <Tap key={session.id} label={'查看' + course.title + '课程详情'} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
+          return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情'} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
             <TodayCourseCard session={session} width={cardWidth} />
           </Tap>;
         })}

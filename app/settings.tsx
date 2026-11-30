@@ -5,6 +5,7 @@ import { useDemo } from '@/demo-context';
 import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
 import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
 import { VersionUpdateSettings } from '@/version-update-view';
+import { withLightFeedback } from '@/haptics';
 export default function Settings() {
   const { state, dispatch, real, data, schoolRemindersAvailable, changeSchoolReminders, logout } = useDemo();
   const [asking, setAsking] = useState(false);
@@ -19,23 +20,23 @@ export default function Settings() {
   }
   return <DetailScreen title="设置">
     <RowGroup>
-      <SettingRow icon="notifications-outline" title="签到提醒" last trailing={<Switch disabled={real && (!schoolRemindersAvailable || changingReminder || !data.account || data.loggingIn || !data.authenticated && !state.reminders)} accessibilityLabel={real ? '签到提醒' : '签到提醒（模拟开关）'} value={state.reminders} onValueChange={enabled => {
+      <SettingRow icon="notifications-outline" title="签到提醒" last trailing={<Switch disabled={real && (!schoolRemindersAvailable || changingReminder || !data.account || data.loggingIn || !data.authenticated && !state.reminders)} accessibilityLabel={real ? '签到提醒' : '签到提醒（模拟开关）'} value={state.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
         if (real) void toggleReminder(enabled);
         else if (enabled && state.notificationPermission !== 'granted') setAsking(true);
         else dispatch({ type: 'reminders', enabled });
-      }} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+      })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
     </RowGroup>
     {real && reminderError && <Note tone="warning">提醒设置未能更新。请检查系统通知权限后重试。</Note>}
     {asking && <View style={s.detailBox}><Text style={s.rowLabel}>允许提醒？</Text><Text style={s.body}>模拟权限，不开启真实通知。</Text><Button label="允许（演示）" onPress={() => { dispatch({ type: 'permission', value: 'granted' }); setAsking(false); }} /><Button secondary label="暂不允许" onPress={() => { dispatch({ type: 'permission', value: 'denied' }); setAsking(false); }} /></View>}
     {state.notificationPermission === 'denied' && !asking && <Note tone="warning" action="重新允许" onPress={() => setAsking(true)}>模拟通知权限未允许</Note>}
     <RowGroup>
-      <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={state.refreshSchedule} onValueChange={enabled => dispatch({ type: 'refresh-schedule', enabled })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
-      <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={enabled => dispatch({ type: 'weekends', enabled })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
-      <SettingRow icon={conflictStyleIcon} title="冲突课程样式" value={conflictStyles[state.conflictStyle]} last onPress={() => router.push('/conflict-styles')} />
+      <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={state.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'refresh-schedule', enabled }))} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+      <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'weekends', enabled }))} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+      <SettingRow haptic icon={conflictStyleIcon} title="冲突课程样式" value={conflictStyles[state.conflictStyle]} last onPress={() => router.push('/conflict-styles')} />
     </RowGroup>
     <RowGroup>
-      <SettingRow icon={courseStyleIcon} title="课程样式" value={courseStyles[state.courseStyle]} onPress={() => router.push('/course-styles')} />
-      <SettingRow icon={listStyleIcon} title="作业样式" value={listStyles[state.listStyle]} last onPress={() => router.push('/list-styles')} />
+      <SettingRow haptic icon={courseStyleIcon} title="课程样式" value={courseStyles[state.courseStyle]} onPress={() => router.push('/course-styles')} />
+      <SettingRow haptic icon={listStyleIcon} title="作业样式" value={listStyles[state.listStyle]} last onPress={() => router.push('/list-styles')} />
     </RowGroup>
     <VersionUpdateSettings />
     {(state.loggedIn || real) && <RowGroup><SettingRow icon="log-out-outline" title={state.loggedIn ? '退出登录' : '清除学校登录数据'} last danger onPress={() => setConfirmLogout(true)} /></RowGroup>}

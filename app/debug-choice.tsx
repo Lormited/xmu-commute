@@ -7,7 +7,7 @@ import { Button, Choice, SheetScreen, s } from '@/ui';
 function Options<T extends string>({ title, options, value, select, preview }: { title: string; options: Record<T, string>; value: T; select: (value: T) => void; preview?: () => void }) {
   return <SheetScreen title={title} height={Math.min(660, 100 + Object.keys(options).length * 69 + (preview ? 70 : 0))}>
     {(Object.keys(options) as T[]).map(key => <Choice key={key} title={options[key]} selected={value === key} onPress={() => select(key)} />)}
-    {preview && <Button secondary label="查看效果" onPress={preview} />}
+    {preview && <Button haptic secondary label="查看效果" onPress={preview} />}
   </SheetScreen>;
 }
 export default function DebugChoice() {

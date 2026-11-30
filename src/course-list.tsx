@@ -26,7 +26,7 @@ export function CourseList({ preview = false }: { preview?: boolean }) {
       {!grid && <Icon name="chevron-forward" size={14} />}
     </>;
     return preview ? <View key={course.id} style={style}>{content}</View>
-      : <Tap key={course.id} label={'查看课程：' + course.title} onPress={() => real ? router.push({ pathname: '/course', params: { id: course.id } }) : openCourse(course.id, state.week)} style={style}>{content}</Tap>;
+      : <Tap haptic key={course.id} label={'查看课程：' + course.title} onPress={() => real ? router.push({ pathname: '/course', params: { id: course.id } }) : openCourse(course.id, state.week)} style={style}>{content}</Tap>;
   })}</View>;
 }
 const k = StyleSheet.create({
