@@ -7,7 +7,7 @@ import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
 import { VersionUpdateSettings } from '@/version-update-view';
 import { withLightFeedback } from '@/haptics';
 export default function Settings() {
-  const { state, dispatch, real, data, schoolRemindersAvailable, changeSchoolReminders, logout } = useDemo();
+  const { state, dispatch, real, data, schoolRemindersAvailable, changeSchoolReminders, logout, setSettings } = useDemo();
   const [asking, setAsking] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [changingReminder, setChangingReminder] = useState(false);
@@ -20,7 +20,7 @@ export default function Settings() {
   }
   return <DetailScreen title="设置">
     <RowGroup>
-      <SettingRow icon="notifications-outline" title="签到提醒" last trailing={<Switch disabled={real && (!schoolRemindersAvailable || changingReminder || !data.account || data.loggingIn || !data.authenticated && !state.reminders)} accessibilityLabel={real ? '签到提醒' : '签到提醒（模拟开关）'} value={state.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
+      <SettingRow icon="notifications-outline" title="签到提醒" last trailing={<Switch disabled={real && (!schoolRemindersAvailable || changingReminder || data.loggingIn)} accessibilityLabel={real ? '签到提醒' : '签到提醒（模拟开关）'} value={state.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
         if (real) void toggleReminder(enabled);
         else if (enabled && state.notificationPermission !== 'granted') setAsking(true);
         else dispatch({ type: 'reminders', enabled });
@@ -38,8 +38,9 @@ export default function Settings() {
       <SettingRow haptic icon={courseStyleIcon} title="课程样式" value={courseStyles[state.courseStyle]} onPress={() => router.push('/course-styles')} />
       <SettingRow haptic icon={listStyleIcon} title="作业样式" value={listStyles[state.listStyle]} last onPress={() => router.push('/list-styles')} />
     </RowGroup>
-    <VersionUpdateSettings />
-    {(state.loggedIn || real) && <RowGroup><SettingRow icon="log-out-outline" title={state.loggedIn ? '退出登录' : '清除学校登录数据'} last danger onPress={() => setConfirmLogout(true)} /></RowGroup>}
-    {confirmLogout && <View style={s.detailBox}><Text style={s.cardTitle}>{state.loggedIn ? '退出登录？' : '清除学校登录数据？'}</Text><Text style={s.body}>{real ? '清除本机账号、学校会话与学习数据。' : '清除本次演示身份与签到记录。'}</Text><Button label="确认退出" onPress={() => { void logout().then(ok => { if (ok) router.dismissTo('/profile'); }); }} /><Button secondary label="取消" onPress={() => setConfirmLogout(false)} /></View>}
+    <VersionUpdateSettings automatic={real && data.ready ? data.autoCheckUpdates : undefined} onAutomaticChange={enabled => { void setSettings({ autoCheckUpdates: enabled }); }} />
+    {real ? <RowGroup><SettingRow haptic icon="people-outline" title="账号管理" last onPress={() => router.push('/accounts')} />
+      {!data.account && data.message?.includes('本机数据读取失败') && <SettingRow icon="trash-outline" title="清除学校登录数据" danger last onPress={() => setConfirmLogout(true)} />}</RowGroup> : state.loggedIn && <RowGroup><SettingRow icon="log-out-outline" title="退出登录" last danger onPress={() => setConfirmLogout(true)} /></RowGroup>}
+    {confirmLogout && <View style={s.detailBox}><Text style={s.cardTitle}>{real ? '清除学校登录数据？' : '退出登录？'}</Text><Text style={s.body}>{real ? '清除无法读取的本机登录数据。' : '清除本次演示身份与签到记录。'}</Text><Button label="确认退出" onPress={() => { void logout().then(ok => { if (ok) router.dismissTo('/profile'); }); }} /><Button secondary label="取消" onPress={() => setConfirmLogout(false)} /></View>}
   </DetailScreen>;
 }

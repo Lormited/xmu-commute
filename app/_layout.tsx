@@ -53,9 +53,13 @@ function Navigation() {
     </Stack>
   </View></View>;
 }
+function AppContent() {
+  const { real, data } = useDemo();
+  return <VersionUpdateProvider automatic={real && data.ready ? data.autoCheckUpdates : undefined}><Navigation /><SchoolBrowserHost /><AttendanceNotificationBridge /></VersionUpdateProvider>;
+}
 export default function Layout() {
   const [fontsReady, fontError] = useFonts(Ionicons.font);
   if (fontError) throw fontError;
   if (!fontsReady) return null;
-  return <GestureHandlerRootView style={{ flex: 1 }}><SafeAreaProvider><DemoProvider><VersionUpdateProvider automatic={true}><Navigation /><SchoolBrowserHost /><AttendanceNotificationBridge /></VersionUpdateProvider></DemoProvider></SafeAreaProvider></GestureHandlerRootView>;
+  return <GestureHandlerRootView style={{ flex: 1 }}><SafeAreaProvider><DemoProvider><AppContent /></DemoProvider></SafeAreaProvider></GestureHandlerRootView>;
 }

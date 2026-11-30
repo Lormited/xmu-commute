@@ -2,7 +2,7 @@ const operations = ['login', 'login-browser', 'renewal', 'account-switch', 'refr
 const results = ['start', 'success', 'failed', 'cancelled', 'ended', 'skipped', 'stop'] as const;
 const codes = new Set(['AUTH_REQUIRED', 'HTTP_ERROR', 'NETWORK', 'TIMEOUT', 'INVALID_RESPONSE', 'INVALID_TOKEN', 'INVALID_ACADEMIC_SESSION', 'INVALID_CALLBACK', 'AUTH_FAILED', 'BUSY', 'UNTRUSTED_LINK', 'INVALID_AUTHORIZATION', 'WEBVIEW_PROCESS_GONE', 'COOKIE_STORAGE', 'CACHE_STORAGE', 'INVALID_CACHE', 'CANCELLED', 'CLEANUP_REQUIRED', 'CLEANUP_FAILED', 'SESSION_DRAINING', 'INVALID_ROLLCALLS', 'INVALID_TODOS', 'INVALID_COURSES', 'INVALID_HISTORY', 'INVALID_LNT_TERM', 'INVALID_ATTENDANCE', 'UNEXPECTED',
   'INVALID_SCHEDULE', 'INVALID_SCHEDULE_WEEKS', 'INVALID_TERMS', 'INVALID_WEEKS', 'NO_CURRENT_TERM', 'LEARNING_RESTORE', 'REMINDER_STORAGE',
-  'INVALID_SEMESTER', 'INVALID_TERM', 'INVALID_HISTORY_QUERY', 'INVALID_QR', 'QR_ACTIVITY_MISMATCH']);
+  'INVALID_SEMESTER', 'INVALID_TERM', 'INVALID_HISTORY_QUERY', 'INVALID_QR', 'QR_ACTIVITY_MISMATCH', 'INVALID_SETTINGS']);
 type Operation = typeof operations[number];
 type Result = typeof results[number];
 type Sink = (operation: Operation, result: Result, durationMs: number | null, httpStatus: number | null, code: string | null) => unknown;

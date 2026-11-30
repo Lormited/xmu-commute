@@ -312,6 +312,7 @@ async function notificationScreen(app, learning, id) {
       opened = screen('success', 'android', learning, route.params.id, {}, 'number', [app.id]);
     } } };
     if (name === './demo-context') return { useDemo: () => app.context };
+    if (name === './school-reminder-device') return { schoolLearning: learning };
     if (name === 'expo-notifications') return { DEFAULT_ACTION_IDENTIFIER: 'default',
       addNotificationResponseReceivedListener: listener => { click = listener; return { remove() {} }; },
       getLastNotificationResponse: () => null, clearLastNotificationResponse: () => {} };
@@ -319,7 +320,7 @@ async function notificationScreen(app, learning, id) {
   } });
   bridge.AttendanceNotificationBridge();
   await app.flush();
-  click({ actionIdentifier: 'default', notification: { request: { identifier: 'issued-notice', content: { data: { source: 'school', rollcallId: id } } } } });
+  click({ actionIdentifier: 'default', notification: { request: { identifier: 'issued-notice', content: { data: { source: 'school', rollcallId: id, accountId: learning.getSnapshot().account.lntId } } } } });
   await app.flush();
   assert.ok(opened, 'the real notification bridge pushes the requested activity');
   await opened.flush();

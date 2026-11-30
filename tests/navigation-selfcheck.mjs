@@ -6,6 +6,8 @@ import { resolveNavigationDestination } from 'expo-router/build/global-state/res
 
 const courseSource = readFileSync(new URL('../app/course.tsx', import.meta.url), 'utf8');
 assert.match(courseSource, /router\.dismissTo\(real \? '\/learning' : '\/profile'\)/);
+const accountSource = readFileSync(new URL('../app/accounts.tsx', import.meta.url), 'utf8');
+assert.match(accountSource, /router\.dismissTo\('\/'\)/);
 const stack = StackRouter({ initialRouteName: '(tabs)' });
 const tabs = TabRouter({ initialRouteName: 'index', backBehavior: 'none' });
 const names = ['index', 'schedule', 'learning', 'profile'];
@@ -23,7 +25,7 @@ const entry = router => ({ reduce: (state, action) => router.getStateForAction(s
 const registry = new Map([[root.key, entry(stack)], [tabState.key, entry(tabs)]]);
 const routeNode = { children: [{ route: '(tabs)', children: names.map(route => ({ route, children: [] })) }, { route: 'course', children: [] }] };
 
-for (const name of ['learning', 'profile']) {
+for (const name of ['index', 'learning', 'profile']) {
   const action = resolveNavigationDestination({
     targetState: { routes: [{ name: '(tabs)', state: { routes: [{ name }] } }] },
     navigationState: root, routeNode, registry, action: { type: 'POP_TO', payload: {} },

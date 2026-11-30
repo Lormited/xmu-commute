@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createLearning, historyView } from '../src/learning.ts';
+import { createLearning, defaultSettings, historyView } from '../src/learning.ts';
 import { visibleHistory } from '../src/demo-data.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
@@ -17,14 +17,19 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account ?? null) {
   const calls = [];
   let loginAccount = saved.account;
+  let settings = { ...defaultSettings(), refreshSchedule: JSON.parse(raw)?.refreshSchedule ?? false };
+  const snapshot = () => ({ learning: JSON.parse(raw), account, selected: account ?? JSON.parse(raw)?.account ?? null,
+    accounts: account ? [account] : [], settings });
   const device = {
-    load: async () => ({ learning: JSON.parse(raw), account }), save: async value => { raw = JSON.stringify(value); }, clear: async () => { raw = null; account = null; },
+    load: async () => snapshot(), save: async value => { raw = JSON.stringify({ ...value, refreshSchedule: settings.refreshSchedule }); }, clear: async () => { raw = null; account = null; },
+    saveSettings: async patch => { settings = { ...settings, ...patch }; raw = JSON.stringify({ ...JSON.parse(raw), refreshSchedule: settings.refreshSchedule }); return settings; },
+    remove: async () => { raw = null; account = null; return snapshot(); },
     authenticate: async () => {
       const previous = JSON.parse(raw);
       account = loginAccount;
       const learning = previous?.account?.lntId === account.lntId ? { ...previous, account } : null;
       raw = learning && JSON.stringify(learning);
-      return { learning, account };
+      return { learning, account, accounts: [account], settings };
     },
     read: async (action, params) => {
       calls.push([action, params]);
@@ -148,7 +153,7 @@ test('history queries the cached course scope after a first batch fails to save'
   const login = sample.learning.login(); await tick();
   const history = sample.learning.refreshHistory();
   saving.resolve();
-  assert.equal(await login, false);
+  assert.equal(await login, true);
   assert.equal(await history, true);
   assert.deepEqual(sample.calls.filter(([action]) => action === 'history').map(([, params]) => params.courseId), [3, 4, 3, 4]);
   assert.equal(writes, 2);
@@ -193,11 +198,11 @@ test('login history and save failures retain the batch only for the same account
     const pending = f.learning.login();
     try {
       await tick(); late.resolve();
-      assert.equal(await pending, false);
+      assert.equal(await pending, true);
       const sameAccount = account === saved.account;
       assert.equal(f.stored(), sameAccount ? previous : null);
       const emptyBatch = { account, todos: [], todosAt: null, term: null, courses: [], coursesAt: null,
-        schedule: null, scheduleAt: null, rollcalls: [], attendance: {}, refreshSchedule: false, history: [], historyAt: null };
+        schedule: null, scheduleAt: null, rollcalls: [], attendance: {}, refreshSchedule: true, history: [], historyAt: null };
       for (const [key, empty] of Object.entries(emptyBatch)) {
         assert.deepEqual(f.learning.getSnapshot()[key], sameAccount ? before[key] : empty, key);
       }
@@ -357,7 +362,7 @@ test('logout and replacement login cannot be undone by late history reads or wri
   assert.equal(f.learning.getSnapshot().account.lntId, 99); assert.deepEqual(JSON.parse(f.stored()).history, []);
 });
 
-test('logout discards a login batch waiting for history or saving', async () => {
+test('account removal waits for an active login to finish', async () => {
   for (const phase of ['read', 'save']) {
     const f = fixture(); await f.learning.restore();
     const gate = deferred(), { read, save } = f.device;
@@ -370,8 +375,9 @@ test('logout discards a login batch waiting for history or saving', async () => 
     assert.strictEqual(f.learning.login(), pending);
     const logout = f.learning.logout();
     try {
-      assert.equal(f.learning.getSnapshot().authenticated, false);
-      gate.resolve(); assert.equal(await pending, false); assert.equal(await logout, true);
+      assert.equal(f.learning.getSnapshot().authenticated, true);
+      assert.equal(await logout, false);
+      gate.resolve(); assert.equal(await pending, true); assert.equal(await f.learning.logout(), true);
       assert.equal(f.learning.getSnapshot().account, null);
       assert.deepEqual(f.learning.getSnapshot().history, []); assert.equal(f.stored(), null);
     } finally { gate.resolve(); await pending; await logout; }

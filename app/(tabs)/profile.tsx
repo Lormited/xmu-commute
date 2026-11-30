@@ -17,9 +17,10 @@ export default function Profile() {
         {original ? <Icon name="sparkles-outline" size={28} color="#9d86ae" /> : state.loggedIn && badge}
       </View>
       {original ? state.loggedIn && <View style={s.between}>{name}{badge}</View> : <View style={{ gap: 6 }}>{studentNumber}{state.loggedIn && name}</View>}
-      {(!state.loggedIn || (real && data.needsLogin)) && <Button label="学校统一登录" busy={real && data.loggingIn} onPress={login} />}
+      {(!state.loggedIn || (real && data.needsLogin)) && <Button label="学校统一登录" busy={real && data.loggingIn} onPress={async () => { const ok = await login(); if (real && ok) router.dismissTo('/'); return ok; }} />}
     </Glass>
     <View style={{ marginHorizontal: 24, marginTop: 28 }}><RowGroup>
+      {real && <SettingRow haptic icon="people-outline" title="账号管理" onPress={() => router.push('/accounts')} />}
       <SettingRow haptic icon="time-outline" title="历史签到" onPress={() => router.push('/history')} />
       <SettingRow haptic icon="settings-outline" title="设置" onPress={() => router.push('/settings')} />
       <SettingRow haptic icon="flask-outline" title="调试设置" last onPress={() => router.push('/lab')} />

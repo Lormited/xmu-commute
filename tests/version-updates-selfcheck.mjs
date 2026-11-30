@@ -155,4 +155,23 @@ try {
   confirmButtons[1].onPress();
   assert.deepEqual(opened, ['https://github.com/Lormited/xmu-commute/releases/tag/v0.10.0']);
 }
+{
+  const data = { ready: false, autoCheckUpdates: true };
+  const layout = {};
+  const source = ts.transpileModule(readFileSync(new URL('../app/_layout.tsx', import.meta.url), 'utf8'), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  runInNewContext(source + '\nexports.AppContent = AppContent;', { exports: layout, require: name => ({
+    'react/jsx-runtime': { jsx, jsxs },
+    '@/demo-context': { useDemo: () => ({ real: true, data }) },
+    '@/version-update-view': { VersionUpdateProvider: 'UpdateProvider' },
+    '@/school-browser-view': { SchoolBrowserHost: 'BrowserHost' },
+    '@/attendance-notification-bridge': { AttendanceNotificationBridge: 'NotificationBridge' },
+  })[name] ?? {} });
+  assert.equal(layout.AppContent().props.automatic, undefined);
+  Object.assign(data, { ready: true, autoCheckUpdates: false });
+  assert.equal(layout.AppContent().props.automatic, false);
+  data.autoCheckUpdates = true;
+  assert.equal(layout.AppContent().props.automatic, true);
+}
 console.log('Version update self-check passed');
