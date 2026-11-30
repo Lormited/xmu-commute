@@ -30,6 +30,7 @@ class SchoolReminderJobService : JobService() {
     if (scheduled?.extras?.getString(GENERATION) != generation || current != null) return false
     val run = Run(this, params)
     current = run
+    RuntimeLog.append(filesDir, "background-job", "start")
     run.startWhenFree()
     return true
   }
@@ -101,9 +102,14 @@ class SchoolReminderJobService : JobService() {
       }
     }
 
-    fun revoke() {
-      if (current !== this) return
+    private fun releaseJob(result: String) {
       current = null
+      RuntimeLog.append(service.filesDir, "background-job", result)
+    }
+
+    fun revoke(result: String = if (finished) "success" else "stop") {
+      if (current !== this) return
+      releaseJob(result)
       startup?.cancel()
       if (executing === this && !finished) {
         stopListeners.forEach { listener -> runCatching { listener(token) } }
@@ -113,7 +119,8 @@ class SchoolReminderJobService : JobService() {
     private fun complete(abandon: Boolean = false) {
       val ownsJob = current === this
       if (ownsJob) {
-        if (abandon) revoke() else current = null
+        val result = if (finished) "success" else "failed"
+        if (abandon) revoke(result) else releaseJob(result)
       }
       host?.removeBeforeDestroyListener(onHostDestroy)
       tasks?.removeTaskEventListener(this)

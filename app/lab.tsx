@@ -11,6 +11,8 @@ export default function Lab() {
     <RowGroup>
       <SettingRow haptic icon="card-outline" title="账号卡片" last value={accountCardStyles[state.accountCardStyle]} onPress={() => choose('account-card')} />
     </RowGroup>
+    <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
+    <RowGroup><SettingRow haptic icon="document-text-outline" title="运行日志" last onPress={() => router.push('/runtime-logs')} /></RowGroup>
     {!real && <>
       <Text accessibilityRole="header" style={s.sectionTitle}>模拟活动</Text>
       <RowGroup>

@@ -75,9 +75,15 @@ const requestCookie = call => new Headers(call.options.headers).get('cookie') ??
 const requestPaths = f => f.calls.map(call => new URL(call.url).pathname);
 function fixture(files = new Map(), { timers = {} } = {}) {
   const calls = [], cookieCalls = [], cacheMoves = [], logs = [];
+  const runtimeRecords = [];
+  const runtimeLogger = loadModule('../src/runtime-logger.ts', {});
+  const runtimeLogs = loadModule('../src/runtime-logs.ts', {
+    expo: { requireOptionalNativeModule: () => ({ appendRuntimeLog: (...fields) => runtimeRecords.push(fields) }) },
+    'react-native': { Platform: { OS: 'android' } }, './runtime-logger': runtimeLogger,
+  });
   const cookies = new Map(webCookies.map(cookie => [cookie.name, cookie]));
   const document = '/private/app/files';
-  const f = { files, calls, cookieCalls, cacheMoves, cookies, logs, cookieLoads: 0, cookieUnavailable: false,
+  const f = { files, calls, cookieCalls, cacheMoves, cookies, logs, runtimeRecords, runtimeLogger, cookieLoads: 0, cookieUnavailable: false,
     failWrite: false, failMove: false, failClear: false, failCapture: false, failDelete: null,
     failCrypto: false, captureGate: null, writeGate: null, moveGate: null, beforeMove: null, handler: null,
     console: Object.fromEntries(['info', 'warn'].map(level => [level, (...args) => logs.push([level, ...args])])) };
@@ -152,6 +158,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     './attendance.ts': attendanceModule,
     './location-attendance.ts': locationModule,
     './qr.ts': qrModule,
+    './runtime-logs': runtimeLogs, './runtime-logger': runtimeLogger,
   }, { Headers, console: f.console, ...timers });
   return Object.assign(f, deviceModule, { learning: createLearning(deviceModule.schoolDevice) });
 }
@@ -839,6 +846,8 @@ test('login failures identify their stage without logging credentials or externa
       ...(stage === 'academic' ? { nativeCode: -2 } : {}), ...(stage === 'lnt' ? { httpStatus: 503 } : {}),
     }]);
     assert.doesNotMatch(JSON.stringify(f.logs), /private-|https?:|single-code|access-token|test-session|001234/);
+    assert.ok(f.runtimeRecords.some(([operation, result, , status, errorCode]) => operation === 'login' && result === 'failed' && errorCode === code && (stage !== 'lnt' || status === 503)));
+    assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /private-|https?:|single-code|access-token|test-session|001234/);
     assert.equal(f.learning.getSnapshot().authenticated, false);
   }
 });
@@ -1263,6 +1272,7 @@ test('logout drains late requests before removing both sessions; pending logout 
     broken.failClear = blockedFile === null;
     broken.failDelete = blockedFile;
     await assert.rejects(broken.schoolDevice.clear(), { code: 'CLEANUP_FAILED' });
+    assert.ok(broken.runtimeRecords.some(([operation, result, , , code]) => operation === 'cache-clear' && result === 'failed' && code === 'CLEANUP_FAILED'));
     assert.equal(broken.files.get('school-logout'), 'pending');
     assert.equal(broken.cookieCalls.includes('clearAllStores'), true, 'file errors do not skip session removal');
     await assert.rejects(broken.schoolDevice.authenticate(), { code: 'CLEANUP_REQUIRED' });
@@ -1582,7 +1592,7 @@ function browserHost(f) {
       useLayoutEffect: effect => effects.push(effect()), useSyncExternalStore: (_subscribe, snapshot) => snapshot() },
     'react-native': { Modal: 'Modal', View: 'View', Text: 'Text', ActivityIndicator: 'ActivityIndicator' },
     'react-native-webview': { __esModule: true, default: 'WebView' },
-    './school-device': f, './school-browser': browserModule,
+    './school-device': f, './school-browser': browserModule, './runtime-logger': f.runtimeLogger,
   }, { console: f.console });
   return { ...host, disposed, detach: () => effects.splice(0).forEach(dispose => dispose()) };
 }
@@ -1771,9 +1781,9 @@ test('mounted login WebView restricts navigation, clears its instance, and keeps
     }
     host.detach(); await failure;
   }
-  assert.ok(f.logs.some(([, tag, detail]) => tag === '[school-browser]' && detail.page === 'authorize' && detail.event === 'open'));
-  assert.ok(f.logs.some(([, tag, detail]) => tag === '[school-browser]' && detail.event === 'close'));
-  assert.doesNotMatch(JSON.stringify(f.logs), /https?:|private-token|test-state|code=value/);
+  assert.ok(f.runtimeRecords.some(([operation, result]) => operation === 'login-browser' && result === 'start'));
+  assert.ok(f.runtimeRecords.some(([operation, result]) => operation === 'login-browser' && result === 'stop'));
+  assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /https?:|private-token|test-state|code=value/);
 });
 
 test('course and week requests use the existing session and reject invalid term parameters before sending', async () => {

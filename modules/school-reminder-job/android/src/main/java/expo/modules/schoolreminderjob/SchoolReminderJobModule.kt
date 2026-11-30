@@ -1,6 +1,8 @@
 package expo.modules.schoolreminderjob
 
 import android.app.NotificationManager
+import android.content.Intent
+import androidx.core.content.FileProvider
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -40,6 +42,25 @@ class SchoolReminderJobModule : Module() {
     }).runOnQueue(Queues.MAIN)
 
     Function("isCurrent") { token: String -> SchoolReminderJobService.isCurrent(token) }
+
+    AsyncFunction("appendRuntimeLog") { operation: String, result: String, duration: Double?, status: Int?, code: String? ->
+      RuntimeLog.append(checkNotNull(appContext.reactContext).filesDir, operation, result, duration?.toLong(), status, code)
+    }
+    AsyncFunction("readRuntimeLogs") { RuntimeLog.read(checkNotNull(appContext.reactContext).filesDir) }
+    AsyncFunction("clearRuntimeLogs") {
+      val context = checkNotNull(appContext.reactContext)
+      RuntimeLog.clear(context.filesDir, context.cacheDir)
+    }
+    AsyncFunction("shareRuntimeLogs") {
+      val context = checkNotNull(appContext.reactContext)
+      val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileSystemFileProvider", RuntimeLog.export(context.filesDir, context.cacheDir))
+      val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
   }
 
   private suspend fun post(token: String, identifier: String, endAt: Double, rollcallId: String): Boolean {
@@ -56,6 +77,7 @@ class SchoolReminderJobModule : Module() {
     val notification = ExpoNotificationBuilder(context, Notification(request), SharedPreferencesNotificationCategoriesStore(context)).build()
     if (!SchoolReminderJobService.isCurrent(token) || endAt <= System.currentTimeMillis()) return false
     manager.notify(identifier, 0, notification)
+    RuntimeLog.append(context.filesDir, "notification", "success")
     return true
   }
 }
