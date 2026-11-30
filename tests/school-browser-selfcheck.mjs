@@ -1375,7 +1375,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions });
   const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
-  const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions });
+  const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const learningMocks = { 'react-native': native, 'expo-router': { router }, './demo-context': demo,
     './demo-data': demoData, './ui': ui };
   const courseList = loadModule('../src/course-list.tsx', learningMocks);

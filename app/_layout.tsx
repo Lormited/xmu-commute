@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { DemoProvider, useDemo } from '@/demo-context';
 import { SchoolBrowserHost } from '@/school-browser-view';
 import { AttendanceNotificationBridge } from '@/attendance-notification-bridge';
+import { VersionUpdateProvider } from '@/version-update-view';
 
 function Navigation() {
   const { state, reducedMotion, dispatch } = useDemo();
@@ -56,5 +57,5 @@ export default function Layout() {
   const [fontsReady, fontError] = useFonts(Ionicons.font);
   if (fontError) throw fontError;
   if (!fontsReady) return null;
-  return <GestureHandlerRootView style={{ flex: 1 }}><SafeAreaProvider><DemoProvider><Navigation /><SchoolBrowserHost /><AttendanceNotificationBridge /></DemoProvider></SafeAreaProvider></GestureHandlerRootView>;
+  return <GestureHandlerRootView style={{ flex: 1 }}><SafeAreaProvider><DemoProvider><VersionUpdateProvider automatic={true}><Navigation /><SchoolBrowserHost /><AttendanceNotificationBridge /></VersionUpdateProvider></DemoProvider></SafeAreaProvider></GestureHandlerRootView>;
 }

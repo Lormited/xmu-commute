@@ -15,12 +15,13 @@ on:
       - 'pnpm-lock.yaml'
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: android-apk-${{ github.ref }}-${{ github.workflow }}
   cancel-in-progress: true
 
 jobs:

@@ -152,6 +152,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (name === '@/demo-context') return { useDemo: () => ({ state: context?.state ?? state, reducedMotion: false, dispatch: event => context.dispatch(event) }) };
       if (name === '@/school-browser-view') return { SchoolBrowserHost: () => null };
       if (name === '@/attendance-notification-bridge') return { AttendanceNotificationBridge: () => null };
+      if (name === '@/version-update-view') return { VersionUpdateProvider: ({ children }) => children };
       if (name === 'expo-font' || name === 'expo-status-bar' || name === '@expo/vector-icons' || name === 'react-native-safe-area-context' || name === 'react-native-gesture-handler') return {};
       return require(name);
     }

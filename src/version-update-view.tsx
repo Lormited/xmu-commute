@@ -1,0 +1,37 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Alert, Linking, Platform, Switch } from 'react-native';
+import Constants from 'expo-constants';
+import { checkLatestRelease, createVersionUpdateChecks } from './version-updates';
+import { RowGroup, SettingRow } from './ui';
+
+const UpdateContext = createContext<(() => void) | null>(null);
+
+export function VersionUpdateProvider({ automatic, children }: { automatic: boolean | undefined; children: ReactNode }) {
+  const [checks] = useState(() => createVersionUpdateChecks(async manual => {
+    if (Platform.OS !== 'android') return;
+    try {
+      const release = await checkLatestRelease(Constants.expoConfig?.version ?? '');
+      if (release) {
+        Alert.alert('发现新版本', `厦课 ${release.version} 已发布。`, [
+          { text: '稍后', style: 'cancel' },
+          { text: '前往下载', onPress: () => { void Linking.openURL(release.url).catch(() => Alert.alert('无法打开下载页面')); } },
+        ], { cancelable: true });
+      } else if (manual) Alert.alert('暂无可用更新');
+    } catch {
+      if (manual) Alert.alert('检查更新失败', '请检查网络或稍后重试。');
+    }
+  }));
+  useEffect(() => {
+    void checks.startup(automatic);
+  }, [automatic, checks]);
+  return <UpdateContext.Provider value={() => { void checks.manual(); }}>{children}</UpdateContext.Provider>;
+}
+
+export function VersionUpdateSettings({ automatic, onAutomaticChange }: { automatic?: boolean; onAutomaticChange?: (enabled: boolean) => void }) {
+  const check = useContext(UpdateContext);
+  if (!check || Platform.OS !== 'android') return null;
+  return <RowGroup>
+    {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={onAutomaticChange} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />}
+    <SettingRow icon="cloud-download-outline" title="检查更新" value={Constants.expoConfig?.version} last onPress={check} />
+  </RowGroup>;
+}

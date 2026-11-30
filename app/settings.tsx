@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
 import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
+import { VersionUpdateSettings } from '@/version-update-view';
 export default function Settings() {
   const { state, dispatch, real, data, schoolRemindersAvailable, changeSchoolReminders, logout } = useDemo();
   const [asking, setAsking] = useState(false);
@@ -36,6 +37,7 @@ export default function Settings() {
       <SettingRow icon={courseStyleIcon} title="课程样式" value={courseStyles[state.courseStyle]} onPress={() => router.push('/course-styles')} />
       <SettingRow icon={listStyleIcon} title="作业样式" value={listStyles[state.listStyle]} last onPress={() => router.push('/list-styles')} />
     </RowGroup>
+    <VersionUpdateSettings />
     {(state.loggedIn || real) && <RowGroup><SettingRow icon="log-out-outline" title={state.loggedIn ? '退出登录' : '清除学校登录数据'} last danger onPress={() => setConfirmLogout(true)} /></RowGroup>}
     {confirmLogout && <View style={s.detailBox}><Text style={s.cardTitle}>{state.loggedIn ? '退出登录？' : '清除学校登录数据？'}</Text><Text style={s.body}>{real ? '清除本机账号、学校会话与学习数据。' : '清除本次演示身份与签到记录。'}</Text><Button label="确认退出" onPress={() => { void logout().then(ok => { if (ok) router.replace('/profile'); }); }} /><Button secondary label="取消" onPress={() => setConfirmLogout(false)} /></View>}
   </DetailScreen>;

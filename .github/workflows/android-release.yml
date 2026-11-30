@@ -1,0 +1,86 @@
+name: Android Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-formal-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    uses: ./.github/workflows/android-apk.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: android-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: android-actions/setup-android@v4
+      - uses: actions/download-artifact@v5
+        with:
+          name: xmuc-v1
+          path: unsigned
+
+      - name: Validate release version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > previous-tags.txt
+          node --experimental-strip-types --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { versionCode } from './src/version-updates.ts';
+          const { expo } = JSON.parse(readFileSync('app.json'));
+          const code = versionCode(expo.version);
+          assert.equal(expo.android.package, 'dev.lormited.xmuc');
+          assert.equal(expo.version, JSON.parse(readFileSync('package.json')).version);
+          assert.ok(code !== null && code === expo.android.versionCode);
+          for (const tag of readFileSync('previous-tags.txt', 'utf8').split(/\r?\n/).filter(Boolean)) {
+            const previous = tag.startsWith('v') ? versionCode(tag.slice(1)) : null;
+            assert.ok(previous !== null && code > previous, `Version must increase from ${tag}`);
+          }
+          appendFileSync(process.env.GITHUB_ENV, `RELEASE_TAG=v${expo.version}\n`);
+          JS
+          apk=unsigned/xmuc-v1.apk
+          test "$(apkanalyzer manifest application-id "$apk")" = dev.lormited.xmuc
+          test "$(apkanalyzer manifest version-name "$apk")" = "$(node -p 'require("./app.json").expo.version')"
+          test "$(apkanalyzer manifest version-code "$apk")" = "$(node -p 'require("./app.json").expo.android.versionCode')"
+
+      - name: Apply formal Android signature
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?}" "${KEYSTORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
+          [[ "$CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          umask 077
+          keystore=$(mktemp)
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out xmuc-v1.apk unsigned/xmuc-v1.apk
+          certificate=$("$apksigner" verify --print-certs xmuc-v1.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "${certificate,,}" = "${CERT_SHA256,,}"
+
+      - name: Publish formal Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")
+          test -z "$existing"
+          gh release create "$RELEASE_TAG" xmuc-v1.apk --target "$GITHUB_SHA" --title "$RELEASE_TAG" --generate-notes --latest
