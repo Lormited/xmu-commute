@@ -27,7 +27,7 @@ function load(path, dependencies, globals = {}) {
 
 function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course', '10:00', '10:50')]) {
   let now = monday(9), current = 'job-1', onStop;
-  const scheduled = [], finished = [], notices = [], dismissed = [], calls = [], timers = new Map();
+  const scheduled = [], finished = [], notices = [], dismissed = [], calls = [], timers = new Map(), presented = [];
   const account = { lntId: accountId, studentNumber: '0041', name: '个人信息' };
   const courses = [{ id: 1, course_code: 'course', name: '学校课程', semester_id: 1 }];
   const cached = { version: 1, account, term: { id: 1, name: '本学期' }, courses, coursesAt: now,
@@ -45,7 +45,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     async finish(token, at) { finished.push([token, at]); }, isCurrent: token => token === current,
     post: (...args) => fixture.post(...args),
     addListener(_event, listener) { onStop = listener; return { remove() { onStop = undefined; } }; } };
-  const fixture = { files, scheduled, finished, notices, dismissed, calls, account, permission: true, isCurrent: job.isCurrent,
+  const fixture = { files, scheduled, finished, notices, dismissed, calls, account, presented, permission: true, isCurrent: job.isCurrent,
     readFile: uri => files.get(uri),
     deleteFile: uri => files.delete(uri),
     async moveFile({ from, to }) { files.set(to, files.get(from)); files.delete(from); },
@@ -56,6 +56,12 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
         : { learning: files.has('learning') ? JSON.parse(files.get('learning')) : cached, account, selected: account, accounts: [account], settings };
     },
     saveLearning: async value => { files.set('learning', JSON.stringify(value)); },
+    async saveSettings(patch) {
+      const { settings } = await fixture.loadLearning();
+      const next = { ...settings, ...patch };
+      files.set('settings', JSON.stringify(next));
+      return next;
+    },
     async advance(at) { now = at; for (const [timer, time] of timers) if (time <= now) { timers.delete(timer); timer(); } await flush(); },
     stop(token = current) { if (current === token) current = null; onStop?.({ token }); },
     read: async () => ({ rollcalls: [pending, { ...pending, rollcall_id: 82, status: 'on_call_fine' }, { ...pending, rollcall_id: 83 }] }),
@@ -67,12 +73,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   };
   const device = { load: () => fixture.loadLearning(),
     save: value => fixture.saveLearning(value),
-    async saveSettings(patch) {
-      const { settings } = await fixture.loadLearning();
-      const next = { ...settings, ...patch };
-      files.set('settings', JSON.stringify(next));
-      return next;
-    },
+    saveSettings: patch => fixture.saveSettings(patch),
     async remove() { files.delete('learning'); files.set('removed', 'true'); return fixture.loadLearning(); },
     answerNumber: (...args) => fixture.answerNumber(...args),
     async clear() {},
@@ -94,6 +95,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     'expo-notifications': { AndroidImportance: { HIGH: 4, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
       setNotificationChannelAsync: async () => ({ importance: 4 }), getNotificationChannelAsync: async () => ({ importance: 4 }),
       getPermissionsAsync: () => fixture.getPermissions(), requestPermissionsAsync: async () => ({ granted: fixture.permission }),
+      getPresentedNotificationsAsync: async () => presented.filter(notice => !dismissed.includes(notice.request.identifier)),
       dismissNotificationAsync: async identifier => { dismissed.push(identifier); } },
     './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
   }, { AbortController, Date: { now: () => now },
@@ -624,6 +626,38 @@ test('permission refusal prevents jobs and disabling stops an in-flight read and
   await restarted.runSchoolReminderJob('job-1');
   assert.deepEqual(restarted.calls, []);
   assert.deepEqual(restarted.finished, [['job-1', null]]);
+});
+
+test('a cold sync dismisses only presented attendance notifications from other accounts', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  const notice = (identifier, data) => ({ request: { identifier, content: { data } } });
+  fixture.presented.push(
+    notice('school-attendance:42:81', { source: 'school', accountId: 42, rollcallId: '81' }),
+    notice('school-attendance:41:81', { source: 'school', accountId: 41, rollcallId: '81' }),
+    notice('exam:42:81', { source: 'exam', accountId: 42 }),
+  );
+  await fixture.syncSchoolReminders();
+  assert.deepEqual(fixture.dismissed, ['school-attendance:42:81']);
+});
+
+test('a failed disable write leaves the running Job and enabled setting intact', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  await fixture.setSchoolReminders(true);
+  await fixture.advance(monday(10));
+  let respond;
+  fixture.read = () => new Promise(resolve => { respond = resolve; });
+  const running = fixture.runSchoolReminderJob('job-1');
+  await flush();
+  fixture.saveSettings = async () => { throw Error('DISK'); };
+  assert.equal(await fixture.setSchoolReminders(false), false);
+  assert.equal(fixture.schoolLearning.getSnapshot().reminders, true);
+  assert.equal(fixture.isCurrent('job-1'), true);
+  assert.equal(fixture.calls[0][2].aborted, false);
+  fixture.stop();
+  respond({ rollcalls: [] });
+  await running;
 });
 
 test('account removal can retry failed reminder deletion before deleting the account', async () => {

@@ -193,6 +193,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   let operation: { task: Promise<boolean>; includesHistory: boolean } | null = null;
   let historyOperation: Promise<boolean> | null = null;
   let restoring: Promise<boolean> | null = null;
+  let initialLogin: Promise<boolean> | null = null;
   let restoreFailed = false;
   let changingAccount = false;
   const current = (version: number) => generation === version;
@@ -266,23 +267,21 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     if (state.loggingIn || state.refreshing) return Promise.resolve(false);
     const version = generation;
     const attempt = (async () => {
-      let boundAccount: Account | null = null;
       try {
         const { learning, account, selected, accounts, settings } = await device.load();
         if (!current(version)) return false;
-        boundAccount = account;
-        const saved = cacheFrom(learning);
+        let saved: SavedLearning | null = null;
+        try { saved = cacheFrom(learning); restoreFailed = false; }
+        catch { restoreFailed = true; }
         const cachedAccount = saved?.account ?? null;
-        const recovered = restoreFailed;
-        restoreFailed = false;
         attendanceNeedsSave = false;
         publish({ ...empty, ...saved, ...settings, accounts, account: account ?? selected ?? cachedAccount, ready: true, authenticated: !!account, needsLogin: !account && !!(selected ?? cachedAccount),
-          ...(recovered ? { message: null } : {}) });
-        return true;
+          ...(restoreFailed ? { message: '学校本机数据读取失败，请重试或退出清理' } : {}) });
+        return !restoreFailed;
       } catch {
         if (current(version)) {
           restoreFailed = true;
-          publish({ account: boundAccount, ready: true, authenticated: !!boundAccount, message: '学校本机数据读取失败，请重试或退出清理' });
+          publish({ ready: true, message: '学校本机数据读取失败，请重试或退出清理' });
         }
         return false;
       }
@@ -515,7 +514,16 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     restore,
     refreshPendingRollcalls,
     canNotifyRollcall,
-    login: () => update(true),
+    login() {
+      if (initialLogin) return initialLogin;
+      if (!state.ready || restoring) {
+        return initialLogin = restore().then(() => {
+          initialLogin = null;
+          return update(true);
+        });
+      }
+      return update(true);
+    },
     refresh: () => update(false),
     refreshHistory,
     setSettings,

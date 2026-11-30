@@ -845,14 +845,17 @@ test('manual login verifies the JW session own student number and only saves sco
       assert.equal(call.options.method ?? 'GET', 'GET');
       assert.equal(call.options.body, undefined);
       assert.equal(requestCookie(call), 'JSESSIONID=web-jw');
-      assert.equal(f.learning.getSnapshot().authenticated, false);
+      assert.equal(f.learning.getSnapshot().authenticated, true);
+      assert.equal(f.learning.getSnapshot().loggingIn, true);
+      assert.deepEqual(JSON.parse(JSON.stringify(f.learning.getSnapshot().account)), recoveryAccount);
       assert.deepEqual(f.cacheMoves, []);
     } finally { identity.resolve(); }
     assert.equal(await login, valid);
-    assert.equal(f.learning.getSnapshot().authenticated, valid);
+    assert.equal(f.learning.getSnapshot().authenticated, true);
     assert.equal(f.calls.filter(call => call.url === academicProfileUrl).length, 1);
     if (!valid) {
-      assert.equal(f.learning.getSnapshot().needsLogin, true);
+      assert.equal(f.learning.getSnapshot().needsLogin, false);
+      assert.deepEqual(JSON.parse(JSON.stringify(f.learning.getSnapshot().account)), recoveryAccount);
       assert.deepEqual(f.cacheMoves, []);
       assert.equal(f.files.get(cacheName), previous);
       continue;
@@ -1657,7 +1660,8 @@ test('cancelling manual verification preserves the previous session on restart',
   f.schoolBrowser.cancel();
   verification.resolve();
   assert.equal(await login, false);
-  assert.equal(f.learning.getSnapshot().authenticated, false);
+  assert.equal(f.learning.getSnapshot().authenticated, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.learning.getSnapshot().account)), recoveryAccount);
   assert.deepEqual(f.cacheMoves, []);
   assert.equal(f.files.get(cacheName), previous);
   const reopened = fixture(f.files);
@@ -1684,10 +1688,11 @@ test('Android Back cancels login staging but waits for a dispatched replacement 
       assert.equal(f.files.get(cacheName), previous);
       modal.props.onRequestClose();
       assert.equal(host.SchoolBrowserHost()?.type ?? null, committing ? modal.type : null);
-      assert.equal(f.learning.getSnapshot().authenticated, false);
+      assert.equal(f.learning.getSnapshot().authenticated, true);
+      assert.deepEqual(JSON.parse(JSON.stringify(f.learning.getSnapshot().account)), recoveryAccount);
     } finally { gate.resolve(); }
     assert.equal(await login, succeeds);
-    assert.equal(f.learning.getSnapshot().authenticated, succeeds);
+    assert.equal(f.learning.getSnapshot().authenticated, true);
     assert.deepEqual(f.cacheMoves, succeeds ? [cacheName, cacheName] : []);
     if (!succeeds) assert.equal(f.files.get(cacheName), previous);
     if (failMove) assert.equal(f.logs.find(([, tag]) => tag === '[school-login]')?.[2].code, 'COOKIE_STORAGE');

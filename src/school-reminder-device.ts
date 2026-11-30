@@ -26,7 +26,6 @@ const file = (id: number) => new File(Paths.document, `school-reminders-${id}.js
 const temporaryFile = (id: number) => new File(Paths.document, `school-reminders-${id}.tmp`);
 const notifications = () => import('expo-notifications');
 let pending = Promise.resolve();
-let scheduledAccount: number | null = null;
 let running: { token: string; stop(): void; task: Promise<void>;
   scope?: { start: number; end: number; valid(): boolean } } | undefined;
 
@@ -76,6 +75,17 @@ async function schedule(enabled: boolean) {
   else await job.schedule(at);
 }
 
+async function dismissAttendanceNotices(matches: (id: number) => boolean) {
+  const api = await notifications();
+  for (const { request: { identifier, content: { data } } } of await api.getPresentedNotificationsAsync()) {
+    const { source, accountId, rollcallId } = data ?? {};
+    if (source === 'school' && typeof accountId === 'number' && typeof rollcallId === 'string'
+      && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId)) {
+      await api.dismissNotificationAsync(identifier).catch(() => {});
+    }
+  }
+}
+
 export function syncSchoolReminders() {
   if (!schoolRemindersAvailable) return Promise.resolve(false);
   if (running?.scope && !running.scope.valid()) {
@@ -84,43 +94,33 @@ export function syncSchoolReminders() {
   }
   return serialize(async () => {
     const { account, reminders: enabled } = schoolLearning.getSnapshot();
-    const allowed = enabled && currentAccount()?.lntId === account?.lntId && await permitted();
+    const allowed = enabled && !!currentAccount() && await permitted();
     const accountId = currentAccount()?.lntId;
     const scope = running?.scope;
-    if (allowed && scope?.valid()) {
-      const window = nextReminderWindow(schoolLearning.getSnapshot().schedule, Date.now());
-      if (window?.start === scope.start && window.end === scope.end) return enabled;
+    const window = allowed && scope?.valid() ? nextReminderWindow(schoolLearning.getSnapshot().schedule, Date.now()) : null;
+    if (!window || window.start !== scope?.start || window.end !== scope.end) {
+      running?.stop();
+      await schedule(allowed && accountId === account?.lntId);
     }
-    running?.stop();
-    if (scheduledAccount !== null && scheduledAccount !== accountId) {
-      const previous = scheduledAccount;
-      const api = await notifications();
-      for (const id of (await load(previous)).sent) await api.dismissNotificationAsync(`${channelId}:${previous}:${id}`).catch(() => {});
-    }
-    await schedule(allowed && accountId === account?.lntId);
-    scheduledAccount = allowed ? accountId ?? null : null;
+    await dismissAttendanceNotices(id => id !== schoolLearning.getSnapshot().account?.lntId);
     return enabled;
   });
 }
 
 export async function setSchoolReminders(enabled: boolean) {
   if (!schoolRemindersAvailable || enabled && !await permitted(true)) return false;
-  running?.stop();
-  if (!enabled) void job?.cancel().catch(() => {});
   if (!await schoolLearning.setSettings({ reminders: enabled })) return false;
   await syncSchoolReminders();
   return true;
 }
 
 export function clearSchoolReminders(id: number) {
-  if (scheduledAccount === id) {
+  if (schoolLearning.getSnapshot().account?.lntId === id) {
     running?.stop();
     void job?.cancel().catch(() => {});
-    scheduledAccount = null;
   }
   return serialize(async () => {
-    const api = await notifications();
-    for (const activity of (await load(id)).sent) await api.dismissNotificationAsync(`${channelId}:${id}:${activity}`).catch(() => {});
+    await dismissAttendanceNotices(accountId => accountId === id);
     for (const saved of [file(id), temporaryFile(id)]) if (saved.exists) saved.delete();
   });
 }
