@@ -10,7 +10,7 @@ export function LearningScreen() {
   const { state, dispatch, todos } = useDemo();
   const page = state.learningPage;
   const setPage = (value: number) => dispatch({ type: 'learning-page', value: value === 1 ? 1 : 0 });
-  return <Screen tab scroll={false} resource="lnt" title="学习" headerAction={<Tap
+  return <Screen tab scroll={false} resource="lnt" title="学习" headerAction={<Tap haptic
     label={page === 0 ? '作业样式：' + listStyles[state.listStyle] : '课程样式：' + courseStyles[state.courseStyle]}
     onPress={() => router.push(page === 0 ? '/list-styles' : '/course-styles')}
     style={[s.iconButton, { backgroundColor: 'transparent' }]}

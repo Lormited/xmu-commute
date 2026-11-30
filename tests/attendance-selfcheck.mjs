@@ -61,7 +61,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
   let hooks = screenHooks, context;
   const timers = new Map();
   const navigationListeners = new Map();
-  let cursor = 0, sequence = 0, now = 0, backRequests = 0, tree, focused = true;
+  let cursor = 0, sequence = 0, now = 0, backRequests = 0, pulses = 0, tree, focused = true;
   const clock = {
     setTimeout: (callback, delay) => { const timer = ++sequence; timers.set(timer, { callback, due: now + delay }); return timer; },
     clearTimeout: timer => timers.delete(timer),
@@ -123,6 +123,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (name === '@/ui') return { Button: 'Button', Icon: 'Icon', Tap: 'Tap', c: {}, s: {}, goBack };
       if (name === '@/status-motion') return { AttendanceMark: 'AttendanceMark' };
       if (name === '@/qr-attendance') return { QrAttendance: 'QrAttendance' };
+      if (name === '@/haptics') return { lightFeedback: () => pulses++ };
       return require(name);
     },
   });
@@ -179,6 +180,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
     async flush() { await new Promise(resolve => setImmediate(resolve)); render(); },
     find,
     get backRequests() { return backRequests; },
+    get pulses() { return pulses; },
     enter(value) { find(node => node.type === 'TextInput').props.onChangeText(value); render(); },
     close() { find(node => node.props?.label === '关闭签到').props.onPress(); },
     blur() { focused = false; navigationListeners.get('blur')?.(); render(); },
@@ -206,7 +208,9 @@ for (const outcome of ['success', 'ended']) {
     const app = screen(outcome);
     const historyCount = app.state.history.length;
     app.enter('0206');
+    assert.equal(app.pulses, 0, 'input and pending submission preserve existing feedback');
     app.advance(650);
+    assert.equal(app.pulses, 1, 'a result vibrates once');
     assert.equal(activeRollcalls(app.state).length, 1, 'result is visible but the sheet has not closed');
     assert.equal(canAttend(app.state, app.state.rollcalls[0].id), false, 'the retained reminder cannot submit twice');
     app.transitionEnd(false);
@@ -221,6 +225,7 @@ for (const outcome of ['success', 'ended']) {
     assert.equal(app.state.history.length, historyCount + 1);
     app.transitionEnd(true);
     assert.equal(app.state.history.length, historyCount + 1, 'repeated cleanup cannot duplicate history');
+    assert.equal(app.pulses, 1, 'render and dismissal do not repeat feedback');
   });
 }
 
@@ -241,9 +246,11 @@ test('closing an unfinished submission or a failed result leaves the reminder an
     const historyCount = app.state.history.length;
     app.enter('0206');
     if (outcome === 'failed') app.advance(650);
+    assert.equal(app.pulses, outcome === 'failed' ? 1 : 0);
     app.close(); app.dismiss(); app.transitionEnd(true); app.advance(2000);
     assert.equal(activeRollcalls(app.state).length, 1);
     assert.equal(app.state.history.length, historyCount);
+    assert.equal(app.pulses, outcome === 'failed' ? 1 : 0);
   }
 });
 

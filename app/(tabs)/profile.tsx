@@ -20,9 +20,9 @@ export default function Profile() {
       {(!state.loggedIn || (real && data.needsLogin)) && <Button label="学校统一登录" busy={real && data.loggingIn} onPress={login} />}
     </Glass>
     <View style={{ marginHorizontal: 24, marginTop: 28 }}><RowGroup>
-      <SettingRow icon="time-outline" title="历史签到" onPress={() => router.push('/history')} />
-      <SettingRow icon="settings-outline" title="设置" onPress={() => router.push('/settings')} />
-      <SettingRow icon="flask-outline" title="调试设置" last onPress={() => router.push('/lab')} />
+      <SettingRow haptic icon="time-outline" title="历史签到" onPress={() => router.push('/history')} />
+      <SettingRow haptic icon="settings-outline" title="设置" onPress={() => router.push('/settings')} />
+      <SettingRow haptic icon="flask-outline" title="调试设置" last onPress={() => router.push('/lab')} />
     </RowGroup></View>
     {!real && <Text style={[s.small, { textAlign: 'center', marginTop: 28 }]}>交互原型 · 虚构数据</Text>}
   </Screen>;

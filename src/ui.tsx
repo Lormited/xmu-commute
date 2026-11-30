@@ -12,16 +12,17 @@ import { type Todo } from './demo-data';
 import { usePressGuard } from './press-guard';
 import { PageScroll, PageScrollContext } from './page-scroll';
 import { DrawnCheck } from './status-motion';
+import { withLightFeedback } from './haptics';
 
 export const c = { ink: '#343434', secondary: '#555555', muted: '#666666', accent: '#5f5f5f', icon: '#8c7c9b', pale: '#eee7f4', line: 'rgba(185,171,196,0.18)', green: '#648b73', red: '#ae6565', amber: '#8b6d42' };
 export type IconName = keyof typeof Ionicons.glyphMap;
 export function Icon({ name, size = 21, color = c.icon }: { name: IconName; size?: number; color?: string }) {
   return <Ionicons name={name} size={size} color={color} />;
 }
-export function Tap({ children, onPress, label, style, disabled = false, testID, hitSlop = 4, role = 'button', accessibilityState }: {
-  children?: ReactNode; onPress: () => void; label?: string; style?: StyleProp<ViewStyle>; disabled?: boolean; testID?: string; hitSlop?: number; role?: AccessibilityRole; accessibilityState?: AccessibilityState;
+export function Tap({ children, onPress, label, style, disabled = false, testID, hitSlop = 4, role = 'button', accessibilityState, haptic = false }: {
+  children?: ReactNode; onPress: () => void; label?: string; style?: StyleProp<ViewStyle>; disabled?: boolean; testID?: string; hitSlop?: number; role?: AccessibilityRole; accessibilityState?: AccessibilityState; haptic?: boolean;
 }) {
-  const guard = usePressGuard(onPress);
+  const guard = usePressGuard(onPress, haptic);
   return <Pressable {...guard} testID={testID} accessibilityRole={role} accessibilityLabel={label} accessibilityState={{ ...accessibilityState, disabled }} aria-selected={accessibilityState?.selected} aria-checked={accessibilityState?.checked} aria-busy={accessibilityState?.busy} disabled={disabled} hitSlop={hitSlop} pressRetentionOffset={8} style={[style, { opacity: disabled ? 0.4 : 1 }]}>{children}</Pressable>;
 }
 export function Glass({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
@@ -30,8 +31,8 @@ export function Glass({ children, style }: { children: ReactNode; style?: StyleP
 export function Background() {
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#fff', overflow: 'hidden' }]}><LinearGradient colors={['#dfd5e9', '#ecd8e3', '#f8f1f4', '#fff']} locations={[0, 0.35, 0.72, 1]} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 660 }} /></View>;
 }
-function Page({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24 }: {
-  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number;
+function Page({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24, pullHaptic = false }: {
+  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number; pullHaptic?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const demo = useDemo();
@@ -65,10 +66,10 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
       </Tap>}
     </View>
     <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || (real && message) ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : real && message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'offline' ? '无网络，保留现有数据' : ''}</Text>
-    <PageScrollContext.Provider value={{ tab, enabled, pull, rotation, refresh, refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
+    <PageScrollContext.Provider value={{ tab, enabled, pull, rotation, refresh: pullHaptic ? withLightFeedback(refresh) : refresh, refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
-export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number }) {
+export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number; pullHaptic?: boolean }) {
   return <Page {...props} />;
 }
 export function goBack() { if (router.canGoBack()) router.back(); else router.replace('/'); }
@@ -87,10 +88,10 @@ export function SheetScreen({ title, children, height = 332 }: { title: string; 
   </View>;
 }
 export function Section({ title, action, onPress }: { title: string; action?: string; onPress?: () => void }) {
-  return <View style={[s.between, { marginHorizontal: 24, marginBottom: 14, minHeight: 26, gap: 8 }]}><Text accessibilityRole="header" style={s.sectionTitle}>{title}</Text>{action && onPress && <Tap onPress={onPress} label={action} hitSlop={9} style={[s.inline, { minHeight: 30 }]}><Text style={s.actionText}>{action}</Text><Icon name="chevron-forward" size={13} color="#93859f" /></Tap>}</View>;
+  return <View style={[s.between, { marginHorizontal: 24, marginBottom: 14, minHeight: 26, gap: 8 }]}><Text accessibilityRole="header" style={s.sectionTitle}>{title}</Text>{action && onPress && <Tap haptic onPress={onPress} label={action} hitSlop={9} style={[s.inline, { minHeight: 30 }]}><Text style={s.actionText}>{action}</Text><Icon name="chevron-forward" size={13} color="#93859f" /></Tap>}</View>;
 }
-export function Button({ label, onPress, secondary = false, disabled = false, icon, busy = false }: { label: string; onPress: () => void; secondary?: boolean; disabled?: boolean; icon?: IconName; busy?: boolean }) {
-  return <Tap label={label} onPress={onPress} disabled={disabled || busy} style={[s.button, secondary && s.secondaryButton]}>
+export function Button({ label, onPress, secondary = false, disabled = false, icon, busy = false, haptic = false }: { label: string; onPress: () => void; secondary?: boolean; disabled?: boolean; icon?: IconName; busy?: boolean; haptic?: boolean }) {
+  return <Tap haptic={haptic} label={label} onPress={onPress} disabled={disabled || busy} style={[s.button, secondary && s.secondaryButton]}>
     {busy ? <ActivityIndicator color={c.accent} /> : icon && <Icon name={icon} color={c.accent} size={19} />}
     <Text style={s.buttonText}>{label}</Text>
   </Tap>;
@@ -131,10 +132,10 @@ export function TodoRow({ todo, last = false, flushTop = false }: { todo: Todo; 
   </>;
   return <View accessible accessibilityLabel={todo.title + '，' + todo.course + (todo.deadline ? '，' + todo.deadline : '')} style={style}>{content}</View>;
 }
-export function SettingRow({ icon, title, value, onPress, danger = false, trailing, last = false }: { icon: IconName; title: string; value?: string; onPress?: () => void; danger?: boolean; trailing?: ReactNode; last?: boolean }) {
+export function SettingRow({ icon, title, value, onPress, danger = false, trailing, last = false, haptic = false }: { icon: IconName; title: string; value?: string; onPress?: () => void; danger?: boolean; trailing?: ReactNode; last?: boolean; haptic?: boolean }) {
   const { variant, rowStyle } = useRowStyle();
   const content = <><Icon name={icon} color={danger ? c.red : c.icon} /><Text style={s.settingLabel}>{title}</Text>{value && <Text style={s.settingValue} numberOfLines={1}>{value}</Text>}{trailing ?? (onPress && <Icon name="chevron-forward" size={15} color="#b9b2c1" />)}{variant === 'group' && !last && <View style={s.insetRule} />}</>;
-  return onPress ? <Tap label={title} onPress={onPress} style={[s.settingRow, rowStyle]}>{content}</Tap> : <View style={[s.settingRow, rowStyle]}>{content}</View>;
+  return onPress ? <Tap haptic={haptic} label={title} onPress={onPress} style={[s.settingRow, rowStyle]}>{content}</Tap> : <View style={[s.settingRow, rowStyle]}>{content}</View>;
 }
 export function Choice({ title, description, selected, onPress }: { title: string; description?: string; selected: boolean; onPress: () => void }) {
   return <Tap onPress={onPress} role="radio" label={title} accessibilityState={{ checked: selected }} style={[s.choice, selected && { backgroundColor: '#ece3f1', borderColor: '#d6c8df' }]}><View style={{ flex: 1, gap: 5 }}><Text style={s.todoTitle}>{title}</Text>{description && <Text style={s.small}>{description}</Text>}</View><Icon name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={selected ? c.accent : '#b6a8bf'} /></Tap>;

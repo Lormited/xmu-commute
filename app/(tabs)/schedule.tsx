@@ -22,7 +22,7 @@ export default function Schedule() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [dispatch, state.week]));
-  return <Screen tab scroll={false} resource="jw" headerGap={6} title={'第 ' + state.week + ' 周'} headerAction={<Tap
+  return <Screen tab scroll={false} resource="jw" headerGap={6} title={'第 ' + state.week + ' 周'} headerAction={<Tap haptic
     label={'冲突课程样式：' + conflictStyles[state.conflictStyle]}
     onPress={() => router.push('/conflict-styles')}
     style={[s.iconButton, { backgroundColor: 'transparent' }]}
@@ -63,7 +63,7 @@ function WeekGrid({ week }: { week: number }) {
               const course = timetable.courseFor(first.courseId, first)!;
               const count = group.sessions.length;
               const depth = Math.min(count - 1, 2);
-              return <Tap key={first.id} label={count > 1 ? '周' + days[day].label + '，第' + (group.start + 1) + '至' + group.end + '节，' + count + '门课程重叠，查看全部' : course.title + '，周' + days[day].label + '，第' + (first.start + 1) + '至' + (first.start + first.length) + '节'}
+              return <Tap haptic key={first.id} label={count > 1 ? '周' + days[day].label + '，第' + (group.start + 1) + '至' + group.end + '节，' + count + '门课程重叠，查看全部' : course.title + '，周' + days[day].label + '，第' + (first.start + 1) + '至' + (first.start + first.length) + '节'}
                 onPress={() => router.push(count > 1
                   ? { pathname: '/conflicts', params: { session: first.id, week } }
                   : { pathname: '/course', params: { id: course.id, session: first.id, week } })}

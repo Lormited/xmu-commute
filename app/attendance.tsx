@@ -9,6 +9,7 @@ import { DEMO_CODE, cleanCode, codeResult, courseFor, type AttendanceResult } fr
 import { Button, Icon, Tap, c, goBack, s } from '@/ui';
 import { AttendanceMark } from '@/status-motion';
 import { QrAttendance } from '@/qr-attendance';
+import { lightFeedback } from '@/haptics';
 
 type Phase = 'input' | 'locating' | 'submitting' | AttendanceResult;
 export default function Attendance() {
@@ -63,6 +64,7 @@ export default function Attendance() {
 
   function finish(result: AttendanceResult, feedback = '') {
     if (!mounted.current || closing.current) return;
+    lightFeedback();
     busyRef.current = false;
     timer.current = null;
     setPhase(result);
