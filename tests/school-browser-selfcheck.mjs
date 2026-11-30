@@ -890,6 +890,7 @@ test('the existing settings cleanup clears an invalid cache and enables official
   await tick();
   assert.equal(f.files.has(cacheName), false);
   assert.deepEqual(f.cookieCalls, ['clearAllStores']);
+  assert.deepEqual(app.navigations, [['dismissTo', '/profile']], 'logout returns to the existing profile tab');
   app.render();
   const login = app.loginButton('profile').props.onPress();
   await authorize(f); await initialize(f);
