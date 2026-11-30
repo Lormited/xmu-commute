@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as schedule from '../src/schedule.ts';
 import * as learning from '../src/learning.ts';
+import * as demoData from '../src/demo-data.ts';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
@@ -49,7 +50,11 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     deleteFile: uri => files.delete(uri),
     async moveFile({ from, to }) { files.set(to, files.get(from)); files.delete(from); },
     getPermissions: async () => ({ granted: fixture.permission }),
-    loadLearning: async () => ({ learning: files.has('learning') ? JSON.parse(files.get('learning')) : cached, account }),
+    loadLearning: async () => {
+      const settings = files.has('settings') ? JSON.parse(files.get('settings')) : learning.defaultSettings();
+      return files.has('removed') ? { learning: null, account: null, selected: null, accounts: [], settings }
+        : { learning: files.has('learning') ? JSON.parse(files.get('learning')) : cached, account, selected: account, accounts: [account], settings };
+    },
     saveLearning: async value => { files.set('learning', JSON.stringify(value)); },
     async advance(at) { now = at; for (const [timer, time] of timers) if (time <= now) { timers.delete(timer); timer(); } await flush(); },
     stop(token = current) { if (current === token) current = null; onStop?.({ token }); },
@@ -62,6 +67,13 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   };
   const device = { load: () => fixture.loadLearning(),
     save: value => fixture.saveLearning(value),
+    async saveSettings(patch) {
+      const { settings } = await fixture.loadLearning();
+      const next = { ...settings, ...patch };
+      files.set('settings', JSON.stringify(next));
+      return next;
+    },
+    async remove() { files.delete('learning'); files.set('removed', 'true'); return fixture.loadLearning(); },
     answerNumber: (...args) => fixture.answerNumber(...args),
     async clear() {},
     async read(action, _params, expected, signal) {
@@ -83,7 +95,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       setNotificationChannelAsync: async () => ({ importance: 4 }), getNotificationChannelAsync: async () => ({ importance: 4 }),
       getPermissionsAsync: () => fixture.getPermissions(), requestPermissionsAsync: async () => ({ granted: fixture.permission }),
       dismissNotificationAsync: async identifier => { dismissed.push(identifier); } },
-    './learning': learning, './school-device': { schoolDevice: device }, './schedule': schedule,
+    './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
   }, { AbortController, Date: { now: () => now },
     setTimeout: (callback, ms) => { timers.set(callback, now + ms); return callback; }, clearTimeout: callback => timers.delete(callback) }));
   return fixture;
@@ -361,7 +373,7 @@ test('the persisted enabled Job reads only pending LNT activities and dedupes af
   assert.equal(headless.calls[0][1].lntId, 41);
   assert.equal(headless.notices.length, 1);
   assert.equal(headless.notices[0], 'school-attendance:41:81');
-  assert.deepEqual(JSON.parse(headless.files.get('school-reminders.json')).sent, ['81']);
+  assert.deepEqual(JSON.parse(headless.files.get('school-reminders-41.json')).sent, ['81']);
   headless.stop();
   await running;
   assert.deepEqual(headless.finished, []);
@@ -376,7 +388,8 @@ test('the persisted enabled Job reads only pending LNT activities and dedupes af
 });
 
 test('one poll reads reminder records once and saves each posted activity before the next', async () => {
-  const fixture = schoolFixture(), reminderFile = 'school-reminders.json';
+  const fixture = schoolFixture(), reminderFile = 'school-reminders-41.json';
+  fixture.files.set(reminderFile, JSON.stringify({ accountId: 41, sent: [] }));
   const activities = async () => ({ rollcalls: [81, 84, 85].map(rollcall_id => ({ rollcall_id, course_id: 1 })) });
   await fixture.schoolLearning.restore();
   await fixture.setSchoolReminders(true);
@@ -387,7 +400,7 @@ test('one poll reads reminder records once and saves each posted activity before
   fixture.readFile = uri => { if (uri === reminderFile) reads++; return readFile(uri); };
   const sentBeforePost = [];
   fixture.post = async (...args) => {
-    sentBeforePost.push(JSON.parse(fixture.files.get(reminderFile)).sent);
+    sentBeforePost.push(JSON.parse(fixture.files.get(reminderFile) ?? '{"sent":[]}').sent);
     if (args[3] === '85') throw Error('UNAVAILABLE');
     return post(...args);
   };
@@ -435,7 +448,7 @@ test('a timetable change can replace the Job between notices in the same poll', 
   await running;
   assert.deepEqual(fixture.scheduled, [monday(9, 50), monday(13, 50)]);
   assert.deepEqual(fixture.notices, ['school-attendance:41:81']);
-  assert.deepEqual(JSON.parse(fixture.files.get('school-reminders.json')).sent, ['81']);
+  assert.deepEqual(JSON.parse(fixture.files.get('school-reminders-41.json')).sent, ['81']);
 });
 
 test('an unacknowledged notice retries with the same identifier after restart', async () => {
@@ -465,7 +478,7 @@ test('failed notification dispatch retries the same identifier within its window
   const fixture = schoolFixture();
   await fixture.schoolLearning.restore();
   assert.equal(await fixture.setSchoolReminders(true), true);
-  const reminderSettings = fixture.files.get('school-reminders.json');
+  const reminderSettings = fixture.files.get('school-reminders-41.json');
   const move = fixture.moveFile;
   let savedNotices = 0;
   fixture.moveFile = options => { savedNotices++; return move(options); };
@@ -482,7 +495,7 @@ test('failed notification dispatch retries the same identifier within its window
   await flush();
   assert.equal(attempts.length, 1);
   assert.equal(fixture.notices.length, 0);
-  assert.equal(fixture.files.get('school-reminders.json'), reminderSettings);
+  assert.equal(fixture.files.get('school-reminders-41.json'), reminderSettings);
   assert.equal(savedNotices, 0);
   assert.deepEqual(fixture.dismissed, []);
   await fixture.advance(monday(10, 1));
@@ -501,6 +514,7 @@ test('Job preflight leaves transient permission and storage errors to native ret
   const foreground = schoolFixture();
   await foreground.schoolLearning.restore();
   await foreground.setSchoolReminders(true);
+  foreground.files.set('school-reminders-41.json', JSON.stringify({ accountId: 41, sent: [] }));
   for (const failure of ['getPermissions', 'readFile']) {
     const headless = schoolFixture(foreground.files);
     await headless.advance(monday(10));
@@ -612,27 +626,28 @@ test('permission refusal prevents jobs and disabling stops an in-flight read and
   assert.deepEqual(restarted.finished, [['job-1', null]]);
 });
 
-test('logout cleanup retries failed reminder deletion with no current account', async () => {
+test('account removal can retry failed reminder deletion before deleting the account', async () => {
   const fixture = schoolFixture();
   await fixture.schoolLearning.restore();
   await fixture.setSchoolReminders(true);
-  const saved = 'school-reminders.json';
+  const saved = 'school-reminders-41.json';
+  fixture.files.set(saved, JSON.stringify({ accountId: 41, sent: [] }));
   fixture.files.set(saved.replace(/\.json$/, '.tmp'), fixture.files.get(saved));
   const remove = fixture.deleteFile;
   fixture.deleteFile = () => { throw Error('TEMPORARILY_UNAVAILABLE'); };
-  const clearing = fixture.clearSchoolReminders();
-  assert.equal(await fixture.schoolLearning.logout(), true);
-  await assert.rejects(clearing, /TEMPORARILY_UNAVAILABLE/);
+  assert.equal(await fixture.schoolLearning.logout(), false);
+  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
   fixture.deleteFile = remove;
+  assert.equal(await fixture.schoolLearning.logout(), true);
   assert.equal(fixture.schoolLearning.getSnapshot().account, null);
-  await fixture.clearSchoolReminders();
-  assert.equal(fixture.files.size, 0);
+  assert.equal(fixture.files.has(saved), false);
+  assert.equal(JSON.parse(fixture.files.get('settings')).reminders, true);
 });
 
 for (const [action, stop] of [
   ['system stop', fixture => fixture.stop()],
   ['disable', fixture => fixture.setSchoolReminders(false)],
-  ['logout', fixture => fixture.clearSchoolReminders()],
+  ['logout', fixture => fixture.schoolLearning.logout()],
   ['window expiry', fixture => fixture.advance(monday(11))],
 ]) {
   test(`${action} drops a queued native post without marking it delivered`, async () => {
@@ -652,7 +667,7 @@ for (const [action, stop] of [
     const running = fixture.runSchoolReminderJob('job-1').then(() => { stopped = true; });
     await flush();
     assert.ok(deliver);
-    assert.deepEqual(JSON.parse(fixture.files.get('school-reminders.json')).sent, []);
+    assert.equal(fixture.files.has('school-reminders-41.json'), false);
     const cancellation = stop(fixture);
     await flush();
     const wasCurrent = fixture.isCurrent('job-1'), hadStopped = stopped;
@@ -665,7 +680,7 @@ for (const [action, stop] of [
     assert.deepEqual(fixture.notices, []);
     assert.deepEqual(fixture.dismissed, []);
     assert.deepEqual(fixture.finished, action === 'window expiry' ? [['job-1', null]] : []);
-    if (action !== 'logout') assert.deepEqual(JSON.parse(fixture.files.get('school-reminders.json')).sent, []);
+    if (action !== 'logout') assert.equal(fixture.files.has('school-reminders-41.json'), false);
     if (action === 'window expiry') return;
     const restarted = schoolFixture(fixture.files);
     await restarted.advance(monday(10, 1));
@@ -677,9 +692,9 @@ for (const [action, stop] of [
   });
 }
 
-test('cold and warm taps wait for local readiness and open the given ID even when signed out', async () => {
+test('cold and warm taps wait for readiness and accept only the current account identity', async () => {
   const makeResponse = (identifier, data, date = monday(10)) => ({ actionIdentifier: 'default', notification: { date, request: { identifier, content: { data } } } });
-  const cold = makeResponse('cold', { source: 'school', rollcallId: '81' });
+  const cold = makeResponse('cold', { source: 'school', rollcallId: '81', accountId: 41 });
   let last = cold, listener, cleanup, cleared = 0, removed = 0, ready = false, key;
   const routes = [];
   const api = { DEFAULT_ACTION_IDENTIFIER: 'default',
@@ -690,7 +705,8 @@ test('cold and warm taps wait for local readiness and open the given ID even whe
   const bridge = load('../src/attendance-notification-bridge.tsx', {
     react: { useEffect: effect => { cleanup = effect(); } }, 'react-native': { Platform: { OS: 'android' } },
     'expo-router': { router: { push: route => routes.push(route) }, useRootNavigationState: () => ({ key }) },
-    'expo-notifications': api, './demo-context': { useDemo: () => ({ data: { ready, authenticated: false, account: null, rollcalls: [] } }) },
+    'expo-notifications': api, './demo-context': { useDemo: () => ({ data: { ready } }) },
+    './school-reminder-device': { schoolLearning: { getSnapshot: () => ({ authenticated: true, account: { lntId: 41 } }) } },
   });
   bridge.AttendanceNotificationBridge(); await flush();
   assert.equal(listener, undefined);
@@ -704,7 +720,8 @@ test('cold and warm taps wait for local readiness and open the given ID even whe
   assert.equal(cleared, 1);
   listener(last = makeResponse('foreign', { source: 'other', rollcallId: '82' })); await flush();
   listener(last = makeResponse('legacy', { source: 'school' })); await flush();
-  const data = { source: 'school', rollcallId: '99' };
+  listener(last = makeResponse('old-account', { source: 'school', rollcallId: '82', accountId: 42 }));
+  const data = { source: 'school', rollcallId: '99', accountId: 41 };
   const original = makeResponse('ended', data);
   const reposted = makeResponse('ended', data, monday(10, 1));
   last = reposted;
@@ -715,7 +732,7 @@ test('cold and warm taps wait for local readiness and open the given ID even whe
   assert.deepEqual(routes.map(route => [route.pathname, route.params.id]), [['/attendance', '81'], ['/attendance', '99'], ['/attendance', '99']]);
   assert.equal(afterOriginal, reposted, 'an older response does not clear a newer delivery with the same identifier');
   assert.equal(last, null, 'the handled reposted response is cleared');
-  assert.equal(cleared, 4);
+  assert.equal(cleared, 5);
   cleanup();
   assert.equal(removed, 1);
   listener(makeResponse('after-cleanup', { source: 'school', rollcallId: '100' })); await flush();

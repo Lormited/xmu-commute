@@ -5,6 +5,24 @@ import { isPosition, type Position } from './location-attendance.ts';
 import { qrData } from './qr.ts';
 
 export type Account = { lntId: number; studentNumber: string; name: string };
+export type GlobalSettings = {
+  refreshSchedule: boolean; reminders: boolean; showWeekends: boolean;
+  listStyle: 'space' | 'soft' | 'group'; courseStyle: 'grid' | 'list';
+  accountCardStyle: 'original' | 'stacked'; conflictStyle: 'stack' | 'fold';
+  examReminderMinutes: number[]; autoCheckUpdates: boolean;
+};
+export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false,
+  listStyle: 'space', courseStyle: 'grid', accountCardStyle: 'stacked', conflictStyle: 'fold',
+  examReminderMinutes: [60, 1440], autoCheckUpdates: true });
+export function settingsFrom(value: unknown): GlobalSettings {
+  const settings = value as GlobalSettings;
+  if (!settings || ![settings.refreshSchedule, settings.reminders, settings.showWeekends, settings.autoCheckUpdates].every(value => typeof value === 'boolean')
+    || !['space', 'soft', 'group'].includes(settings.listStyle) || !['grid', 'list'].includes(settings.courseStyle)
+    || !['original', 'stacked'].includes(settings.accountCardStyle) || !['stack', 'fold'].includes(settings.conflictStyle)
+    || !Array.isArray(settings.examReminderMinutes) || !settings.examReminderMinutes.every(minutes => [15, 30, 60, 1440].includes(minutes))) throw Error('INVALID_SETTINGS');
+  const { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examReminderMinutes } = settings;
+  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examReminderMinutes: [...new Set(examReminderMinutes)] };
+}
 export type SchoolTodo = {
   id: number; course_id: number; course_name: string;
   title: string; type: string; end_time: string | null; is_locked: boolean;
@@ -20,19 +38,23 @@ export type SchoolHistory = {
   rollcall_time: string; title: string; student_status: string; status: 'on_call_fine' | 'absent';
   student_status_detail: string | null; is_number?: boolean; is_radar?: boolean; type?: string;
 };
-export type LearningSnapshot = {
+export type LearningSnapshot = GlobalSettings & {
+  accounts: Account[];
   account: Account | null; todos: SchoolTodo[]; todosAt: number | null;
   term: SchoolTerm | null; courses: SchoolCourse[]; coursesAt: number | null;
-  schedule: SchoolSchedule | null; scheduleAt: number | null; refreshSchedule: boolean;
+  schedule: SchoolSchedule | null; scheduleAt: number | null;
   rollcalls: Rollcall[]; attendance: CompletedAttendance; pendingAttendance: CompletedAttendance;
   history: SchoolHistory[]; historyAt: number | null; historyRefreshing: boolean; historyMessage: string | null;
   authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; message: string | null; needsLogin: boolean;
 };
 export type SchoolDevice = {
-  load(): Promise<{ learning: unknown; account: Account | null }>;
-  save(learning: SavedLearning | { version: 1; refreshSchedule: boolean; account?: never }): Promise<void>;
+  load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings }>;
+  select(id: number): ReturnType<SchoolDevice['load']>;
+  remove(id: number): ReturnType<SchoolDevice['load']>;
+  saveSettings(settings: Partial<GlobalSettings>): Promise<GlobalSettings>;
+  save(learning: SavedLearning): Promise<void>;
   clear(): Promise<void>;
-  authenticate(): Promise<{ learning: unknown; account: Account }>;
+  authenticate(): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings }>;
   read(action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms' | 'jwWeek' | 'courses' | 'history' | 'jwSchedule', params?: { semesterId?: number; jwTermCode?: string; courseId?: number; studentId?: number; studentNumber?: string }, account?: Account, signal?: AbortSignal): Promise<unknown>;
   answerNumber(rollcallId: string, numberCode: string, account: Account): Promise<AttendanceReceipt>;
   submitLocation(rollcallId: string, position: Position, account: Account): Promise<AttendanceReceipt>;
@@ -105,7 +127,7 @@ const sortHistory = (items: SchoolHistory[]) => items.sort((a, b) => Date.parse(
 const remainingRollcalls = (rollcalls: Rollcall[], attendance: CompletedAttendance) =>
   rollcalls.filter(({ id }) => !Object.hasOwn(attendance, id));
 type SavedLearning = { version: 1; account: Account; todos: SchoolTodo[]; todosAt: number;
-  term: SchoolTerm; courses: SchoolCourse[]; coursesAt: number; schedule: SchoolSchedule | null; scheduleAt: number | null; refreshSchedule: boolean; rollcalls: Rollcall[]; attendance: CompletedAttendance; history: SchoolHistory[]; historyAt: number | null };
+  term: SchoolTerm; courses: SchoolCourse[]; coursesAt: number; schedule: SchoolSchedule | null; scheduleAt: number | null; rollcalls: Rollcall[]; attendance: CompletedAttendance; history: SchoolHistory[]; historyAt: number | null };
 const loginFailures: Record<string, string> = {
   native: '学校登录组件加载失败，请检查安装版本',
   pkce: '学校登录准备失败，请重试',
@@ -116,12 +138,11 @@ const loginFailures: Record<string, string> = {
   lnt: 'LNT 登录失败，请重试',
   flush: '登录状态保存失败，请重新登录',
 };
-function cacheFrom(value: unknown): SavedLearning | { refreshSchedule: boolean; account?: never } | null {
+function cacheFrom(value: unknown): SavedLearning | null {
   if (value === null) return null;
   const data = value as SavedLearning;
-  if (data?.version !== 1 || typeof data.refreshSchedule !== 'boolean') throw Error('INVALID_CACHE');
-  const { account, term, schedule: cachedSchedule, scheduleAt, historyAt, rollcalls, attendance, refreshSchedule } = data;
-  if (!Object.hasOwn(data, 'account') && Object.keys(data).length === 2) return { refreshSchedule };
+  if (data?.version !== 1) throw Error('INVALID_CACHE');
+  const { account, term, schedule: cachedSchedule, scheduleAt, historyAt, rollcalls, attendance } = data;
   if (!account || !Number.isSafeInteger(account.lntId) || account.lntId <= 0
     || typeof account.studentNumber !== 'string' || !account.studentNumber.trim() || typeof account.name !== 'string'
     || !term || !Number.isSafeInteger(term.id) || term.id <= 0 || typeof term.name !== 'string' || !term.name.trim()
@@ -148,14 +169,14 @@ function cacheFrom(value: unknown): SavedLearning | { refreshSchedule: boolean; 
     && ['number', 'qr', 'radar'].includes(item.method)) || !attendance || typeof attendance !== 'object' || Array.isArray(attendance)
     || !Object.values(attendance).every(result => result === 'success' || result === 'ended')) throw Error('INVALID_CACHE');
   return { version: 1, account, term, courses, coursesAt: data.coursesAt, schedule, scheduleAt,
-    todos: todosFrom({ todo_list: data.todos }), todosAt: data.todosAt, refreshSchedule, rollcalls, attendance, history, historyAt };
+    todos: todosFrom({ todo_list: data.todos }), todosAt: data.todosAt, rollcalls, attendance, history, historyAt };
 }
 
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
-export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false) {
-  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, refreshSchedule: false, rollcalls: [], attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, message: null, needsLogin: false };
-  let state: LearningSnapshot = { ...empty, ready: false };
+export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, clearReminders = async (_accountId: number) => {}) {
+  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, rollcalls: [], attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, message: null, needsLogin: false };
+  let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
   const publish = (patch: Partial<LearningSnapshot>) => {
     state = { ...state, ...patch };
@@ -172,9 +193,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   let operation: { task: Promise<boolean>; includesHistory: boolean } | null = null;
   let historyOperation: Promise<boolean> | null = null;
   let restoring: Promise<boolean> | null = null;
-  let clearing: Promise<boolean> | null = null;
-  let cleanupFailed = false;
   let restoreFailed = false;
+  let changingAccount = false;
   const current = (version: number) => generation === version;
   function invalidateSession(message: string) {
     generation++; operation = null; historyOperation = null;
@@ -182,11 +202,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   }
   const completed = () => ({ ...state.attendance, ...state.pendingAttendance });
   async function saveLearning(changes: Partial<SavedLearning> = {}) {
-    const { account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt, refreshSchedule, rollcalls, history, historyAt } = { ...state, ...changes };
+    const { account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt, rollcalls, history, historyAt } = { ...state, ...changes };
     if (!account || !term || todosAt === null || coursesAt === null) throw Error('INVALID_CACHE');
     const attendance = completed();
     await device.save({ version: 1, account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt,
-      refreshSchedule, rollcalls: remainingRollcalls(rollcalls, attendance), history, historyAt, attendance });
+      rollcalls: remainingRollcalls(rollcalls, attendance), history, historyAt, attendance });
     attendanceNeedsSave = false;
     if (state.message === attendanceSaveFailure) publish({ message: null });
   }
@@ -240,7 +260,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     });
   }
   function restore(): Promise<boolean> {
-    if (clearing || cleanupFailed) return Promise.resolve(false);
+    if (changingAccount) return Promise.resolve(false);
     if (restoring) return restoring;
     if (state.ready && !restoreFailed) return Promise.resolve(true);
     if (state.loggingIn || state.refreshing) return Promise.resolve(false);
@@ -248,7 +268,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const attempt = (async () => {
       let boundAccount: Account | null = null;
       try {
-        const { learning, account } = await device.load();
+        const { learning, account, selected, accounts, settings } = await device.load();
         if (!current(version)) return false;
         boundAccount = account;
         const saved = cacheFrom(learning);
@@ -256,7 +276,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const recovered = restoreFailed;
         restoreFailed = false;
         attendanceNeedsSave = false;
-        publish({ ...saved, account: account ?? cachedAccount, ready: true, authenticated: !!account, needsLogin: !account && !!cachedAccount,
+        publish({ ...empty, ...saved, ...settings, accounts, account: account ?? selected ?? cachedAccount, ready: true, authenticated: !!account, needsLogin: !account && !!(selected ?? cachedAccount),
           ...(recovered ? { message: null } : {}) });
         return true;
       } catch {
@@ -279,10 +299,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     return sortHistory(responses.flatMap(result => result.status === 'fulfilled' ? result.value : []));
   }
   function update(login: boolean): Promise<boolean> {
-    if (clearing || cleanupFailed) return Promise.resolve(false);
+    if (changingAccount) return Promise.resolve(false);
     if (operation && (!login || state.loggingIn)) return operation.task;
     if (!login && !state.authenticated) return Promise.resolve(false);
-    if (!login && historyOperation) return historyOperation.then(() => update(false));
+    if (!login && historyOperation) {
+      const version = identity;
+      return historyOperation.then(() => version === identity && update(false));
+    }
     if (login) { identity++; submissions.clear(); historyOperation = null; publish({ historyRefreshing: false, historyMessage: null }); }
     const version = ++generation;
     const fullBatch = login || state.todosAt === null;
@@ -295,7 +318,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         await writing;
         if (!current(version)) return false;
         if (login) {
-          const { account, learning } = await device.authenticate();
+          const { account, learning, accounts, settings } = await device.authenticate();
           if (!current(version)) return false;
           let saved: ReturnType<typeof cacheFrom> = null;
           try {
@@ -304,7 +327,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           } catch { restoreFailed = true; }
           authorized = true;
           attendanceNeedsSave = false;
-          publish({ ...empty, ...saved, account, loggingIn: true, refreshing: true, authenticated: true });
+          publish({ ...empty, ...saved, ...settings, accounts, account, loggingIn: true, refreshing: true, authenticated: true });
         }
         if (!current(version)) return false;
         const { account } = state;
@@ -329,7 +352,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const courses = coursesFrom(await device.read('courses', { semesterId: term.id }, account), term);
         if (!current(version)) return false;
         failure = '教务课表更新失败，已保留原数据';
-        const schedule = includeSchedule ? await readSchedule(device, account.studentNumber, now, state.schedule) : state.schedule;
+        const schedule = includeSchedule ? await readSchedule(device, account.studentNumber, now, state.schedule, account) : state.schedule;
         if (!current(version)) return false;
         const keepHistory = state.term?.id === term.id;
         if (fullBatch) failure = '历史签到读取失败，已保留原数据';
@@ -358,12 +381,12 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (current(version)) {
           const { code, loginStage, needsLogin: sessionUnverified } = (error as SchoolFailure) ?? {};
           const retry = loginRetryMessage(code, sessionUnverified);
-          const needsLogin = !authorized || !!retry;
+          const needsLogin = authorized ? !!retry : !state.authenticated;
           const loginFailure = loginStage && Object.hasOwn(loginFailures, loginStage) ? loginFailures[loginStage] : undefined;
           publish({ ...(needsLogin ? { authenticated: false, needsLogin: true } : {}),
             message: code === 'CANCELLED' ? '已取消学校登录' : loginFailure ?? retry ?? failure });
         }
-        return false;
+        return current(version) && login && authorized;
       } finally {
         if (current(version)) { operation = null; publish({ loggingIn: false, refreshing: false }); }
       }
@@ -404,12 +427,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       return active.task;
   }
   function refreshHistory(): Promise<boolean> {
-    if (clearing || cleanupFailed) return Promise.resolve(false);
+    if (changingAccount) return Promise.resolve(false);
     if (operation) {
       const { task, includesHistory } = operation;
-      return task.then(saved => includesHistory && saved ? true : refreshHistory());
+      const version = identity;
+      return task.then(saved => version === identity && (includesHistory && saved && !state.message ? true : refreshHistory()));
     }
-    if (!state.ready) return restore().then(refreshHistory);
+    if (!state.ready) return restore().then(restored => restored ? refreshHistory() : false);
     if (historyOperation) return historyOperation;
     if (!state.authenticated) return Promise.resolve(false);
     const { account, courses, todosAt } = state;
@@ -449,6 +473,42 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     historyOperation = task;
     return task;
   }
+  async function setSettings(patch: Partial<GlobalSettings>): Promise<boolean> {
+    if (!await restore()) return false;
+    const saved = writing.then(async () => {
+      publish(await device.saveSettings(patch));
+      return true;
+    }).catch(() => { publish({ message: '设置保存失败，请重试' }); return false; });
+    writing = saved.then(() => {});
+    return saved;
+  }
+  async function changeAccount(id: number, remove: boolean): Promise<boolean> {
+    if (changingAccount || state.loggingIn || !state.accounts.some(account => account.lntId === id)) return false;
+    if (!remove && state.account?.lntId === id) return true;
+    const changesCurrent = !remove || state.account?.lntId === id;
+    changingAccount = true;
+    if (changesCurrent) {
+      generation++; identity++; submissions.clear(); operation = null; historyOperation = null; restoring = null;
+      publish({ refreshing: false, historyRefreshing: false, loggingIn: true });
+    }
+    try {
+      await writing;
+      if (remove) await clearReminders(id);
+      const { account, selected, learning, accounts, settings } = await (remove ? device.remove(id) : device.select(id));
+      if (changesCurrent) {
+        restoreFailed = false;
+        attendanceNeedsSave = false;
+        let saved: SavedLearning | null = null;
+        try { saved = cacheFrom(learning); } catch { restoreFailed = true; }
+        publish({ ...empty, ...saved, ...settings, accounts, account: selected, authenticated: !!account, needsLogin: !!selected && !account });
+      } else publish({ accounts });
+    } catch {
+      publish({ loggingIn: false, message: '账号操作失败，请重试' });
+      return false;
+    } finally { changingAccount = false; }
+    if (!remove) void update(false);
+    return true;
+  }
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -458,24 +518,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     login: () => update(true),
     refresh: () => update(false),
     refreshHistory,
-    async setRefreshSchedule(enabled: boolean): Promise<boolean> {
-      if (typeof enabled !== 'boolean' || clearing || cleanupFailed || state.loggingIn) return false;
-      const version = identity;
-      await restore();
-      const saved = writing.then(async () => {
-        if (version !== identity || clearing || cleanupFailed || restoreFailed) return false;
-        if (state.todosAt !== null) await saveLearning({ refreshSchedule: enabled });
-        else await device.save({ version: 1, refreshSchedule: enabled });
-        if (version !== identity) return false;
-        publish({ refreshSchedule: enabled, message: null });
-        return true;
-      }).catch(() => {
-        if (version === identity) publish({ message: '课表刷新设置保存失败，请重试' });
-        return false;
-      });
-      writing = saved.then(() => {});
-      return saved;
-    },
+    setSettings,
+    setRefreshSchedule: (enabled: boolean) => setSettings({ refreshSchedule: enabled }),
+    selectAccount: (id: number) => changeAccount(id, false),
+    removeAccount: (id: number) => changeAccount(id, true),
     submitNumber(id: string, numberCode: string): Promise<AttendanceReceipt> {
       return submitAttendance(id, 'number', typeof numberCode === 'string' && /^\d{4}$/.test(numberCode), account => device.answerNumber(id, numberCode, account));
     },
@@ -502,20 +548,15 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       }
       if (ids.some(id => state.pendingAttendance[id])) publish({ attendance, pendingAttendance });
     },
-    logout(): Promise<boolean> {
-      if (clearing) return clearing;
-      const version = ++generation;
-      identity++; submissions.clear();
-      operation = null; historyOperation = null; restoring = null;
-      publish(empty);
-      const task = writing.then(() => device.clear());
-      writing = task.catch(() => {});
-      clearing = task.then(() => { cleanupFailed = false; restoreFailed = false; attendanceNeedsSave = false; return true; }, () => {
-        cleanupFailed = true;
-        if (current(version)) publish({ message: '学校本机数据或网页登录状态清理失败，请重试退出' });
-        return false;
-      }).finally(() => { clearing = null; });
-      return clearing;
+    async logout(): Promise<boolean> {
+      if (state.account) return changeAccount(state.account.lntId, true);
+      if (!restoreFailed || changingAccount || state.loggingIn) return false;
+      try {
+        await device.clear();
+        restoreFailed = false;
+        publish({ ...empty, ...defaultSettings(), accounts: [] });
+        return true;
+      } catch { publish({ message: '学校本机数据清理失败，请重试' }); return false; }
     },
   };
 }

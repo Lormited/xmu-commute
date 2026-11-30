@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { router, useRootNavigationState } from 'expo-router';
 import type { NotificationResponse } from 'expo-notifications';
 import { useDemo } from './demo-context';
+import { schoolLearning } from './school-reminder-device';
 
 export function AttendanceNotificationBridge() {
   const { data: { ready } } = useDemo();
@@ -20,9 +21,10 @@ export function AttendanceNotificationBridge() {
         const key = `${identifier}:${date}`;
         if (seen.has(key)) return;
         seen.add(key);
-        const { source, rollcallId } = data ?? {};
+        const { source, rollcallId, accountId } = data ?? {};
         try {
-          if (source === 'school' && typeof rollcallId === 'string' && rollcallId.trim()) {
+          const snapshot = schoolLearning.getSnapshot();
+          if (source === 'school' && snapshot.authenticated && !snapshot.loggingIn && accountId === snapshot.account?.lntId && typeof rollcallId === 'string' && rollcallId.trim()) {
             router.push({ pathname: '/attendance', params: { id: rollcallId } });
           }
           const latest = active ? api.getLastNotificationResponse()?.notification : undefined;
