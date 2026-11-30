@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createLearning, defaultSettings, historyView } from '../src/learning.ts';
+import { attendedSessionIds, createLearning, defaultSettings, historyView } from '../src/learning.ts';
 import { visibleHistory } from '../src/demo-data.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
@@ -13,6 +13,50 @@ const saved = { version: 1, account: { lntId: 42, studentNumber: '001234', name:
   schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], attendance: {}, refreshSchedule: false };
 const otherAccount = { lntId: 99, studentNumber: '009999', name: '另一同学' };
 const tick = () => new Promise(resolve => setImmediate(resolve));
+test('ordinary refresh reads each scheduled course once and replaces only its current-day records', async () => {
+  const date = new Date(2026, 10, 10, 12), timestamp = date.getTime();
+  const row = { ...scheduleRow, KSSJ: '08:00', JSSJ: '08:45' };
+  const history = [
+    { ...record, course_id: 3, course_name: course.name, rollcall_id: 20, rollcall_time: '2026-11-10T08:08:00+08:00' },
+    { ...record, course_id: 3, course_name: course.name },
+    { ...record, course_id: 4, course_name: otherCourse.name, rollcall_id: 21, rollcall_time: '2026-11-10T09:00:00+08:00' },
+  ];
+  const f = fixture(JSON.stringify({ ...saved, courses: [course, { ...otherCourse, course_code: '002-A' }], history, historyAt: 1000,
+    schedule: { jwTermCode: '20261', name: '秋季', currentWeek: 8, weeks: [8], weekAt: timestamp, rows: [row, { ...row, WID: 'row-2', KSSJ: '10:00', JSSJ: '10:45', KSJCDM: 3, JSJCDM: 3 }] }, scheduleAt: timestamp }));
+  const read = f.device.read;
+  f.device.read = async (action, params) => {
+    if (action === 'courses') return { courses: [course, { ...otherCourse, course_code: '002-A' }] };
+    if (action === 'history') {
+      f.calls.push([action, params]);
+      return { rollcalls: [{ ...record, rollcall_id: 22, rollcall_time: '2026-11-10T08:15:00+08:00' }, { ...record, rollcall_id: 23 }] };
+    }
+    return read(action, params);
+  };
+  const learning = createLearning(f.device, () => timestamp);
+  await learning.restore();
+  assert.equal(await learning.refresh(), true);
+  assert.deepEqual(f.calls.filter(([action]) => action === 'history'), [['history', { courseId: 3, studentId: 42 }]]);
+  assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [21, 22, 11]);
+  assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
+  const previous = f.stored(), snapshot = learning.getSnapshot(), successfulRead = f.device.read;
+  f.device.read = (action, params) => action === 'history' ? Promise.reject(Error('NETWORK')) : successfulRead(action, params);
+  assert.equal(await learning.refresh(), false);
+  assert.equal(f.stored(), previous);
+  assert.strictEqual(learning.getSnapshot().history, snapshot.history);
+  assert.match(learning.getSnapshot().message, /历史签到读取失败/);
+});
+test('today card status requires a successful record within exactly one matching course period', () => {
+  const day = new Date('2026-11-10T12:00:00+08:00');
+  const session = { id: 'morning', courseId: '3', day: 1, start: 0, length: 1, time: '08:00 — 08:45' };
+  const sessions = [session, { ...session, id: 'later', start: 2, time: '10:00 — 10:45' },
+    { ...session, id: 'other', courseId: '4' }];
+  const history = [{ ...record, course_id: 3, course_name: course.name, rollcall_time: '2026-11-10T00:15:00Z' }];
+  assert.deepEqual([...attendedSessionIds(sessions, history, day)], ['morning']);
+  assert.deepEqual([...attendedSessionIds([...sessions, { ...session, id: 'overlap', time: '08:10 — 09:00' }], history, day)], []);
+  for (const changed of [{ status: 'absent' }, { rollcall_time: '2026-11-09T00:15:00Z' }, { rollcall_time: '2026-11-10T00:45:01Z' }, { rollcall_time: '2026-11-10T08:15:00' }, { course_id: 7 }]) {
+    assert.deepEqual([...attendedSessionIds(sessions, [{ ...history[0], ...changed }], day)], []);
+  }
+});
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account ?? null) {
   const calls = [];
@@ -446,6 +490,47 @@ async function combinedFixture(enabled = false) {
   assert.equal(await f.learning.setRefreshSchedule(enabled), true);
   return f;
 }
+
+test('a confirmed receipt refreshes once after the sheet closes, including a late confirmed result', async () => {
+  for (const closedEarly of [false, true]) {
+    const f = await combinedFixture();
+    f.calls.length = 0;
+    const gate = deferred();
+    f.device.answerNumber = async () => { await gate.promise; return { result: 'success', message: '学校确认' }; };
+    const answer = f.learning.submitNumber('81', '0007');
+    if (closedEarly) f.learning.attendanceDismissed({ ids: ['81'] });
+    gate.resolve(); await answer; await tick();
+    if (!closedEarly) {
+      assert.deepEqual(f.calls, []);
+      f.learning.attendanceDismissed({ ids: ['81'] });
+    }
+    f.learning.attendanceDismissed({ openIds: [] });
+    await tick();
+    assert.equal(f.calls.filter(([action]) => action === 'todos').length, 1);
+    assert.deepEqual(f.learning.getSnapshot().attendance, { '81': 'success' });
+    assert.deepEqual(f.learning.getSnapshot().rollcalls, []);
+    assert.equal(JSON.parse(f.stored()).attendance['81'], 'success');
+  }
+});
+
+test('a queued receipt refresh cannot run for the replacement account', async () => {
+  const f = await combinedFixture(), gate = deferred(), read = f.device.read;
+  let first = true;
+  f.device.read = async (action, params) => {
+    if (first && action === 'todos') { first = false; await gate.promise; }
+    return read(action, params);
+  };
+  f.calls.length = 0;
+  const ordinary = f.learning.refresh(); await tick();
+  assert.equal((await f.learning.submitNumber('81', '0007')).result, 'success');
+  f.learning.attendanceDismissed({ ids: ['81'] });
+  f.loginAs(otherAccount);
+  assert.equal(await f.learning.login(), true);
+  gate.resolve(); assert.equal(await ordinary, false); await tick();
+  assert.equal(f.calls.filter(([action]) => action === 'todos').length, 2);
+  assert.equal(f.learning.getSnapshot().account.lntId, 99);
+  assert.deepEqual(f.learning.getSnapshot().attendance, {});
+});
 
 test('both ordinary/history orders preserve all collections, accepted receipts and the timetable setting in either mode', async () => {
   for (const enabled of [false, true]) for (const order of [['refreshHistory', 'refresh'], ['refresh', 'refreshHistory']]) {

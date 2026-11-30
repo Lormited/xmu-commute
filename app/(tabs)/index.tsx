@@ -5,6 +5,7 @@ import { useDemo } from '@/demo-context';
 import { courseFor, methodLabel } from '@/demo-data';
 import { activeRollcalls } from '@/demo-state';
 import { currentCourseIndex } from '@/schedule';
+import { attendedSessionIds } from '@/learning';
 import { TodayCourseCard } from '@/today-course-card';
 import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
 
@@ -21,6 +22,7 @@ export default function Today() {
     const today = timetable.sessionsForWeek(week).filter(item => item.day === day).sort((a, b) => a.start - b.start);
     return { week, today, courseIndex: real ? currentCourseIndex(today, courseAt) : today.length ? 0 : -1 };
   }, [timetable, courseAt, real]);
+  const attended = real ? attendedSessionIds(today, data.history, courseAt) : new Set<string>();
   const title = real ? todayDate.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).replace('星期', ' · 星期') : '10月26日 · 星期一';
   const active = real ? data.rollcalls : activeRollcalls(state);
   const cardWidth = Math.min(Math.min(carouselWidth, 440) - 84, 300);
@@ -50,8 +52,9 @@ export default function Today() {
         horizontal directionalLockEnabled nestedScrollEnabled bounces overScrollMode="always" showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 12} decelerationRate="fast" contentContainerStyle={{ paddingHorizontal: (carouselWidth - cardWidth) / 2, gap: 12, paddingBottom: 20 }}>
         {today.map(session => {
           const course = timetable.courseFor(session.courseId, session)!;
-          return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情'} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
-            <TodayCourseCard session={session} width={cardWidth} />
+          const signed = attended.has(session.id);
+          return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情' + (signed ? '，已签到' : '')} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
+            <TodayCourseCard session={session} width={cardWidth} attended={signed} />
           </Tap>;
         })}
       </ScrollView> : <StateCard icon="sunny-outline" title="今天没有课程" />}

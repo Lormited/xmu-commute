@@ -67,6 +67,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     async advance(at) { now = at; for (const [timer, time] of timers) if (time <= now) { timers.delete(timer); timer(); } await flush(); },
     stop(token = current) { if (current === token) current = null; onStop?.({ token }); },
     read: async () => ({ rollcalls: [pending, { ...pending, rollcall_id: 82, status: 'on_call_fine' }, { ...pending, rollcall_id: 83 }] }),
+    readHistory: async () => ({ rollcalls: [] }),
     async post(token, identifier, endAt) {
       if (!job.isCurrent(token) || now >= endAt) return false;
       notices.push(identifier);

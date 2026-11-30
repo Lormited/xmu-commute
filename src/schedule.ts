@@ -135,7 +135,10 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
   }));
   const anchor = monday(new Date(schedule?.weekAt ?? now.getTime()));
   const weekFor = (date: Date) => (schedule?.currentWeek ?? 1) + weeksSince(date, anchor);
-  const courseId = (row: SchoolScheduleRow) => String(data.courses.find(course => course.course_code === row.BJDM)?.id ?? 'jw:' + row.BJDM);
+  const courseId = (row: SchoolScheduleRow) => {
+    const matches = data.courses.filter(course => course.course_code === row.BJDM);
+    return matches.length === 1 ? String(matches[0].id) : 'jw:' + row.BJDM;
+  };
   const periods = Array.from({ length: rows.reduce((length, row) => Math.max(length, row.JSJCDM), defaultPeriods.length) },
     (_, index) => defaultPeriods[index] ?? ['', '']);
   const sessions: Session[] = rows.map((row, index) => ({

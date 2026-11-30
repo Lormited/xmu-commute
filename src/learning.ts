@@ -1,6 +1,6 @@
-import { readSchedule, scheduleRowsFrom, type SchoolSchedule } from './schedule.ts';
+import { readSchedule, scheduleRowsFrom, schoolScheduleView, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
-import { methodLabel, type HistoryItem, type Rollcall } from './demo-data.ts';
+import { historyDate, methodLabel, sessionTime, type HistoryItem, type Rollcall, type Session } from './demo-data.ts';
 import { isPosition, type Position } from './location-attendance.ts';
 import { qrData } from './qr.ts';
 import { logRuntime } from './runtime-logger.ts';
@@ -82,6 +82,21 @@ export function historyView(item: SchoolHistory): HistoryItem {
   return { id: item.course_id + ':' + item.rollcall_id, course: item.course_name, date: time.slice(0, 10),
     time: time.slice(11, 16), at,
     type, status: item.status === 'absent' ? 'absent' : 'success', detail: item.student_status_detail };
+}
+export function attendedSessionIds(sessions: Session[], history: SchoolHistory[], date: Date) {
+  const day = historyDate(date);
+  const attended = new Set<string>();
+  for (const item of history) {
+    if (item.status !== 'on_call_fine' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(item.rollcall_time)) continue;
+    const at = Date.parse(item.rollcall_time);
+    const matches = sessions.filter(session => {
+      if (session.courseId !== String(item.course_id)) return false;
+      const [start, end] = sessionTime(session).split(' — ');
+      return at >= Date.parse(`${day}T${start}:00+08:00`) && at <= Date.parse(`${day}T${end}:00+08:00`);
+    });
+    if (matches.length === 1) attended.add(matches[0].id);
+  }
+  return attended;
 }
 const loginRetryMessage = (code?: string, needsLogin?: boolean) => code === 'COOKIE_STORAGE' ? '学校登录状态保存失败，请重新登录'
   : code === 'SESSION_DRAINING' ? '学校登录状态仍在处理，请稍后重试'
@@ -261,6 +276,14 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (version === identity) publish({ message: attendanceSaveFailure });
     });
   }
+  function refreshAfterAttendance() {
+    const version = identity;
+    if (operation) {
+      void operation.task.then(() => {
+        if (version === identity) void update(false);
+      });
+    } else void update(false);
+  }
   function restore(): Promise<boolean> {
     if (changingAccount) return Promise.resolve(false);
     if (restoring) return restoring;
@@ -356,14 +379,28 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const schedule = includeSchedule ? await readSchedule(device, account.studentNumber, now, state.schedule, account) : state.schedule;
         if (!current(version)) return false;
         const keepHistory = state.term?.id === term.id;
-        if (fullBatch) failure = '历史签到读取失败，已保留原数据';
-        const history = fullBatch ? await readHistory(courses, account)
-          : keepHistory ? state.history.filter(item => courses.some(course => course.id === item.course_id)) : [];
+        const date = new Date(now());
+        const day = historyDate(date);
+        let historyCourses = courses;
+        if (!fullBatch) {
+          const timetable = schoolScheduleView({ courses, schedule }, date);
+          const todayIds = new Set(timetable.sessionsForWeek(timetable.currentWeek)
+            .filter(session => session.day === (date.getDay() + 6) % 7).map(session => session.courseId));
+          historyCourses = courses.filter(course => todayIds.has(String(course.id)));
+        }
+        const historyIds = new Set(historyCourses.map(course => course.id));
+        failure = '历史签到读取失败，已保留原数据';
+        const fetched = await readHistory(historyCourses, account);
+        const history = fullBatch ? fetched : sortHistory([
+          ...(keepHistory ? state.history.filter(item => courses.some(course => course.id === item.course_id)
+            && (!historyIds.has(item.course_id) || historyView(item).date !== day)) : []),
+          ...fetched.filter(item => historyView(item).date === day),
+        ]);
         if (!current(version)) return false;
         const updatedAt = now();
         const scheduleAt = includeSchedule ? updatedAt : schedule ? state.scheduleAt : null;
-        const historyAt = fullBatch ? updatedAt : keepHistory ? state.historyAt : null;
-        failure = '学校本机数据保存失败，已保留原数据';
+        const historyAt = fullBatch || historyCourses.length ? updatedAt : keepHistory ? state.historyAt : null;
+        failure = attendanceNeedsSave ? attendanceSaveFailure : '学校本机数据保存失败，已保留原数据';
         const saved = writing.then(async () => {
           if (!current(version)) return false;
           const latestRollcalls = rollcalls === null || (!fullBatch && pollRevision !== revisionAtReadStart)
@@ -427,6 +464,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           if (active.dismissed) publish({ attendance: { ...state.attendance, [id]: receipt.result } });
           else publish({ pendingAttendance: { ...state.pendingAttendance, [id]: receipt.result } });
           rememberAttendance();
+          if (active.dismissed && receipt.result === 'success') refreshAfterAttendance();
         }
         return receipt;
       })().finally(() => { if (submissions.get(id) === active) submissions.delete(id); });
@@ -571,7 +609,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (submission) submission.dismissed = true;
         if (pendingAttendance[id]) { attendance[id] = pendingAttendance[id]; delete pendingAttendance[id]; }
       }
-      if (ids.some(id => state.pendingAttendance[id])) publish({ attendance, pendingAttendance });
+      const dismissed = ids.filter(id => state.pendingAttendance[id]);
+      const successful = dismissed.some(id => state.pendingAttendance[id] === 'success');
+      if (dismissed.length) publish({ attendance, pendingAttendance });
+      if (successful) refreshAfterAttendance();
     },
     async logout(): Promise<boolean> {
       if (state.account) return changeAccount(state.account.lntId, true);

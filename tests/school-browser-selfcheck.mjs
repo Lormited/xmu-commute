@@ -1328,7 +1328,7 @@ test('QR PUT preserves opaque data and only confirmed receipts settle the activi
     const remaining = expected.result === 'failed' ? [rollcall] : [];
     assert.deepEqual(f.learning.getSnapshot().rollcalls, remaining);
     assert.deepEqual(selectedEntry(f).learning.rollcalls, remaining);
-    assert.equal(f.calls.length, 1); assert.equal(f.logs.length, 0);
+    assert.equal(f.calls.filter(item => item.options.method === 'PUT').length, 1); assert.equal(f.logs.length, 0);
   }
   for (const [kind, code] of [['401', 'AUTH_REQUIRED'], ['redirect', 'AUTH_REQUIRED'], ['html', 'AUTH_REQUIRED'], ['json', 'INVALID_RESPONSE']]) {
     const f = await boundFixture();
@@ -1447,7 +1447,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const todayCard = loadModule('../src/today-course-card.tsx', { 'react-native': native, './demo-context': demo, './demo-data': demoData, './ui': ui });
   const pageMocks = { react, 'react-native': native, 'expo-router': { router, useFocusEffect: callback => focusEffects.push(callback) }, '@/demo-context': demo,
     '@/demo-state': demoState, '@/demo-data': demoData, '@/schedule': schedule, '@/ui': ui,
-    '@/today-course-card': todayCard };
+    '@/today-course-card': todayCard, '@/learning': learningModule };
   function memo(factory, deps) {
     const index = cursor++, slot = slots[index];
     if (!slot || deps.some((value, position) => !Object.is(value, slot.deps[position]))) {
@@ -2289,7 +2289,8 @@ test('today keeps the initial lesson until an ordinary refresh, then uses the ca
   const empty = app.find(courseBlock.type(courseBlock.props), props => props?.title === '今天没有课程');
   assert.ok(empty, 'refresh after the last lesson displays the empty card');
   assert.equal(carousel(), undefined);
-  assert.deepEqual(f.calls.slice(requests).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, ...ordinaryPaths].sort());
+  const todayHistoryPath = '/api/course/3/student/42/rollcalls';
+  assert.deepEqual(f.calls.slice(requests).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, todayHistoryPath, ...ordinaryPaths, todayHistoryPath].sort());
 });
 
 test('today reuses its timetable across rollcall changes and keeps the course card across weeks until refresh', async () => {
