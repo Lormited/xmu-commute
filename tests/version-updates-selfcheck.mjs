@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mock } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { jsx } from 'react/jsx-runtime';
+import ts from 'typescript';
 import { checkLatestRelease, createVersionUpdateChecks, versionCode } from '../src/version-updates.ts';
 
 const latest = { tag_name: 'v0.10.0', draft: false, prerelease: false, assets: [{ name: 'xmuc-v1.apk' }] };
@@ -30,10 +34,10 @@ assert.equal(await checkLatestRelease('0.1.0', async () => new Response(null, { 
 await assert.rejects(checkLatestRelease('invalid', response(latest)));
 for (const enabled of [true, false]) {
   const calls = [];
-  const checks = createVersionUpdateChecks(async manual => {
+  const checks = createVersionUpdateChecks(() => checkLatestRelease('0.9.99', response(latest)), (release, manual) => {
     calls.push(manual);
-    assert.equal((await checkLatestRelease('0.9.99', response(latest))).version, '0.10.0');
-  });
+    assert.equal(release.version, '0.10.0');
+  }, () => assert.fail('unexpected failure'));
   await checks.startup(undefined);
   assert.deepEqual(calls, []);
   await checks.startup(enabled);
@@ -41,5 +45,105 @@ for (const enabled of [true, false]) {
   assert.deepEqual(calls, enabled ? [false] : []);
   await checks.manual();
   assert.deepEqual(calls, enabled ? [false, true] : [true]);
+}
+for (const outcome of ['up-to-date', 'update', 'failure']) {
+  let resolveRequest;
+  let requests = 0;
+  const reports = [];
+  const request = () => {
+    requests++;
+    return new Promise(resolve => { resolveRequest = resolve; });
+  };
+  const checks = createVersionUpdateChecks(
+    () => checkLatestRelease('0.10.0', request),
+    (release, manual) => reports.push([release?.version ?? null, manual]),
+    manual => reports.push(['failure', manual]),
+  );
+  const startup = checks.startup(true);
+  let completed = false;
+  const manual = checks.manual().then(() => { completed = true; });
+  const anotherManual = checks.manual();
+  await Promise.resolve();
+  assert.equal(completed, false, 'manual check must wait for the ongoing startup request');
+  assert.equal(requests, 1);
+  resolveRequest(outcome === 'failure' ? new Response(null, { status: 503 }) : new Response(JSON.stringify({ ...latest, tag_name: outcome === 'update' ? 'v0.11.0' : latest.tag_name })));
+  await Promise.all([startup, manual, anotherManual]);
+  assert.deepEqual(reports, [[outcome === 'failure' ? 'failure' : outcome === 'update' ? '0.11.0' : null, true]]);
+}
+mock.timers.enable({ apis: ['setTimeout'] });
+try {
+  let signal;
+  let requests = 0;
+  const reports = [];
+  const request = async (url, options) => {
+    signal = options.signal;
+    if (++requests === 1) return new Promise(() => {});
+    return response(latest)(url, options);
+  };
+  const checks = createVersionUpdateChecks(
+    () => checkLatestRelease('0.10.0', request),
+    (release, manual) => reports.push([release, manual]),
+    manual => reports.push(['failure', manual]),
+  );
+  const startup = checks.startup(true);
+  const manual = checks.manual();
+  mock.timers.tick(15_000);
+  await Promise.all([startup, manual]);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(reports, [['failure', true]]);
+  await checks.manual();
+  assert.equal(requests, 2);
+  assert.deepEqual(reports, [['failure', true], [null, true]]);
+
+  const stalledBody = checkLatestRelease('0.10.0', async () => ({ ok: true, json: () => new Promise(() => {}) }));
+  const rejected = assert.rejects(stalledBody, /timed out/);
+  await Promise.resolve();
+  mock.timers.tick(15_000);
+  await rejected;
+} finally {
+  mock.timers.reset();
+}
+{
+  const alerts = [], opened = [];
+  const modules = {
+    react: {
+      createContext: () => ({ Provider: 'UpdateContext' }),
+      useState: initialize => [initialize()],
+      useEffect: effect => effect(),
+    },
+    'react/jsx-runtime': { jsx },
+    'react-native': {
+      Platform: { OS: 'android' },
+      Alert: { alert: (...args) => alerts.push(args) },
+      Linking: { openURL: async url => { opened.push(url); } },
+    },
+    'expo-constants': { __esModule: true, default: { expoConfig: { version: '0.9.99' } } },
+    './version-updates': {
+      createVersionUpdateChecks,
+      checkLatestRelease: installed => checkLatestRelease(installed, response(latest)),
+    },
+    './ui': {},
+  };
+  const exports = {};
+  const source = ts.transpileModule(readFileSync(new URL('../src/version-update-view.tsx', import.meta.url), 'utf8'), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  runInNewContext(source, { exports, require: name => modules[name] });
+  const provider = exports.VersionUpdateProvider({ automatic: false, children: null });
+  const manual = async () => {
+    provider.props.value();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(alerts.at(-1)[0], '发现新版本');
+    return alerts.at(-1);
+  };
+  const [, , cancelButtons, options] = await manual();
+  assert.equal(opened.length, 0);
+  assert.equal(options.cancelable, true);
+  assert.equal(cancelButtons[0].style, 'cancel');
+  cancelButtons[0].onPress?.();
+  assert.equal(opened.length, 0);
+  const [, , confirmButtons] = await manual();
+  confirmButtons[1].onPress();
+  assert.deepEqual(opened, ['https://github.com/Lormited/xmu-commute/releases/tag/v0.10.0']);
 }
 console.log('Version update self-check passed');
