@@ -351,7 +351,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           try { saved = cacheFrom(learning); } catch {}
           authorized = true;
           attendanceNeedsSave = false;
+          const changesCurrent = state.account !== null && state.account.lntId !== account.lntId;
           publish({ ...empty, ...saved, ...settings, accounts, account, loggingIn: true, refreshing: true, authenticated: true });
+          if (changesCurrent) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
         }
         if (!current(version)) return false;
         const { account } = state;

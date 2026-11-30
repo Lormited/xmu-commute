@@ -89,6 +89,29 @@ test('schedule refresh records each fixed validation code without logging respon
     assert.doesNotMatch(JSON.stringify(records), /private-response/);
   } finally { configureRuntimeLogger(() => {}); }
 });
+test('authentication logs an account switch only when the current account changes', async () => {
+  const f = fixture(), records = [];
+  configureRuntimeLogger((...fields) => records.push(fields));
+  try {
+    assert.equal(await f.learning.login(), true);
+    assert.equal(await f.learning.login(), true);
+    const authenticate = f.device.authenticate;
+    f.loginAs({ lntId: 77, studentNumber: '007777', name: '新账号' });
+    f.device.authenticate = async () => { throw Object.assign(Error('cancelled'), { code: 'CANCELLED' }); };
+    assert.equal(await f.learning.login(), false);
+    assert.equal(f.learning.getSnapshot().account.lntId, boundAccount.lntId);
+    assert.deepEqual(records.filter(([operation]) => operation === 'account-switch'), []);
+    f.device.authenticate = authenticate;
+    f.device.read = async () => { throw Error('NETWORK'); };
+    assert.equal(await f.learning.login(), true);
+    assert.equal(f.learning.getSnapshot().account.lntId, 77);
+    const switches = records.filter(([operation]) => operation === 'account-switch');
+    assert.equal(switches.length, 1);
+    const [operation, result, duration, status, code] = switches[0];
+    assert.deepEqual([operation, result, status, code], ['account-switch', 'success', null, null]);
+    assert.ok(Number.isSafeInteger(duration) && duration >= 0);
+  } finally { configureRuntimeLogger(() => {}); }
+});
 test('a late reminder failure cannot invalidate a newly authenticated session for the same account', async () => {
   const f = fixture(previous);
   await f.learning.restore();
