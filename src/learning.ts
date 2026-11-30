@@ -3,6 +3,7 @@ import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from 
 import { methodLabel, type HistoryItem, type Rollcall } from './demo-data.ts';
 import { isPosition, type Position } from './location-attendance.ts';
 import { qrData } from './qr.ts';
+import { logRuntime } from './runtime-logger.ts';
 
 export type Account = { lntId: number; studentNumber: string; name: string };
 export type SchoolTodo = {
@@ -285,6 +286,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     if (!login && historyOperation) return historyOperation.then(() => update(false));
     if (login) { identity++; submissions.clear(); historyOperation = null; publish({ historyRefreshing: false, historyMessage: null }); }
     const version = ++generation;
+    const started = Date.now();
     const fullBatch = login || state.todosAt === null;
     const includeSchedule = fullBatch || state.refreshSchedule;
     publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : {}) });
@@ -368,6 +370,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (current(version)) { operation = null; publish({ loggingIn: false, refreshing: false }); }
       }
     })();
+    void task.then(saved => logRuntime('refresh', saved ? 'success' : 'failed', undefined, Date.now() - started));
     operation = { task, includesHistory: fullBatch };
     return task;
   }
@@ -380,6 +383,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         || !state.rollcalls.some(item => item.id === id && item.method === method)) return Promise.resolve(unavailable);
       const version = identity;
       const active = { dismissed: false, task: null! as Promise<AttendanceReceipt> };
+      const started = Date.now();
       submissions.set(id, active);
       active.task = (async () => {
         let receipt: AttendanceReceipt;
@@ -393,6 +397,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             else invalidateSession(receipt.message);
           }
         }
+        void logRuntime('attendance', receipt.result, undefined, Date.now() - started);
         if (identity !== version) return { result: 'failed', message: '登录状态已改变，请刷新核对签到结果' } as AttendanceReceipt;
         if (receipt.result !== 'failed') {
           if (active.dismissed) publish({ attendance: { ...state.attendance, [id]: receipt.result } });
@@ -418,6 +423,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       return Promise.resolve(false);
     }
     const version = generation;
+    const started = Date.now();
     publish({ historyRefreshing: true, historyMessage: null });
     const task = (async () => {
       let failure = '历史签到读取失败，已保留原数据';
@@ -446,6 +452,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (current(version)) { historyOperation = null; publish({ historyRefreshing: false }); }
       }
     })();
+    void task.then(saved => logRuntime('refresh-history', saved ? 'success' : 'failed', undefined, Date.now() - started));
     historyOperation = task;
     return task;
   }

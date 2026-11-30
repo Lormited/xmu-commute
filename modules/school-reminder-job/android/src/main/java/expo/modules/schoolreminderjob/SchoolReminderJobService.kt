@@ -30,6 +30,7 @@ class SchoolReminderJobService : JobService() {
     if (scheduled?.extras?.getString(GENERATION) != generation || current != null) return false
     val run = Run(this, params)
     current = run
+    RuntimeLog.append(filesDir, "background-job", "start")
     run.startWhenFree()
     return true
   }
@@ -37,6 +38,7 @@ class SchoolReminderJobService : JobService() {
   override fun onStopJob(params: JobParameters): Boolean {
     val run = current ?: return false
     if (run.service !== this || run.generation != params.extras.getString(GENERATION)) return false
+    RuntimeLog.append(filesDir, "background-job", "stop")
     run.revoke()
     return !run.finished
   }
@@ -112,6 +114,7 @@ class SchoolReminderJobService : JobService() {
 
     private fun complete(abandon: Boolean = false) {
       val ownsJob = current === this
+      RuntimeLog.append(service.filesDir, "background-job", if (finished) "success" else if (abandon) "failed" else "stop")
       if (ownsJob) {
         if (abandon) revoke() else current = null
       }

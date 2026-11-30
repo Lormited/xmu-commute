@@ -8,6 +8,8 @@ import type { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
 import { isPosition } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
+import './runtime-logs';
+import { logRuntime, trackRuntime } from './runtime-logger';
 
 const fail = (code: string, httpStatus?: number) => Object.assign(Error(code), { code, httpStatus });
 const validId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
@@ -67,6 +69,7 @@ function request(url: string, version: number, init: RequestInit = {}, jar?: Coo
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, requestTimeout);
+  const started = Date.now();
   const task = (async () => {
     try {
       const { fetch } = await import('expo/fetch');
@@ -94,6 +97,8 @@ function request(url: string, version: number, init: RequestInit = {}, jar?: Coo
   if (init.method === 'PUT') writes.add(task);
   const finished = () => { requests.delete(controller); writes.delete(task); };
   void task.then(finished, finished);
+  void task.then(response => logRuntime('school-request', response.httpStatus < 400 ? 'success' : 'failed', { httpStatus: response.httpStatus }, Date.now() - started),
+    error => logRuntime('school-request', error?.code === 'CANCELLED' ? 'cancelled' : 'failed', error, Date.now() - started));
   return task;
 }
 function isLoginRedirect(url: string, response: SchoolResponse) {
@@ -145,6 +150,7 @@ async function verifyProfile(jar: CookieJar, version: number) {
   return account;
 }
 function recoverLnt(previous: BoundSession, version: number, expiredUrl: string, expiredResponse: SchoolResponse) {
+  const started = Date.now();
   const controller = new AbortController();
   const { signal } = controller;
   let interrupt!: (error: Error) => void;
@@ -194,6 +200,8 @@ function recoverLnt(previous: BoundSession, version: number, expiredUrl: string,
   }).finally(() => clearTimeout(timer));
   const recovery: Recovery = { abort, signal, drain, result, waiters: 0, abandoned: false, committing: false };
   recovering = recovery;
+  void result.then(() => logRuntime('renewal', 'success', undefined, Date.now() - started),
+    error => logRuntime('renewal', error?.code === 'CANCELLED' ? 'cancelled' : 'failed', error, Date.now() - started));
   return result;
 }
 async function waitForRecovery(result: Promise<void>, version: number, signal?: AbortSignal) {
@@ -368,7 +376,7 @@ function learningAccount(learning: CachedLearning | null) {
   if (!validId(account?.lntId) || !validStudentNumber(account.studentNumber)) throw fail('INVALID_CACHE');
   return account;
 }
-async function readCache(): Promise<LocalCache> {
+function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', async () => {
   const file = cache();
   if (!file.exists) return { learning: null, session: null };
   const contents = await file.text();
@@ -386,9 +394,9 @@ async function readCache(): Promise<LocalCache> {
   } catch {
     return { learning, session: null };
   }
-}
+}); }
 function persistCache(update: (previous: LocalCache) => LocalCache, version: number, signal?: AbortSignal, beforeCommit?: () => void) {
-  const saved = persistence.then(async () => {
+  const saved = persistence.then(() => trackRuntime('cache-write', async () => {
     check(version, signal);
     const previous = await readCache();
     check(version, signal);
@@ -404,7 +412,7 @@ function persistCache(update: (previous: LocalCache) => LocalCache, version: num
       try { await moveAsync(move); } catch { throw fail('CACHE_STORAGE'); }
     } finally { if (file.exists) file.delete(); }
     return learning;
-  });
+  }));
   persistence = saved.then(() => {}, () => {});
   return saved;
 }
@@ -488,7 +496,7 @@ export const schoolDevice: SchoolDevice = {
       return { learning, session: previous.session };
     }, generation);
   },
-  clear, read,
+  clear: () => trackRuntime('cache-clear', clear), read,
   async answerNumber(rollcallId, numberCode, account) {
     if (typeof numberCode !== 'string' || !/^\d{4}$/.test(numberCode)) throw fail('INVALID_ATTENDANCE');
     return answerRollcall(rollcallId, 'number', { numberCode }, numberReceipt, account);
@@ -504,7 +512,7 @@ export const schoolDevice: SchoolDevice = {
   },
   authenticate() {
     if (clearing || mustClear) return Promise.reject(fail('CLEANUP_REQUIRED'));
-    authenticating ??= (async () => {
+    authenticating ??= trackRuntime('login', async () => {
       if (logoutMarker().exists) throw fail('CLEANUP_REQUIRED');
       const recovery = recovering;
       if (recovery?.signal.aborted) throw fail('SESSION_DRAINING');
@@ -523,7 +531,7 @@ export const schoolDevice: SchoolDevice = {
       const binding = await authenticate(version);
       check(version);
       return binding;
-    })().finally(() => { authenticating = null; });
+    }).finally(() => { authenticating = null; });
     return authenticating;
   },
 };

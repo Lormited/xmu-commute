@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { createRuntimeLogger } from '../src/runtime-logger.ts';
 
 const require = createRequire(import.meta.url);
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -27,6 +28,7 @@ function load(path, dependencies, globals = {}) {
 function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course', '10:00', '10:50')]) {
   let now = monday(9), current = 'job-1', onStop;
   const scheduled = [], finished = [], notices = [], dismissed = [], calls = [], timers = new Map();
+  const runtimeRecords = [];
   const account = { lntId: accountId, studentNumber: '0041', name: '个人信息' };
   const courses = [{ id: 1, course_code: 'course', name: '学校课程', semester_id: 1 }];
   const cached = { version: 1, account, term: { id: 1, name: '本学期' }, courses, coursesAt: now,
@@ -44,7 +46,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     async finish(token, at) { finished.push([token, at]); }, isCurrent: token => token === current,
     post: (...args) => fixture.post(...args),
     addListener(_event, listener) { onStop = listener; return { remove() { onStop = undefined; } }; } };
-  const fixture = { files, scheduled, finished, notices, dismissed, calls, account, permission: true, isCurrent: job.isCurrent,
+  const fixture = { files, scheduled, finished, notices, dismissed, calls, runtimeRecords, account, permission: true, isCurrent: job.isCurrent,
     readFile: uri => files.get(uri),
     deleteFile: uri => files.delete(uri),
     async moveFile({ from, to }) { files.set(to, files.get(from)); files.delete(from); },
@@ -84,6 +86,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       getPermissionsAsync: () => fixture.getPermissions(), requestPermissionsAsync: async () => ({ granted: fixture.permission }),
       dismissNotificationAsync: async identifier => { dismissed.push(identifier); } },
     './learning': learning, './school-device': { schoolDevice: device }, './schedule': schedule,
+    './runtime-logger': { logRuntime: createRuntimeLogger((...fields) => runtimeRecords.push(fields)) },
   }, { AbortController, Date: { now: () => now },
     setTimeout: (callback, ms) => { timers.set(callback, now + ms); return callback; }, clearTimeout: callback => timers.delete(callback) }));
   return fixture;
@@ -508,6 +511,7 @@ test('Job preflight leaves transient permission and storage errors to native ret
     await headless.runSchoolReminderJob('job-1');
     assert.deepEqual(headless.calls, []);
     assert.deepEqual(headless.finished, [], failure);
+    assert.ok(headless.runtimeRecords.some(([operation, result]) => operation === 'background-job' && result === 'failed'));
   }
   const denied = schoolFixture(foreground.files);
   denied.permission = false;

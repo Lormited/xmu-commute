@@ -6,6 +6,7 @@ import type { Rollcall } from './demo-data';
 import { createLearning, type Account } from './learning';
 import { nextReminderWindow } from './schedule';
 import { schoolDevice } from './school-device';
+import { logRuntime } from './runtime-logger';
 
 type JobData = { token: string };
 type NativeJob = {
@@ -154,7 +155,12 @@ async function notifyRollcalls(job: NativeJob, token: string, account: Account, 
     await serialize(async () => {
       if (!valid() || !await permitted() || !valid() || !schoolLearning.canNotifyRollcall(id)) return;
       const identifier = `${channelId}:${account.lntId}:${id}`;
-      if (!await job.post(token, identifier, endAt, id)) return;
+      try {
+        if (!await job.post(token, identifier, endAt, id)) { void logRuntime('notification', 'skipped'); return; }
+      } catch (error) {
+        void logRuntime('notification', 'failed', error);
+        throw error;
+      }
       if (!valid()) { await (await notifications()).dismissNotificationAsync(identifier); return; }
       saved.sent.push(id);
       await save(saved);
@@ -194,7 +200,8 @@ export function runSchoolReminderJob(token: string): Promise<void> {
         try {
           const rollcalls = await untilAborted(schoolLearning.refreshPendingRollcalls(account, signal, valid), signal);
           if (rollcalls?.length) await untilAborted(notifyRollcalls(job, token, account, rollcalls, window.end, valid), signal);
-        } catch {
+        } catch (error) {
+          void logRuntime('background-job', 'failed', error);
           delay *= 2;
         }
         if (valid()) await wait(Math.min(delay, window.end - Date.now()), signal);
@@ -206,7 +213,7 @@ export function runSchoolReminderJob(token: string): Promise<void> {
     }
   })().then(async following => {
     if (!stopped && job.isCurrent(token)) await job.finish(token, following);
-  }).catch(() => {}).finally(() => { if (running?.token === token) running = undefined; });
+  }).catch(error => { void logRuntime('background-job', 'failed', error); }).finally(() => { if (running?.token === token) running = undefined; });
   running = { token, stop, task };
   return task;
 }
