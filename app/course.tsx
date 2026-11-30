@@ -9,7 +9,7 @@ export default function CourseDetail() {
   const week = Number(params.week ?? timetable.currentWeek);
   const session = timetable.sessionsForWeek(week).find(item => item.id === params.session && item.courseId === params.id);
   const course = timetable.courseFor(params.id, session);
-  if (!state.loggedIn || !course || (params.session && !session)) return <DetailScreen title="课程详情"><Note>{real ? '当前课程不可用，请返回学习页。' : state.loggedIn ? '找不到这门演示课程。请返回课表重新选择。' : '本次演示已退出，个人课程不再显示。'}</Note><Button label={real ? '返回学习' : '返回我的'} onPress={() => router.navigate(real ? '/learning' : '/profile')} /></DetailScreen>;
+  if (!state.loggedIn || !course || (params.session && !session)) return <DetailScreen title="课程详情"><Note>{real ? '当前课程不可用，请返回学习页。' : state.loggedIn ? '找不到这门演示课程。请返回课表重新选择。' : '本次演示已退出，个人课程不再显示。'}</Note><Button label={real ? '返回学习' : '返回我的'} onPress={() => router.dismissTo(real ? '/learning' : '/profile')} /></DetailScreen>;
   return <DetailScreen title="课程详情">
     <Text selectable style={s.title}>{course.title}</Text><Badge>第 {week} 周</Badge>
     <View style={s.detailBox}>{[

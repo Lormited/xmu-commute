@@ -10,7 +10,7 @@ const nav: Record<string, { label: string; icon: IconName; active: IconName }> =
 };
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
-  return <Tabs screenOptions={{ headerShown: false, animation: 'none', sceneStyle: { backgroundColor: '#fff' } }} backBehavior="history" tabBar={props =>
+  return <Tabs screenOptions={{ headerShown: false, animation: 'none', sceneStyle: { backgroundColor: '#fff' } }} backBehavior="none" tabBar={props =>
     <View style={{ position: 'absolute', left: 18, right: 18, bottom: Math.max(insets.bottom, 16) }}>
       <Glass style={{ flexDirection: 'row', gap: 3, padding: 6, borderRadius: 34, backgroundColor: 'rgba(255,255,255,0.84)', boxShadow: '0 8px 30px rgba(79,54,94,0.10)' }}>
         {props.state.routes.map((route, index) => {
