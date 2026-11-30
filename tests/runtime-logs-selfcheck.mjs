@@ -32,6 +32,19 @@ test('logging failures never interrupt callers', async () => {
   await async('cache-write', 'failed');
 });
 
+test('fixed validation and storage codes survive both error forms', () => {
+  const records = [];
+  const log = createRuntimeLogger((...fields) => records.push(fields));
+  const codes = ['INVALID_SCHEDULE', 'INVALID_SCHEDULE_WEEKS', 'INVALID_TERMS', 'INVALID_WEEKS', 'NO_CURRENT_TERM',
+    'LEARNING_RESTORE', 'REMINDER_STORAGE', 'INVALID_SEMESTER', 'INVALID_TERM', 'INVALID_HISTORY_QUERY', 'INVALID_QR', 'QR_ACTIVITY_MISMATCH'];
+  for (const code of codes) {
+    log('refresh', 'failed', Error(code));
+    log('refresh', 'failed', { code, message: 'private-details' });
+  }
+  log('refresh', 'failed', Error('INVALID_PRIVATE_DATA'));
+  assert.deepEqual(records.map(record => record[4]), [...codes.flatMap(code => [code, code]), null]);
+});
+
 test('a tracked operation returns the original result or failure without leaking its contents', async () => {
   const records = [];
   configureRuntimeLogger((...fields) => records.push(fields));

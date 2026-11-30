@@ -389,8 +389,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       submissions.set(id, active);
       active.task = (async () => {
         let receipt: AttendanceReceipt;
+        let diagnosticError: unknown;
         try { receipt = await send(account); }
         catch (error) {
+          diagnosticError = error;
           const { code, needsLogin } = (error as SchoolFailure) ?? {};
           const retry = loginRetryMessage(code);
           receipt = { result: 'failed', message: retry ?? '未收到有效回执，提交结果未知，请核实本人记录' };
@@ -399,7 +401,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             else invalidateSession(receipt.message);
           }
         }
-        void logRuntime('attendance', receipt.result, undefined, Date.now() - started);
+        void logRuntime('attendance', receipt.result, diagnosticError, Date.now() - started);
         if (identity !== version) return { result: 'failed', message: '登录状态已改变，请刷新核对签到结果' } as AttendanceReceipt;
         if (receipt.result !== 'failed') {
           if (active.dismissed) publish({ attendance: { ...state.attendance, [id]: receipt.result } });
@@ -494,6 +496,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       let data: unknown;
       try { data = qrData(rawScanText, id); }
       catch (error) {
+        void logRuntime('attendance', 'failed', error);
         return Promise.resolve({ result: 'failed', message: (error as Error).message === 'QR_ACTIVITY_MISMATCH'
           ? '二维码与当前签到活动不符' : '二维码无效，请扫描当前活动的学校二维码' });
       }

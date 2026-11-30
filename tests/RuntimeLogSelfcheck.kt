@@ -20,6 +20,13 @@ fun main() {
     RuntimeLog.append(directory, "background-job-work", "failed", code = "INVALID_HISTORY")
     check("\"code\":\"CLEANUP_FAILED\"" in RuntimeLog.read(directory))
     check("\"operation\":\"background-job-work\",\"result\":\"failed\",\"code\":\"INVALID_HISTORY\"" in RuntimeLog.read(directory))
+    val codes = listOf("INVALID_SCHEDULE", "INVALID_SCHEDULE_WEEKS", "INVALID_TERMS", "INVALID_WEEKS", "NO_CURRENT_TERM",
+      "LEARNING_RESTORE", "REMINDER_STORAGE", "INVALID_SEMESTER", "INVALID_TERM", "INVALID_HISTORY_QUERY", "INVALID_QR", "QR_ACTIVITY_MISMATCH")
+    codes.forEach { RuntimeLog.append(directory, "refresh", "failed", code = it) }
+    RuntimeLog.append(directory, "refresh", "failed", code = "INVALID_PRIVATE_DATA")
+    val knownFailures = RuntimeLog.read(directory)
+    codes.forEach { check("\"code\":\"$it\"" in knownFailures) }
+    check("INVALID_PRIVATE_DATA" !in knownFailures)
 
     RuntimeLog.append(directory, "school-request", "success", 1, 200)
     val currentLine = RuntimeLog.read(directory).trimEnd().lineSequence().last() + "\n"

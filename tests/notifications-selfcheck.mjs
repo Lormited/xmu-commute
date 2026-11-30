@@ -513,6 +513,11 @@ test('Job preflight leaves transient permission and storage errors to native ret
     assert.deepEqual(headless.finished, [], failure);
     assert.ok(headless.runtimeRecords.some(([operation, result]) => operation === 'background-job-work' && result === 'failed'));
   }
+  const corrupt = schoolFixture(new Map(foreground.files));
+  corrupt.files.set('school-reminders.json', JSON.stringify({ private: 'private-data' }));
+  await corrupt.runSchoolReminderJob('job-1');
+  assert.ok(corrupt.runtimeRecords.some(([operation, result, , , code]) => operation === 'background-job-work' && result === 'failed' && code === 'REMINDER_STORAGE'));
+  assert.doesNotMatch(JSON.stringify(corrupt.runtimeRecords), /private-data/);
   const denied = schoolFixture(foreground.files);
   denied.permission = false;
   await denied.runSchoolReminderJob('job-1');
@@ -538,6 +543,7 @@ test('a failed learning load leaves the Job retryable in the same process', asyn
   assert.match(headless.schoolLearning.getSnapshot().message, /读取失败/);
   assert.deepEqual(headless.calls, []);
   assert.deepEqual(headless.finished, []);
+  assert.ok(headless.runtimeRecords.some(([operation, result, , , code]) => operation === 'background-job-work' && result === 'failed' && code === 'LEARNING_RESTORE'));
   const retry = headless.runSchoolReminderJob('job-1');
   await flush();
   assert.equal(loads, 2);

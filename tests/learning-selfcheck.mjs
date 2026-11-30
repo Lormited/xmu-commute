@@ -51,6 +51,26 @@ test('refresh logs the known validation failure without recording the invalid re
     assert.doesNotMatch(JSON.stringify(records), /private-todo/);
   } finally { configureRuntimeLogger(() => {}); }
 });
+test('schedule refresh records each fixed validation code without logging response data', async () => {
+  const cases = [
+    ['jwSchedule', { pkjgList: ['private-response'] }, 'INVALID_SCHEDULE'],
+    ['jwSchedule', { success: true, pkjgList: [{ ...scheduleRow, ZCMC: 'private-response' }] }, 'INVALID_SCHEDULE_WEEKS'],
+    ['jwTerms', { private: 'private-response' }, 'INVALID_TERMS'],
+    ['jwWeek', { success: true, zcList: [{ ZC: 'private-response' }], currentZc: 8 }, 'INVALID_WEEKS'],
+    ['jwWeek', { ...weeks, currentZc: 0 }, 'NO_CURRENT_TERM'],
+  ];
+  const records = [];
+  configureRuntimeLogger((...fields) => records.push(fields));
+  try {
+    for (const [action, response, code] of cases) {
+      const f = fixture();
+      f.device.read = async requested => requested === action ? response : schoolData(requested);
+      assert.equal(await f.learning.login(), false);
+      assert.equal(records.at(-1)[4], code);
+    }
+    assert.doesNotMatch(JSON.stringify(records), /private-response/);
+  } finally { configureRuntimeLogger(() => {}); }
+});
 test('a late reminder failure cannot invalidate a newly authenticated session for the same account', async () => {
   const f = fixture(previous);
   await f.learning.restore();
@@ -782,6 +802,20 @@ test('uncertain results keep the activity available; late ended receipts update 
   gate.resolve({ result: 'ended', message: '学校确认结束' }); await answer;
   assert.deepEqual(f.learning.getSnapshot().pendingAttendance, {});
   assert.deepEqual(f.learning.getSnapshot().attendance, { '81': 'ended' });
+});
+
+test('attendance failures preserve fixed codes without logging input or error details', async () => {
+  const f = await attendanceFixture(), records = [];
+  configureRuntimeLogger((...fields) => records.push(fields));
+  try {
+    f.device.answerNumber = async () => { throw Object.assign(Error('private-response'), { code: 'NETWORK' }); };
+    assert.equal((await f.learning.submitNumber('81', '0001')).result, 'failed');
+    assert.equal((await f.learning.submitQr('83', 'private-scan')).result, 'failed');
+    assert.deepEqual(records.map(([operation, result, , , code]) => [operation, result, code]), [
+      ['attendance', 'failed', 'NETWORK'], ['attendance', 'failed', 'INVALID_QR'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(records), /private-|0001/);
+  } finally { configureRuntimeLogger(() => {}); }
 });
 
 test('refresh and cache failures cannot undo an accepted school write', async () => {
