@@ -1422,6 +1422,15 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     pullToRefresh(page, distance, canceled) { this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
     learningPage: () => learningPage.LearningScreen(),
     settings: () => settingsPage.default(),
+    tabBar(navigateToTab) {
+      const Tabs = Object.assign(() => null, { Screen: 'Screen' });
+      const layout = loadModule('../app/(tabs)/_layout.tsx', { ...pageMocks, 'expo-router': { Tabs },
+        'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) } }).default();
+      return layout.props.tabBar({ state: { index: 0, routes: ['index', 'schedule', 'learning', 'profile'].map(name => ({ name, key: name })) },
+        emitter: { emit: () => ({ defaultPrevented: false }) }, navigateToTab });
+    },
+    stylePage: name => loadModule(`../app/${name}-styles.tsx`, { ...pageMocks,
+      '@/style-options': styleOptions, '@/course-list': courseList }).default(),
     lab: () => labPage.default(),
     courseList: (preview = false) => courseList.CourseList({ preview }),
     courseDetail: (id, session, week) => { Object.assign(params, { id, session, week }); return courseDetail.default(); },
@@ -1467,6 +1476,41 @@ test('home content navigation, settings switches and valid home pull each vibrat
     const count = app.pulses;
     row.props.trailing.props.onValueChange(!row.props.trailing.props.value);
     assert.equal(app.pulses, count + 1, title);
+  }
+});
+
+test('course cards vibrate once; bottom tabs and style choices retain their original feedback', () => {
+  const app = pages(fixture(), true);
+  app.render().dispatch({ type: 'scenario', scenario: 'normal' });
+  app.render();
+  for (const [tree, label, params] of [
+    [app.today(), '查看设计思维与方法课程详情', { id: 'design', session: 'design-mon', week: 8 }],
+    [app.courseList(), '查看课程：设计思维与方法', { id: 'design', session: 'design-mon', week: 8 }],
+  ]) {
+    const card = app.find(tree, props => props?.label === label);
+    const before = app.pulses;
+    card.type(card.props).props.onPress();
+    assert.equal(app.pulses, before + 1, label);
+    assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/course', params }]);
+  }
+  const before = app.pulses, tabs = [];
+  const bar = app.tabBar(key => tabs.push(key));
+  for (const label of ['今日', '课表', '学习', '我的']) {
+    const tab = app.find(bar, props => props?.label === label);
+    tab.type(tab.props).props.onPress();
+    assert.equal(app.pulses, before, label);
+  }
+  assert.deepEqual(tabs, ['schedule', 'learning', 'profile']);
+  for (const [page, title, field, value] of [
+    ['course', '留白列表', 'courseStyle', 'list'],
+    ['conflict', '重叠', 'conflictStyle', 'stack'],
+    ['list', '独立浅底', 'listStyle', 'soft'],
+  ]) {
+    const choice = app.find(app.stylePage(page), props => props?.title === title);
+    const tap = choice.type(choice.props);
+    tap.type(tap.props).props.onPress();
+    assert.equal(app.pulses, before, title);
+    assert.equal(app.render().state[field], value);
   }
 });
 
