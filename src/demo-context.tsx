@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode } from 'react';
 import { AccessibilityInfo, AppState, Platform } from 'react-native';
 import { demoReducer, initialState, type DemoEvent, type DemoState } from './demo-state';
-import { TERM, courseFor, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
+import { TERM, courseFor, historyDate, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
 import { createLearning, todoView, type LearningSnapshot } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders } from './school-reminder-device';
 import { schoolScheduleView } from './schedule';
@@ -24,7 +24,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       setNow(current);
       const midnight = new Date(current);
       midnight.setHours(24, 0, 0, 0);
-      timer = setTimeout(update, midnight.getTime() - current.getTime());
+      const schoolMidnight = Date.parse(historyDate(current) + 'T00:00:00+08:00') + 86_400_000;
+      timer = setTimeout(update, Math.min(midnight.getTime(), schoolMidnight) - current.getTime());
     };
     update();
     const listener = AppState.addEventListener('change', status => {
@@ -43,7 +44,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
   const { courses, schedule } = data;
-  const timetableDay = new Date(now).setHours(0, 0, 0, 0);
+  const timetableDay = Date.parse(historyDate(now) + 'T00:00:00+08:00');
   const timetable = useMemo<ReturnType<typeof schoolScheduleView>>(() => real ? schoolScheduleView({ courses, schedule }, new Date(timetableDay)) : {
     ...TERM, sessions: preview.load === 'empty' ? [] : sessionsForWeek(TERM.currentWeek), minWeek: 1, periods: periods.map(period => [period[0], period[1]]),
     weekFor: () => TERM.currentWeek,
@@ -68,11 +69,6 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     previewDispatch(event);
   }, [real, learning, data.schedule, timetable.minWeek, timetable.weeks]);
   const [refreshing, setRefreshing] = useState(false);
-  const [homeRefreshAt, setHomeRefreshAt] = useState<Date | null>(null);
-  const refreshSchool = useCallback(() => {
-    setHomeRefreshAt(new Date());
-    return learning.refresh();
-  }, [learning]);
   const [syncResult, setSyncResult] = useState<Demo['syncResult']>(null);
   const [reducedMotion, setReducedMotion] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -90,8 +86,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     wasRefreshing.current = data.refreshing;
   }, [real, data.refreshing, data.message]);
   useEffect(() => {
-    if (real) void learning.restore().then(refreshSchool);
-  }, [learning, real, refreshSchool]);
+    if (real) void learning.restore().then(learning.refresh);
+  }, [learning, real]);
   useEffect(() => {
     let alive = true;
     AccessibilityInfo.isReduceMotionEnabled().then(value => { if (alive) setReducedMotion(value); }).catch(() => {});
@@ -100,7 +96,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }, []);
   function refresh() {
     if (real) {
-      void refreshSchool();
+      void learning.refresh();
       return;
     }
     if (timer.current || !state.loggedIn) return;
@@ -117,9 +113,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const refreshHistory = useCallback(() => { void learning.refreshHistory(); }, [learning]);
   async function login() {
     if (real) {
-      const loggedIn = await learning.login();
-      if (loggedIn) setHomeRefreshAt(new Date());
-      return loggedIn;
+      return learning.login();
     }
     previewDispatch({ type: 'login' });
     return true;
@@ -136,11 +130,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }
   async function selectAccount(id: number) {
     setSelectedWeek(null);
-    setHomeRefreshAt(new Date());
     return learning.selectAccount(id);
   }
   const todos = useMemo(() => real ? data.todos.map(item => todoView(item, now)) : todoFixtures(preview.longText), [real, data.todos, preview.longText, now]);
-  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshing: real ? data.refreshing : refreshing, homeRefreshAt,
+  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshing: real ? data.refreshing : refreshing, homeRefreshAt: data.homeRefreshAt,
     syncResult: real && data.message ? 'offline' : syncResult, reducedMotion, timetable, real, data, todayDate: now, todos, login, logout,
     schoolRemindersAvailable, changeSchoolReminders, setSettings: learning.setSettings, selectAccount, removeAccount: learning.removeAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;

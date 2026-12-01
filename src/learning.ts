@@ -1,6 +1,6 @@
-import { readSchedule, scheduleRowsFrom, schoolScheduleView, type SchoolSchedule } from './schedule.ts';
+import { readSchedule, scheduleRowsFrom, schoolScheduleView, schoolWeekday, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
-import { historyDate, methodLabel, sessionTime, type HistoryItem, type Rollcall, type Session } from './demo-data.ts';
+import { historyDate, methodLabel, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session } from './demo-data.ts';
 import { isPosition, type Position } from './location-attendance.ts';
 import { qrData } from './qr.ts';
 import { logRuntime } from './runtime-logger.ts';
@@ -46,6 +46,7 @@ export type LearningSnapshot = GlobalSettings & {
   schedule: SchoolSchedule | null; scheduleAt: number | null;
   rollcalls: Rollcall[]; attendance: CompletedAttendance; pendingAttendance: CompletedAttendance;
   history: SchoolHistory[]; historyAt: number | null; historyRefreshing: boolean; historyMessage: string | null;
+  homeRefreshAt: Date | null;
   authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; message: string | null; needsLogin: boolean;
 };
 export type SchoolDevice = {
@@ -78,7 +79,7 @@ export function todoView(item: SchoolTodo, now = new Date()) {
 export function historyView(item: SchoolHistory): HistoryItem {
   const type = item.is_radar ? methodLabel.radar : item.is_number ? methodLabel.number : item.type === 'qr_rollcall' ? methodLabel.qr
     : item.type && item.type !== 'manual' ? item.type : '教师点名';
-  const at = Date.parse(item.rollcall_time), time = new Date(at + 8 * 60 * 60 * 1000).toISOString();
+  const at = Date.parse(item.rollcall_time), time = schoolClock(new Date(at)).toISOString();
   return { id: item.course_id + ':' + item.rollcall_id, course: item.course_name, date: time.slice(0, 10),
     time: time.slice(11, 16), at,
     type, status: item.status === 'absent' ? 'absent' : 'success', detail: item.student_status_detail };
@@ -191,7 +192,7 @@ function cacheFrom(value: unknown): SavedLearning | null {
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
 export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, clearReminders = async (_accountId: number) => {}) {
-  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, rollcalls: [], attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, message: null, needsLogin: false };
+  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, message: null, needsLogin: false };
   let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
   const publish = (patch: Partial<LearningSnapshot>) => {
@@ -325,7 +326,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   function update(login: boolean): Promise<boolean> {
     if (changingAccount) return Promise.resolve(false);
     if (operation && (!login || state.loggingIn)) return operation.task;
-    if (!login && !state.authenticated) return Promise.resolve(false);
+    if (!login && (!state.authenticated || !state.account)) return Promise.resolve(false);
     if (!login && historyOperation) {
       const version = identity;
       return historyOperation.then(() => version === identity && update(false));
@@ -333,10 +334,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     if (login) { identity++; submissions.clear(); historyOperation = null; publish({ historyRefreshing: false, historyMessage: null }); }
     const version = ++generation;
     const started = Date.now();
+    const refreshAt = new Date(now());
     let diagnosticError: unknown;
     const fullBatch = login || state.todosAt === null;
     const includeSchedule = fullBatch || state.refreshSchedule;
-    publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : {}) });
+    publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : { homeRefreshAt: refreshAt }) });
     const task = (async () => {
       let failure = '学校登录失败，请重试';
       let authorized = !login;
@@ -352,7 +354,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           authorized = true;
           attendanceNeedsSave = false;
           const changesCurrent = state.account !== null && state.account.lntId !== account.lntId;
-          publish({ ...empty, ...saved, ...settings, accounts, account, loggingIn: true, refreshing: true, authenticated: true });
+          publish({ ...empty, ...saved, ...settings, accounts, account, loggingIn: true, refreshing: true, authenticated: true, homeRefreshAt: new Date(now()) });
           if (changesCurrent) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
         }
         if (!current(version)) return false;
@@ -381,13 +383,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const schedule = includeSchedule ? await readSchedule(device, account.studentNumber, now, state.schedule, account) : state.schedule;
         if (!current(version)) return false;
         const keepHistory = state.term?.id === term.id;
-        const date = new Date(now());
+        const date = refreshAt;
         const day = historyDate(date);
         let historyCourses = courses;
         if (!fullBatch) {
           const timetable = schoolScheduleView({ courses, schedule }, date);
           const todayIds = new Set(timetable.sessionsForWeek(timetable.currentWeek)
-            .filter(session => session.day === (date.getDay() + 6) % 7).map(session => session.courseId));
+            .filter(session => session.day === schoolWeekday(date)).map(session => session.courseId));
           historyCourses = courses.filter(course => todayIds.has(String(course.id)));
         }
         const historyIds = new Set(historyCourses.map(course => course.id));
@@ -553,7 +555,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         let message: string | null = null;
         try { saved = cacheFrom(learning); }
         catch { message = '学校本机数据读取失败，请重试或退出清理'; }
-        publish({ ...empty, ...saved, ...settings, accounts, account: selected, authenticated: !!account, needsLogin: !!selected && !account, message });
+        publish({ ...empty, ...saved, ...settings, accounts, account: selected, authenticated: !!account, needsLogin: !!selected && !account, message,
+          homeRefreshAt: selected && !account ? new Date(now()) : null });
       } else publish({ accounts });
     } catch (error) {
       if (changesCurrent) void logRuntime('account-switch', 'failed', error, Date.now() - started);

@@ -4,7 +4,7 @@ import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { courseFor, methodLabel } from '@/demo-data';
 import { activeRollcalls } from '@/demo-state';
-import { currentCourseIndex } from '@/schedule';
+import { currentCourseIndex, schoolWeekday } from '@/schedule';
 import { attendedSessionIds } from '@/learning';
 import { TodayCourseCard } from '@/today-course-card';
 import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
@@ -18,7 +18,7 @@ export default function Today() {
   const carousel = useRef<ScrollViewInstance>(null);
   const { week, today, courseIndex } = useMemo(() => {
     const week = timetable.weekFor(courseAt);
-    const day = real ? (courseAt.getDay() + 6) % 7 : 0;
+    const day = real ? schoolWeekday(courseAt) : 0;
     const today = timetable.sessionsForWeek(week).filter(item => item.day === day).sort((a, b) => a.start - b.start);
     return { week, today, courseIndex: real ? currentCourseIndex(today, courseAt) : today.length ? 0 : -1 };
   }, [timetable, courseAt, real]);

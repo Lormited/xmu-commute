@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { attendedSessionIds, createLearning, defaultSettings, historyView } from '../src/learning.ts';
 import { visibleHistory } from '../src/demo-data.ts';
+import { currentCourseIndex, schoolScheduleView, schoolWeekday } from '../src/schedule.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
 const course = { id: 3, course_code: '001-A', name: '学校课程', semester_id: 9 };
@@ -14,7 +15,7 @@ const saved = { version: 1, account: { lntId: 42, studentNumber: '001234', name:
 const otherAccount = { lntId: 99, studentNumber: '009999', name: '另一同学' };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 test('ordinary refresh reads each scheduled course once and replaces only its current-day records', async () => {
-  const date = new Date(2026, 10, 10, 12), timestamp = date.getTime();
+  const date = new Date('2026-11-10T12:00:00+08:00'), timestamp = date.getTime();
   const row = { ...scheduleRow, KSSJ: '08:00', JSSJ: '08:45' };
   const history = [
     { ...record, course_id: 3, course_name: course.name, rollcall_id: 20, rollcall_time: '2026-11-10T08:08:00+08:00' },
@@ -44,6 +45,36 @@ test('ordinary refresh reads each scheduled course once and replaces only its cu
   assert.equal(f.stored(), previous);
   assert.strictEqual(learning.getSnapshot().history, snapshot.history);
   assert.match(learning.getSnapshot().message, /历史签到读取失败/);
+});
+test('ordinary refresh and today selection share the Xiamen Monday and teaching week across timezones', async () => {
+  const anchor = Date.parse('2026-11-09T19:00:00+08:00');
+  const now = Date.parse('2026-11-16T09:40:00+08:00');
+  const first = { ...scheduleRow, XQ: 1, ZCMC: '9周', KSSJ: '08:00', JSSJ: '09:40' };
+  const rows = [first, { ...first, WID: 'next', KSSJ: '10:00', JSSJ: '10:45', KSJCDM: 3, JSJCDM: 3 }];
+  const schedule = { jwTermCode: '20261', name: '秋季', currentWeek: 8, weeks: [8, 9], weekAt: anchor, rows };
+  const distinctCourse = { ...otherCourse, course_code: '002-A' };
+  const f = fixture(JSON.stringify({ ...saved, courses: [course, distinctCourse], schedule, scheduleAt: anchor }));
+  const read = f.device.read;
+  f.device.read = async (action, params) => {
+    if (action === 'courses') return { courses: [course, distinctCourse] };
+    if (action === 'history') {
+      f.calls.push([action, params]);
+      return { rollcalls: [{ ...record, rollcall_time: '2026-11-16T08:15:00+08:00' }] };
+    }
+    return read(action, params);
+  };
+  const learning = createLearning(f.device, () => now);
+  await learning.restore();
+  assert.equal(await learning.refresh(), true);
+  const snapshot = learning.getSnapshot();
+  assert.equal(snapshot.homeRefreshAt.getTime(), now);
+  assert.deepEqual(f.calls.filter(([action]) => action === 'history'), [['history', { courseId: 3, studentId: 42 }]]);
+  const date = snapshot.homeRefreshAt, timetable = schoolScheduleView(snapshot, date);
+  assert.equal(timetable.currentWeek, 9);
+  assert.equal(schoolWeekday(date), 0);
+  const sessions = timetable.sessionsForWeek(9).filter(session => session.day === schoolWeekday(date));
+  assert.equal(currentCourseIndex(sessions, date), 1);
+  assert.deepEqual([...attendedSessionIds(sessions, snapshot.history, date)], [sessions[0].id]);
 });
 test('today card status requires a successful record within exactly one matching course period', () => {
   const day = new Date('2026-11-10T12:00:00+08:00');
@@ -526,9 +557,11 @@ test('a queued receipt refresh cannot run for the replacement account', async ()
   f.learning.attendanceDismissed({ ids: ['81'] });
   f.loginAs(otherAccount);
   assert.equal(await f.learning.login(), true);
+  const replacementAt = f.learning.getSnapshot().homeRefreshAt;
   gate.resolve(); assert.equal(await ordinary, false); await tick();
   assert.equal(f.calls.filter(([action]) => action === 'todos').length, 2);
   assert.equal(f.learning.getSnapshot().account.lntId, 99);
+  assert.strictEqual(f.learning.getSnapshot().homeRefreshAt, replacementAt);
   assert.deepEqual(f.learning.getSnapshot().attendance, {});
 });
 

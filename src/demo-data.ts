@@ -129,8 +129,11 @@ export const historyFixtures: HistoryItem[] = [
 export function historyLabel(status: HistoryItem['status']) {
   return status === 'success' ? '已签到' : '缺勤';
 }
+export function schoolClock(date = new Date()) {
+  return new Date(date.getTime() + 8 * 60 * 60 * 1000);
+}
 export function historyDate(date = new Date()) {
-  return new Date(date.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return schoolClock(date).toISOString().slice(0, 10);
 }
 export function visibleHistory(items: HistoryItem[], filter: 'today' | 'all', day = historyDate()) {
   return items.filter(item => filter === 'all' || item.date === day).sort((a, b) => a.at != null && b.at != null ? b.at - a.at : (b.date + b.time).localeCompare(a.date + a.time));

@@ -175,7 +175,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     }
     loaded(page, url);
   };
-  return Object.assign(f, deviceModule, { learning: createLearning(deviceModule.schoolDevice) });
+  return Object.assign(f, deviceModule, { learning: createLearning(deviceModule.schoolDevice, () => f.learningNow?.() ?? Date.now()) });
 }
 async function boundFixture(learning = null, options) {
   const jar = new CookieJar();
@@ -1382,6 +1382,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   } };
   const learningViews = { todoView, historyView(item) { derivations.history++; return historyView(item); } };
   const todoClock = { now: Date.now(), timer: null, listener: null };
+  f.learningNow = () => todoClock.now;
   class TodoDate extends Date {
     constructor(...args) { super(...(args.length ? args : [todoClock.now])); }
     static now() { return todoClock.now; }
@@ -2203,7 +2204,7 @@ test('release debug settings show the account card choice without attendance con
 test('today renders school course cards by starting section', async () => {
   const f = fixture(), app = pages(f); app.render();
   const now = new Date(); now.setHours(7, 30, 0, 0);
-  app.todayClock.now = now.getTime();
+  app.todoClock.now = app.todayClock.now = now.getTime();
   const weekday = (now.getDay() + 6) % 7 + 1;
   const rows = [
     { WID: 'section-2', BJDM: 'section-2', KCMC: '第二节课程', JASMC: '教室 2', JSXM: '张老师', XQ: weekday, KSJCDM: 2, JSJCDM: 2, KSSJ: '0800', JSSJ: '0845', ZCMC: '8周', JCFADM: 'a' },
@@ -2291,6 +2292,42 @@ test('today keeps the initial lesson until an ordinary refresh, then uses the ca
   assert.equal(carousel(), undefined);
   const todayHistoryPath = '/api/course/3/student/42/rollcalls';
   assert.deepEqual(f.calls.slice(requests).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, todayHistoryPath, ...ordinaryPaths, todayHistoryPath].sort());
+});
+
+test('closing a successful attendance updates the school course selection and history once across timezones', async () => {
+  const monday = Date.parse('2026-11-16T09:30:00+08:00');
+  const row = { WID: 'first', BJDM: '001-A', KCMC: '学校课程', JASMC: '教室', JSXM: '张老师', XQ: 1, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  const rows = [row, { ...row, WID: 'next', KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150' }];
+  const f = await boundFixture(learningFixture({ schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows }, scheduleAt: monday }));
+  const app = pages(f);
+  app.todoClock.now = app.todayClock.now = monday;
+  f.handler = async url => url === rollcallsUrl ? response(url, { rollcalls: [{ rollcall_id: 81, course_id: 3, course_title: '测试签到', is_number: true }] }) : undefined;
+  await f.learning.restore(); assert.equal(await f.learning.refresh(), true);
+  const context = app.render();
+  const carousel = () => app.find(app.today(), props => props?.horizontal);
+  const scrolls = [];
+  carousel().props.ref.current = { scrollTo: value => scrolls.push(value) };
+  carousel().props.onContentSizeChange();
+  assert.equal(scrolls.at(-1).x, 0);
+  assert.ok(app.attendanceEntry('测试签到'));
+  f.schoolDevice.answerNumber = async () => ({ result: 'success', message: '学校已确认' });
+  assert.equal((await context.submitNumber('81', '0007')).result, 'success');
+  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T09:45:00+08:00');
+  assert.strictEqual(app.render().homeRefreshAt, context.homeRefreshAt);
+  f.handler = async url => url.includes('/api/course/3/student/42/rollcalls') ? response(url, { rollcalls: [{ rollcall_id: 81, rollcall_time: '2026-11-16T09:15:00+08:00', title: '本人签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true }] }) : undefined;
+  const requestCount = f.calls.length;
+  app.render().dispatch({ type: 'attendance-dismissed', ids: ['81'] });
+  assert.equal(f.learning.getSnapshot().refreshing, true);
+  assert.equal(await f.learning.refresh(), true);
+  const refreshed = app.render();
+  assert.equal(refreshed.homeRefreshAt.getTime(), app.todoClock.now);
+  const cards = React.Children.toArray(carousel().props.children);
+  assert.equal(scrolls.at(-1).x, 312);
+  assert.deepEqual(cards.map(card => card.props.children.props.attended), [true, false]);
+  assert.equal(app.attendanceEntry('测试签到'), undefined);
+  refreshed.dispatch({ type: 'attendance-dismissed', ids: ['81'] }); await tick();
+  assert.strictEqual(app.render().homeRefreshAt, refreshed.homeRefreshAt);
+  assert.deepEqual(f.calls.slice(requestCount).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, '/api/course/3/student/42/rollcalls'].sort());
 });
 
 test('today reuses its timetable across rollcall changes and keeps the course card across weeks until refresh', async () => {
