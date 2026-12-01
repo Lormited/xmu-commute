@@ -77,6 +77,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   const device = { load: () => fixture.loadLearning(),
     save: value => fixture.saveLearning(value),
     saveSettings: patch => fixture.saveSettings(patch),
+    select: id => fixture.selectAccount(id),
     async remove() { files.delete('learning'); files.set('removed', 'true'); return fixture.loadLearning(); },
     answerNumber: (...args) => fixture.answerNumber(...args),
     async clear() {},
@@ -690,6 +691,32 @@ test('a scheduling failure is returned to the toggle and the saved preference su
   fixture.scheduleFailure = false;
   assert.equal(await fixture.syncSchoolReminders(), true);
   assert.deepEqual(fixture.scheduled, [monday(9, 50)]);
+});
+
+test('switching accounts dismisses old attendance notices even when scheduling fails', async () => {
+  const fixture = schoolFixture();
+  const target = await schoolFixture(new Map(), 42).loadLearning();
+  const loadLearning = fixture.loadLearning;
+  const accounts = [fixture.account, target.account];
+  fixture.loadLearning = async () => ({ ...await loadLearning(), accounts });
+  fixture.selectAccount = async id => {
+    assert.equal(id, 42);
+    return { ...target, accounts, settings: (await fixture.loadLearning()).settings };
+  };
+  await fixture.schoolLearning.restore();
+  await fixture.setSchoolReminders(true);
+  for (const accountId of [41, 42]) fixture.presented.push({ request: {
+    identifier: `school-attendance:${accountId}:81`, content: { data: { source: 'school', accountId, rollcallId: '81' } },
+  } });
+  assert.equal(await fixture.schoolLearning.selectAccount(42), true);
+  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 42);
+  fixture.scheduleFailure = true;
+  await assert.rejects(fixture.syncSchoolReminders(), /JOB_SCHEDULE/);
+  assert.deepEqual(fixture.dismissed, ['school-attendance:41:81']);
+  fixture.scheduleFailure = false;
+  assert.equal(await fixture.syncSchoolReminders(), true);
+  assert.deepEqual(fixture.dismissed, ['school-attendance:41:81']);
+  assert.deepEqual(fixture.scheduled, [monday(9, 50), monday(9, 50)]);
 });
 
 test('account removal can retry failed reminder deletion before deleting the account', async () => {

@@ -98,15 +98,18 @@ export function syncSchoolReminders() {
   }
   return serialize(async () => {
     const { account, reminders: enabled } = schoolLearning.getSnapshot();
-    const allowed = enabled && !!currentAccount() && await permitted();
-    const accountId = currentAccount()?.lntId;
-    const scope = running?.scope;
-    const window = allowed && scope?.valid() ? nextReminderWindow(schoolLearning.getSnapshot().schedule, Date.now()) : null;
-    if (!window || window.start !== scope?.start || window.end !== scope.end) {
-      running?.stop();
-      await schedule(allowed && accountId === account?.lntId);
+    try {
+      const allowed = enabled && !!currentAccount() && await permitted();
+      const accountId = currentAccount()?.lntId;
+      const scope = running?.scope;
+      const window = allowed && scope?.valid() ? nextReminderWindow(schoolLearning.getSnapshot().schedule, Date.now()) : null;
+      if (!window || window.start !== scope?.start || window.end !== scope.end) {
+        running?.stop();
+        await schedule(allowed && accountId === account?.lntId);
+      }
+    } finally {
+      await dismissAttendanceNotices(id => id !== schoolLearning.getSnapshot().account?.lntId);
     }
-    await dismissAttendanceNotices(id => id !== schoolLearning.getSnapshot().account?.lntId);
     return enabled;
   });
 }
