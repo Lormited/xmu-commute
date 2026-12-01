@@ -27,8 +27,11 @@ export function settingsFrom(value: unknown): GlobalSettings {
 export type SchoolTodo = {
   id: number; course_id: number; course_name: string;
   title: string; type: string; end_time: string | null; is_locked: boolean;
+  detail?: HomeworkDetail;
   [key: string]: unknown;
 };
+export type HomeworkUpload = { reference_id: number; name: string; size: number; type: string; allow_download: boolean; status: string };
+type HomeworkDetail = { description: string; uploads: HomeworkUpload[] };
 export type SchoolTerm = { id: number; name: string };
 export type SchoolCourse = {
   id: number; course_code: string; name: string; semester_id: number;
@@ -57,7 +60,7 @@ export type SchoolDevice = {
   save(learning: SavedLearning): Promise<void>;
   clear(): Promise<void>;
   authenticate(): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings }>;
-  read(action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms' | 'jwWeek' | 'courses' | 'history' | 'jwSchedule', params?: { semesterId?: number; jwTermCode?: string; courseId?: number; studentId?: number; studentNumber?: string }, account?: Account, signal?: AbortSignal): Promise<unknown>;
+  read(action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms' | 'jwWeek' | 'courses' | 'history' | 'jwSchedule' | 'homework' | 'homeworkUpload', params?: { semesterId?: number; jwTermCode?: string; courseId?: number; studentId?: number; studentNumber?: string; activityId?: number; referenceId?: number }, account?: Account, signal?: AbortSignal): Promise<unknown>;
   answerNumber(rollcallId: string, numberCode: string, account: Account): Promise<AttendanceReceipt>;
   submitLocation(rollcallId: string, position: Position, account: Account): Promise<AttendanceReceipt>;
   submitQr(rollcallId: string, data: unknown, account: Account): Promise<AttendanceReceipt>;
@@ -66,15 +69,71 @@ export const todoKey = (item: SchoolTodo) => `${item.type}:${item.course_id}:${i
 export function todoView(item: SchoolTodo, now = new Date()) {
   let deadline: string | null = null;
   if (item.end_time) {
-    const end = new Date(item.end_time);
-    const days = (Date.UTC(end.getFullYear(), end.getMonth(), end.getDate()) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86_400_000;
-    const dayOfWeek = (now.getDay() + 6) % 7;
+    const end = schoolClock(new Date(item.end_time));
+    const today = new Date(historyDate(now));
+    const days = Math.floor((end.getTime() - today.getTime()) / 86_400_000);
+    const dayOfWeek = (today.getUTCDay() + 6) % 7;
     const date = days >= 0 && days < 3 ? ['今天', '明天', '后天'][days]
-      : days >= -dayOfWeek && days < 7 - dayOfWeek ? '周' + '日一二三四五六'[end.getDay()]
-      : end.getMonth() + 1 + '月' + end.getDate() + '日';
-    deadline = date + ' ' + String(end.getHours()).padStart(2, '0') + ':' + String(end.getMinutes()).padStart(2, '0');
+      : days >= -dayOfWeek && days < 7 - dayOfWeek ? '周' + '日一二三四五六'[end.getUTCDay()]
+      : end.getUTCMonth() + 1 + '月' + end.getUTCDate() + '日';
+    deadline = date + ' ' + end.toISOString().slice(11, 16);
   }
   return { id: todoKey(item), title: item.title, course: item.course_name, type: item.type, locked: item.is_locked, deadline };
+}
+export function todoDetail(snapshot: Pick<LearningSnapshot, 'account' | 'todos'>, id: string, accountId: string | undefined) {
+  if (!snapshot.account || String(snapshot.account.lntId) !== accountId) return;
+  const item = snapshot.todos.find(todo => todoKey(todo) === id);
+  if (!item) return;
+  return { title: item.title, course: item.course_name, locked: item.is_locked,
+    deadline: item.end_time ? schoolClock(new Date(item.end_time)).toISOString().slice(0, 16).replace('T', ' ') : null,
+    ...(item.detail ? { detail: item.detail } : {}) };
+}
+function homeworkDetailFrom(value: unknown): HomeworkDetail {
+  const detail = value as HomeworkDetail;
+  if (typeof detail?.description !== 'string' || !Array.isArray(detail.uploads) || !detail.uploads.every(upload =>
+    upload && Number.isSafeInteger(upload.reference_id) && upload.reference_id > 0 && typeof upload.name === 'string'
+    && Number.isSafeInteger(upload.size) && upload.size >= 0 && typeof upload.type === 'string'
+    && typeof upload.allow_download === 'boolean' && typeof upload.status === 'string')) throw Error('INVALID_RESPONSE');
+  return { description: detail.description, uploads: detail.uploads.map(({ reference_id, name, size, type, allow_download, status }) =>
+    ({ reference_id, name, size, type, allow_download, status })) };
+}
+export const downloadableHomeworkUpload = (upload: HomeworkUpload) => upload.type === 'document' && upload.allow_download && upload.status === 'ready';
+export function homeworkText(description: string) {
+  const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  const lists: (number | null)[] = [];
+  let link = '';
+  return description.replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(\/?)(ol|ul|li|img|a)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, (tag, closing, name: string) => {
+      switch (name.toLowerCase()) {
+        case 'ol': case 'ul':
+          if (closing) { lists.pop(); return '\n'; }
+          lists.push(name.toLowerCase() === 'ol' ? 0 : null);
+          return '';
+        case 'li': {
+          if (closing) return '\n';
+          const index = lists.length - 1;
+          const number = lists[index];
+          return typeof number === 'number' ? `\n${lists[index] = number + 1}. ` : '\n• ';
+        }
+        case 'img': return closing ? '' : '[图片]';
+        case 'a': {
+          if (closing) { const text = link ? ` (${link})` : ''; link = ''; return text; }
+          const href = tag.match(/\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+          link = (href?.[1] ?? href?.[2] ?? href?.[3] ?? '').trim();
+          return '';
+        }
+      }
+      return '';
+    })
+    .replace(/<\/(?:td|th)\s*>/gi, '　')
+    .replace(/<(?:br\b[^>]*|\/(?:p|div|h[1-6]|li|tr|table|ul|ol))\s*\/?\s*>/gi, '\n')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
+      if (!entity.startsWith('#')) return entities[entity] ?? match;
+      const code = entity[1].toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }).replace(/\n{3,}/g, '\n\n').trim();
 }
 export function historyView(item: SchoolHistory): HistoryItem {
   const type = item.is_radar ? methodLabel.radar : item.is_number ? methodLabel.number : item.type === 'qr_rollcall' ? methodLabel.qr
@@ -109,7 +168,12 @@ function todosFrom(value: unknown): SchoolTodo[] {
     && ['course_name', 'title', 'type'].every(key => typeof item[key] === 'string')
     && (item.end_time == null || (typeof item.end_time === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(item.end_time) && Number.isFinite(Date.parse(item.end_time))))
     && typeof item.is_locked === 'boolean')) throw Error('INVALID_TODOS');
-  return [...list].sort((a, b) => (a.end_time ? Date.parse(a.end_time) : Infinity) - (b.end_time ? Date.parse(b.end_time) : Infinity));
+  return list.map(({ detail, ...item }) => {
+    if (detail !== undefined && item.type === 'homework') {
+      try { return { ...item, detail: homeworkDetailFrom(detail) }; } catch {}
+    }
+    return item;
+  }).sort((a, b) => (a.end_time ? Date.parse(a.end_time) : Infinity) - (b.end_time ? Date.parse(b.end_time) : Infinity));
 }
 function lntTermFrom(value: unknown): SchoolTerm {
   const response = value as { success?: unknown; semesters?: unknown } | null;
@@ -361,7 +425,22 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const { account } = state;
         if (!account) return false;
         failure = 'LNT 待办更新失败，已保留原数据';
-        const todos = todosFrom(await device.read('todos', undefined, account));
+        const listed = todosFrom(await device.read('todos', undefined, account));
+        if (!current(version)) return false;
+        const previous = new Map(state.todos.map(item => [todoKey(item), item.detail]));
+        const todos = await Promise.all(listed.map(async item => {
+          const { detail: _, ...todo } = item;
+          if (todo.type !== 'homework') return todo as SchoolTodo;
+          try {
+            const response = await device.read('homework', { activityId: todo.id }, account) as { id?: unknown; course_id?: unknown; type?: unknown; data?: { description?: unknown }; uploads?: unknown } | null;
+            if (response?.id !== todo.id || response?.course_id !== todo.course_id || response?.type !== todo.type) throw Error('INVALID_RESPONSE');
+            return { ...todo, detail: homeworkDetailFrom({ description: response.data?.description, uploads: response.uploads }) } as SchoolTodo;
+          } catch (error) {
+            void logRuntime('school-request', 'failed', error);
+            const detail = previous.get(todoKey(item));
+            return { ...todo, ...(detail ? { detail } : {}) } as SchoolTodo;
+          }
+        }));
         if (!current(version)) return false;
         failure = 'LNT 进行中签到更新失败，已保留原数据';
         const revisionAtReadStart = pollRevision;
@@ -571,6 +650,15 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   }
   return {
     getSnapshot: () => state,
+    async readHomeworkUpload(id: string, accountId: string | undefined, referenceId: number) {
+      const account = state.account;
+      const upload = todoDetail(state, id, accountId)?.detail?.uploads.find(item => item.reference_id === referenceId);
+      if (!account || !state.authenticated || state.loggingIn || changingAccount || !upload || !downloadableHomeworkUpload(upload)) throw Error('INVALID_RESPONSE');
+      const version = identity;
+      const bytes = await device.read('homeworkUpload', { referenceId }, account);
+      if (identity !== version || state.account?.lntId !== account.lntId || !(bytes instanceof Uint8Array) || bytes.byteLength !== upload.size) throw Error('INVALID_RESPONSE');
+      return bytes;
+    },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     restore,
     refreshPendingRollcalls,

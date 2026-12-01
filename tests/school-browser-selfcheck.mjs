@@ -167,7 +167,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     './location-attendance.ts': locationModule,
     './qr.ts': qrModule,
     './runtime-logs': runtimeLogs, './runtime-logger': runtimeLogger,
-  }, { Headers, console: f.console, ...timers });
+  }, { Headers, Uint8Array, console: f.console, ...timers });
   const loaded = deviceModule.schoolBrowser.loaded;
   deviceModule.schoolBrowser.loaded = (page, url) => {
     if (page?.kind === 'academic' && url.startsWith('https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/')) {
@@ -801,7 +801,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(f.cacheMoves, [cacheName, cacheName]);
   assert.deepEqual(authorized.requests, loginRequests);
   assert.deepEqual(f.calls.map(call => call.url), [
-    ...loginRequests, lntRoot + 'api/todos?no-intercept=true', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses',
+    ...loginRequests, lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses',
     'https://jw.xmu.edu.cn' + timetablePaths[0], 'https://jw.xmu.edu.cn' + timetablePaths[1] + '?XNXQDM=20261',
     'https://jw.xmu.edu.cn' + timetablePaths[2], lntRoot + 'api/course/3/student/42/rollcalls?page=1&page_size=100',
   ]);
@@ -829,7 +829,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(reopened.learning.getSnapshot().todos, [todo]);
   assert.equal(reopened.learning.getSnapshot().authenticated, true);
   assert.equal(await reopened.learning.refresh(), true);
-  assert.deepEqual(reopened.calls.map(call => call.url), [lntRoot + 'api/todos?no-intercept=true', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses']);
+  assert.deepEqual(reopened.calls.map(call => call.url), [lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses']);
   assert.equal(await f.learning.logout(), true);
   assert.deepEqual(envelope(f).accounts, []);
   assert.deepEqual(f.cookieCalls, ['clearAllStores', 'clearAllStores']);
@@ -1508,6 +1508,8 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const params = { id: '3' };
   const courseDetail = loadModule('../app/course.tsx', { ...pageMocks,
     'expo-router': { router, useLocalSearchParams: () => params } });
+  const todoDetails = loadModule('../app/todo.tsx', { ...pageMocks, react, 'expo-file-system': { Directory: { pickDirectoryAsync: async () => f.todoDirectory } }, '@/school-reminder-device': { schoolLearning: f.learning }, '@/learning': learningModule,
+    'expo-router': { useLocalSearchParams: () => params } });
   const schedulePage = loadModule('../app/(tabs)/schedule.tsx', { ...pageMocks, react,
     'expo-router': { router, useFocusEffect() {} }, '@/style-options': styleOptions, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   const conflictsPage = loadModule('../app/conflicts.tsx', { ...pageMocks, 'expo-router': { router, useLocalSearchParams: () => params } });
@@ -1554,6 +1556,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     lab: () => labPage.default(),
     courseList: (preview = false) => courseList.CourseList({ preview }),
     courseDetail: (id, session, week) => { Object.assign(params, { id, session, week }); return courseDetail.default(); },
+    todoDetail: (id, accountId) => { cursor = 70; Object.assign(params, { id, accountId }); return todoDetails.default(); },
     today: () => renderToday(),
     schedulePage: () => schedulePage.default(),
     weekGrid: week => { const page = schedulePage.default(); const pager = find(page, props => typeof props?.children === 'function'); return expand(pager.props.children(week)); },
@@ -1597,6 +1600,69 @@ test('home content navigation, settings switches and valid home pull each vibrat
     row.props.trailing.props.onValueChange(!row.props.trailing.props.value);
     assert.equal(app.pulses, count + 1, title);
   }
+});
+
+test('offline home and learning open the same account-scoped todo with one pulse each', async () => {
+  const cachedTodo = { ...todo, end_time: '2026-12-31T16:05:00Z', is_locked: true };
+  const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture({ todos: [cachedTodo] }))]]));
+  await f.learning.restore();
+  const app = pages(f), context = app.render();
+  assert.equal(context.data.authenticated, false);
+  const learningPager = app.find(app.learningPage(), props => typeof props?.children === 'function');
+  const expected = { pathname: '/todo', params: { id: 'homework:3:7', accountId: String(context.data.account.lntId) } };
+  for (const page of [app.today(), learningPager.props.children(0)]) {
+    const row = app.find(page, props => props?.todo?.id === expected.params.id);
+    assert.ok(row);
+    const tap = row.type(row.props);
+    assert.ok(app.find(tap, props => Array.isArray(props?.children) && props.children[0] === '课程' && props.children[1] === ' ' + context.todos[0].deadline));
+    const before = app.pulses;
+    tap.type(tap.props).props.onPress();
+    assert.equal(app.pulses, before + 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', expected]);
+  }
+  const detail = JSON.stringify(app.todoDetail(expected.params.id, expected.params.accountId));
+  for (const text of ['学校返回的作业', '课程', '2027-01-01 00:05', '已锁定', '正文', '附件', '暂不可用']) assert.ok(detail.includes(text), text);
+  assert.match(JSON.stringify(app.todoDetail(expected.params.id, '999')), /这项作业当前不可用/);
+  const previewRow = app.find(app.stylePage('list'), props => props?.todo);
+  assert.equal(previewRow.type(previewRow.props).props.onPress, undefined);
+  assert.equal(f.calls.length, 0);
+});
+
+test('saving homework attachments checks size and cleans only newly created files on write failure', async () => {
+  const upload = { reference_id: 11, name: '作业.pdf', size: 3, type: 'document', allow_download: true, status: 'ready' };
+  const f = await boundFixture(learningFixture({ todos: [{ ...todo, detail: { description: '<img src="image">', uploads: [upload] } }] }));
+  await f.learning.restore();
+  const files = new Map([['其他.pdf', 'existing']]);
+  let failWrite = true;
+  f.todoDirectory = {
+    list: () => [...files.keys()].map(name => ({ name })),
+    createFile(name) {
+      files.set(name, '');
+      return { async write(bytes) { files.set(name, bytes[0]); if (failWrite) throw Error('DISK'); files.set(name, Array.from(bytes)); },
+        delete() { files.delete(name); } };
+    },
+  };
+  let payload = 'ab';
+  f.handler = async url => url.endsWith('/api/uploads/reference/11/blob') ? response(url, payload, 200, 'application/octet-stream') : undefined;
+  const app = pages(f); app.render();
+  const render = () => app.todoDetail('homework:3:7', String(recoveryAccount.lntId));
+  assert.match(JSON.stringify(render()), /\[图片\]/);
+  async function save(message) {
+    const button = app.find(render(), props => props?.accessibilityRole === 'button');
+    assert.equal(button.props.disabled, false);
+    button.props.onPress(); await tick();
+    assert.match(JSON.stringify(render()), new RegExp(message));
+  }
+  await save('附件未保存');
+  assert.deepEqual([...files], [['其他.pdf', 'existing']]);
+  payload = 'abc';
+  await save('附件未保存');
+  assert.deepEqual([...files], [['其他.pdf', 'existing']]);
+  failWrite = false;
+  await save('附件已保存');
+  assert.deepEqual(files.get(upload.name), [97, 98, 99]);
+  await save('附件未保存');
+  assert.deepEqual(files.get(upload.name), [97, 98, 99]);
 });
 
 test('cached home without a school session does not accept pull feedback', async () => {
@@ -2174,7 +2240,7 @@ test('the settings page writes the global automatic update preference before reo
 });
 
 
-const ordinaryPaths = ['/api/my-courses', '/api/semesters', '/api/radar/rollcalls', '/api/todos'];
+const ordinaryPaths = ['/api/activities/7', '/api/my-courses', '/api/semesters', '/api/radar/rollcalls', '/api/todos'];
 const timetablePaths = ['/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do', '/gsapp/sys/wdkbapp/wdkcb/getZcxx.do', '/gsapp/sys/wdkbapp/wdkcb/queryXspkjg.do'];
 test('every ordinary page header and pull callback uses the same setting-controlled batch and school todo previews', async () => {
   for (const enabled of [false, true]) {
@@ -2188,7 +2254,7 @@ test('every ordinary page header and pull callback uses the same setting-control
       if (entry === 'header') app.refreshButton(page).props.onPress(); else app.pullToRefresh(page);
       assert.equal(f.learning.getSnapshot().refreshing, true, page + ':' + entry + ' starts the batch');
       assert.equal(await f.learning.refresh(), true);
-      assert.deepEqual(f.calls.slice(start).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, ...(enabled ? (page === 'today' && entry === 'header' ? timetablePaths : [timetablePaths[2]]) : [])].sort(), page + ':' + entry);
+      assert.deepEqual(f.calls.slice(start).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths.filter(path => path !== '/api/activities/7'), ...(enabled ? (page === 'today' && entry === 'header' ? timetablePaths : [timetablePaths[2]]) : [])].sort(), page + ':' + entry);
       assert.equal(app.render().todos.length, 4);
     }
     const preview = app.find(app.today(), props => Array.isArray(props?.children) && props.children.length === 3 && props.children.every(child => child?.props?.todo));
@@ -2199,6 +2265,21 @@ test('every ordinary page header and pull callback uses the same setting-control
     assert.equal(complete.props.children[0].props.todo.type, '学校类型');
     assert.equal(complete.props.children[0].props.todo.locked, true);
   }
+});
+
+test('homework and attachment reads stay on the bound LNT session and reject external redirects', async () => {
+  const f = await boundFixture();
+  const detail = { ...todo, data: { description: '<p>测试</p>' }, uploads: [] };
+  const detailUrl = lntRoot + 'api/activities/7';
+  const uploadUrl = lntRoot + 'api/uploads/reference/11/blob';
+  f.handler = async url => url === detailUrl ? response(url, detail)
+    : url === uploadUrl ? response(url, 'abc', 200, 'application/octet-stream') : undefined;
+  assert.deepEqual(await f.schoolDevice.read('homework', { activityId: 7 }, recoveryAccount), detail);
+  assert.deepEqual(Array.from(await f.schoolDevice.read('homeworkUpload', { referenceId: 11 }, recoveryAccount)), [97, 98, 99]);
+  assert.deepEqual(f.calls.map(call => call.url), [detailUrl, uploadUrl]);
+  f.handler = async url => url === uploadUrl ? redirect(url, 'https://example.invalid/file') : undefined;
+  await assert.rejects(f.schoolDevice.read('homeworkUpload', { referenceId: 11 }, recoveryAccount), { code: 'HTTP_ERROR' });
+  assert.deepEqual(f.calls.map(call => call.url), [detailUrl, uploadUrl, uploadUrl]);
 });
 
 test('provider startup shows cache and refreshes once using the restored settings', async () => {
@@ -2445,15 +2526,15 @@ test('today title updates at school midnight without waiting for device midnight
 
 test('shared todo dates update at midnight and resume; missing deadlines leave no placeholder or separator', async () => {
   const items = [
-    { ...todo, id: 1, end_time: new Date(2026, 10, 17, 18).toISOString() },
-    { ...todo, id: 2, end_time: new Date(2026, 10, 18, 8, 5).toISOString() },
+    { ...todo, id: 1, end_time: '2026-11-17T10:00:00Z' },
+    { ...todo, id: 2, end_time: '2026-11-18T00:05:00Z' },
     { ...todo, id: 3, end_time: null },
   ];
   const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture({ todos: items }))]]));
   await f.learning.restore();
   f.handler = async url => url.includes('/todos') ? response(url, { todo_list: items }) : undefined;
   const app = pages(f);
-  app.todoClock.now = new Date(2026, 10, 15, 23, 59, 59).getTime();
+  app.todoClock.now = Date.parse('2026-11-15T23:59:59+08:00');
   const context = app.render();
   assert.deepEqual(context.todos.map(item => item.deadline), ['后天 18:00', '11月18日 08:05', null]);
   const home = app.find(app.today(), props => Array.isArray(props?.children) && props.children.length === 3 && props.children.every(child => child?.props?.todo));
@@ -2464,8 +2545,8 @@ test('shared todo dates update at midnight and resume; missing deadlines leave n
     for (const row of rows.props.children) {
       const view = row.type(row.props), item = row.props.todo;
       const meta = app.find(view, props => props?.children?.[0] === item.course);
-      assert.equal(meta.props.children.join(''), item.course + (item.deadline ? ' · ' + item.deadline : ''));
-      assert.equal(view.props.accessibilityLabel, item.title + '，' + item.course + (item.deadline ? '，' + item.deadline : ''));
+      assert.equal(meta.props.children.join(''), item.course + (item.deadline ? ' ' + item.deadline : ''));
+      assert.equal(view.type(view.props).props.accessibilityLabel, item.title + '，' + item.course + (item.deadline ? '，' + item.deadline : ''));
       assert.doesNotMatch(JSON.stringify(view), /未设.*截止时间/);
     }
   }
@@ -2473,13 +2554,11 @@ test('shared todo dates update at midnight and resume; missing deadlines leave n
   await f.learning.refresh();
   const requests = f.calls.length;
   assert.equal(app.todoClock.timer.delay, 1000);
-  app.todoClock.now = new Date(2026, 10, 16).getTime();
+  app.todoClock.now = Date.parse('2026-11-16T00:00:00+08:00');
   app.todoClock.timer.callback();
   assert.deepEqual(app.render().todos.map(item => item.deadline), ['明天 18:00', '后天 08:05', null]);
-  const localMidnight = new Date(2026, 10, 17).getTime();
-  const schoolMidnight = [Date.parse('2026-11-16T00:00:00+08:00'), Date.parse('2026-11-17T00:00:00+08:00')].find(time => time > app.todoClock.now);
-  assert.equal(app.todoClock.timer.delay, Math.min(localMidnight, schoolMidnight) - app.todoClock.now);
-  app.todoClock.now = new Date(2026, 10, 17, 9).getTime();
+  assert.equal(app.todoClock.timer.delay, 86_400_000);
+  app.todoClock.now = Date.parse('2026-11-17T09:00:00+08:00');
   app.todoClock.listener('active');
   assert.deepEqual(app.render().todos.map(item => item.deadline), ['今天 18:00', '明天 08:05', null]);
   assert.equal(f.calls.length, requests, 'date changes never query school services');

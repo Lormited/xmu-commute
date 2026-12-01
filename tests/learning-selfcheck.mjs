@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createLearning, defaultSettings, todoView } from '../src/learning.ts';
+import { createLearning, defaultSettings, homeworkText, todoDetail, todoView } from '../src/learning.ts';
 import { numberReceipt, rollcallsFrom } from '../src/attendance.ts';
 import { schoolScheduleView } from '../src/schedule.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
@@ -55,6 +55,72 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
+test('homework refresh caches only matching details and reads allowed attachments on demand', async () => {
+  const f = fixture(previous);
+  const uploads = [
+    { reference_id: 11, name: '作业.pdf', size: 3, type: 'document', allow_download: true, status: 'ready' },
+    { reference_id: 12, name: '禁止.pdf', size: 3, type: 'document', allow_download: false, status: 'ready' },
+  ];
+  const description = '<h2>题目</h2><p>说明 &amp; 要求</p><ul><li>第一项</li></ul><table><tr><td>甲</td><td>乙</td></tr></table>';
+  const response = { ...todo, is_closed: false, data: { description }, uploads };
+  const other = { ...todo, id: 8, title: '另一项' };
+  const questionnaire = { ...todo, id: 9, type: 'questionnaire' };
+  const requests = [];
+  let fail = false;
+  let attachment = new Uint8Array([1, 2, 3]);
+  f.device.read = async (action, params, account) => {
+    if (action === 'todos') return { todo_list: [todo, other, questionnaire] };
+    if (action === 'homework' || action === 'homeworkUpload') {
+      requests.push([action, params, account.lntId]);
+      if (action === 'homeworkUpload') return attachment;
+      if (fail) throw Error('NETWORK');
+      return response;
+    }
+    return schoolData(action);
+  };
+  await f.learning.restore();
+  assert.equal(await f.learning.refresh(), true);
+  const key = 'homework:3:7';
+  const getDetail = () => todoDetail(f.learning.getSnapshot(), key, '42').detail;
+  assert.deepEqual(getDetail(), { description, uploads });
+  assert.equal(todoDetail(f.learning.getSnapshot(), 'homework:3:8', '42').detail, undefined);
+  assert.equal(todoDetail(f.learning.getSnapshot(), 'questionnaire:3:9', '42').detail, undefined);
+  assert.deepEqual(requests, [['homework', { activityId: 7 }, 42], ['homework', { activityId: 8 }, 42]]);
+  const reopened = fixture(f.stored());
+  await reopened.learning.restore();
+  assert.deepEqual(todoDetail(reopened.learning.getSnapshot(), key, '42').detail, { description, uploads });
+  fail = true;
+  assert.equal(await f.learning.refresh(), true);
+  assert.deepEqual(getDetail(), { description, uploads });
+  await assert.rejects(f.learning.readHomeworkUpload(key, '42', 12));
+  await assert.rejects(f.learning.readHomeworkUpload(key, '99', 11));
+  assert.deepEqual(await f.learning.readHomeworkUpload(key, '42', 11), new Uint8Array([1, 2, 3]));
+  assert.deepEqual(requests.filter(([action]) => action === 'homeworkUpload'), [['homeworkUpload', { referenceId: 11 }, 42]]);
+  for (const size of [0, 2, 4]) {
+    attachment = new Uint8Array(size);
+    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+  }
+  const next = { lntId: 99, studentNumber: '009999', name: '新账号' };
+  f.loginAs(next);
+  assert.equal(await f.learning.login(), true);
+  assert.equal(await f.learning.selectAccount(42), true);
+  const gate = deferred();
+  attachment = gate.promise;
+  const pending = assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+  assert.equal(await f.learning.selectAccount(99), true);
+  gate.resolve(new Uint8Array([1, 2, 3]));
+  await pending;
+  await f.learning.removeAccount(42);
+  await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+});
+test('homework descriptions become selectable plain text with list and table separators', () => {
+  assert.equal(homeworkText('<h2>题目</h2><p>正文 &amp; &#x4e2d;</p><ul><li>第一项</li></ul><table><tr><td>甲</td><td>乙</td></tr></table>'), '题目\n正文 & 中\n\n• 第一项\n\n甲　乙');
+  assert.equal(homeworkText('<script>ignored()</script><img src="https://example.invalid/image"><p>&lt;b&gt;</p>'), '[图片]<b>');
+  assert.equal(homeworkText('<p><img src="https://example.invalid/image"></p>'), '[图片]');
+  assert.equal(homeworkText('<ol><li>甲</li><li>乙</li></ol>'), '1. 甲\n\n2. 乙');
+  assert.equal(homeworkText('<a href="https://example.invalid/?a=1&amp;b=2"><b>资料</b></a>'), '资料 (https://example.invalid/?a=1&b=2)');
+  assert.equal(homeworkText(''), '');
+});
 test('unchanged global settings skip disk writes and queued changes use the latest saved value', async () => {
   const f = fixture();
   await f.learning.restore();
@@ -156,7 +222,7 @@ test('login saves one account, preserves the school collection, and publishes on
   assert.deepEqual(f.learning.getSnapshot().courses, []);
   gate.resolve();
   assert.equal(await login, true);
-  assert.deepEqual(f.calls, ['load', 'authenticate', 'todos', 'rollcalls', 'lntTerms', 'courses', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['load', 'authenticate', 'todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
   assert.equal(JSON.parse(f.stored()).account.studentNumber, '001234');
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
   assert.equal(f.learning.getSnapshot().todosAt, 2000);
@@ -297,7 +363,7 @@ test('restore exposes the bound account and refresh fills its missing first batc
     return read(action, params);
   };
   assert.equal(await f.learning.refresh(), true);
-  assert.deepEqual(f.calls, ['load', 'todos', 'rollcalls', 'lntTerms', 'courses', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
   const { todosAt, coursesAt, scheduleAt, historyAt } = f.learning.getSnapshot();
   assert.deepEqual([todosAt, coursesAt, scheduleAt, historyAt], [2000, 2000, 2000, 2000]);
 });
@@ -577,7 +643,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   assert.equal(schoolScheduleView(f.learning.getSnapshot(), new Date(clock)).currentWeek, 9);
   f.calls.length = 0;
   assert.equal(await f.learning.login(), true);
-  assert.deepEqual(f.calls, ['authenticate', 'todos', 'rollcalls', 'lntTerms', 'courses', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['authenticate', 'todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'jwSchedule', 'history', 'save']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   const current = JSON.parse(f.stored());
   const reopened = fixture(JSON.stringify({ ...current, schedule: { ...current.schedule, extra: ['unused'] } }));
@@ -699,7 +765,7 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     failedAction = null; scheduleCalls.length = 0; f.calls.length = 0;
     assert.equal(await f.learning.refresh(), true);
     assert.deepEqual(scheduleCalls, [['jwSchedule', { jwTermCode: '20261', studentNumber: account.studentNumber }]]);
-    assert.deepEqual(f.calls, ['todos', 'rollcalls', 'lntTerms', 'courses', ...(keep ? [] : ['jwTerms', 'jwWeek']), 'jwSchedule', ...(keep ? [] : ['history']), 'save']);
+    assert.deepEqual(f.calls, ['todos', 'homework', 'rollcalls', 'lntTerms', 'courses', ...(keep ? [] : ['jwTerms', 'jwWeek']), 'jwSchedule', ...(keep ? [] : ['history']), 'save']);
     const snapshot = f.learning.getSnapshot(), savedB = JSON.parse(f.stored());
     assert.deepEqual(snapshot.account, account);
     assert.deepEqual(snapshot.todos, [nextTodo]);
@@ -1078,7 +1144,7 @@ test('disabled ordinary refresh reads the core batch without timetable requests 
         : action === 'rollcalls' ? { rollcalls: schoolRollcalls } : schoolData(action);
     };
     assert.equal(await f.learning.refresh(), true);
-    assert.deepEqual(f.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'lntTerms', 'rollcalls', 'todos']);
+    assert.deepEqual(f.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'homework', 'lntTerms', 'rollcalls', 'todos']);
     const data = f.learning.getSnapshot();
     assert.equal(data.todos[0].title, '刷新后的学校待办');
     assert.equal(data.courses[0].name, '刷新后的课程');
@@ -1090,7 +1156,7 @@ test('disabled ordinary refresh reads the core batch without timetable requests 
     assert.equal(await reopened.learning.setSettings({ refreshSchedule: true }), true);
     const enabled = fixture(reopened.stored()); await enabled.learning.restore();
     assert.equal(await enabled.learning.refresh(), true);
-    assert.deepEqual(enabled.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'jwSchedule', ...(!oldSchedule ? ['jwTerms', 'jwWeek'] : []), 'lntTerms', 'rollcalls', 'todos']);
+    assert.deepEqual(enabled.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'homework', 'jwSchedule', ...(!oldSchedule ? ['jwTerms', 'jwWeek'] : []), 'lntTerms', 'rollcalls', 'todos']);
     assert.equal(enabled.learning.getSnapshot().scheduleAt, 2000);
     assert.equal(await enabled.learning.setSettings({ refreshSchedule: false }), true);
     enabled.calls.length = 0;
@@ -1260,29 +1326,30 @@ test('global setting writes preserve accepted attendance and survive account rem
 });
 
 test('todo deadlines use calendar days and Monday-based weeks without a year', () => {
-  const monday = new Date(2026, 10, 16, 22);
+  const schoolDate = (year, month, day, hour = 0, minute = 0) => new Date(Date.UTC(year, month, day, hour - 8, minute));
+  const monday = schoolDate(2026, 10, 16, 22);
   const cases = [
-    [monday, new Date(2026, 10, 16, 8, 5), '今天 08:05'],
-    [monday, new Date(2026, 10, 17), '明天 00:00'],
-    [monday, new Date(2026, 10, 18, 23, 59), '后天 23:59'],
-    [monday, new Date(2026, 10, 19, 18), '周四 18:00'],
-    [monday, new Date(2026, 10, 22, 18), '周日 18:00'],
-    [monday, new Date(2026, 10, 23, 18), '11月23日 18:00'],
-    [monday, new Date(2027, 0, 3, 18), '1月3日 18:00'],
-    [monday, new Date(2026, 10, 15, 18), '11月15日 18:00'],
-    [new Date(2026, 10, 19), new Date(2026, 10, 17, 18), '周二 18:00'],
-    [new Date(2026, 10, 19), new Date(2026, 10, 15, 18), '11月15日 18:00'],
-    [new Date(2026, 10, 22, 23, 59), new Date(2026, 10, 23), '明天 00:00'],
-    [new Date(2026, 10, 22), new Date(2026, 10, 24, 18), '后天 18:00'],
-    [new Date(2026, 10, 22), new Date(2026, 10, 25, 18), '11月25日 18:00'],
-    [new Date(2026, 10, 30), new Date(2026, 11, 1, 18), '明天 18:00'],
-    [new Date(2026, 11, 31), new Date(2027, 0, 1, 18), '明天 18:00'],
-    [new Date(2026, 11, 31), new Date(2027, 0, 2, 18), '后天 18:00'],
-    [new Date(2026, 11, 31), new Date(2027, 0, 3, 18), '周日 18:00'],
-    [new Date(2026, 11, 31), new Date(2027, 0, 4, 18), '1月4日 18:00'],
-    [new Date(2028, 1, 28, 23), new Date(2028, 1, 29, 18), '明天 18:00'],
-    [new Date(2028, 1, 28), new Date(2028, 2, 1, 18), '后天 18:00'],
-    [new Date(2026, 2, 7, 23), new Date(2026, 2, 9, 18), '后天 18:00'],
+    [monday, schoolDate(2026, 10, 16, 8, 5), '今天 08:05'],
+    [monday, schoolDate(2026, 10, 17), '明天 00:00'],
+    [monday, schoolDate(2026, 10, 18, 23, 59), '后天 23:59'],
+    [monday, schoolDate(2026, 10, 19, 18), '周四 18:00'],
+    [monday, schoolDate(2026, 10, 22, 18), '周日 18:00'],
+    [monday, schoolDate(2026, 10, 23, 18), '11月23日 18:00'],
+    [monday, schoolDate(2027, 0, 3, 18), '1月3日 18:00'],
+    [monday, schoolDate(2026, 10, 15, 18), '11月15日 18:00'],
+    [schoolDate(2026, 10, 19), schoolDate(2026, 10, 17, 18), '周二 18:00'],
+    [schoolDate(2026, 10, 19), schoolDate(2026, 10, 15, 18), '11月15日 18:00'],
+    [schoolDate(2026, 10, 22, 23, 59), schoolDate(2026, 10, 23), '明天 00:00'],
+    [schoolDate(2026, 10, 22), schoolDate(2026, 10, 24, 18), '后天 18:00'],
+    [schoolDate(2026, 10, 22), schoolDate(2026, 10, 25, 18), '11月25日 18:00'],
+    [schoolDate(2026, 10, 30), schoolDate(2026, 11, 1, 18), '明天 18:00'],
+    [schoolDate(2026, 11, 31), schoolDate(2027, 0, 1, 18), '明天 18:00'],
+    [schoolDate(2026, 11, 31), schoolDate(2027, 0, 2, 18), '后天 18:00'],
+    [schoolDate(2026, 11, 31), schoolDate(2027, 0, 3, 18), '周日 18:00'],
+    [schoolDate(2026, 11, 31), schoolDate(2027, 0, 4, 18), '1月4日 18:00'],
+    [schoolDate(2028, 1, 28, 23), schoolDate(2028, 1, 29, 18), '明天 18:00'],
+    [schoolDate(2028, 1, 28), schoolDate(2028, 2, 1, 18), '后天 18:00'],
+    [schoolDate(2026, 2, 7, 23), schoolDate(2026, 2, 9, 18), '后天 18:00'],
   ];
   for (const [now, end, expected] of cases) {
     const item = { ...todo, end_time: end.toISOString() };
@@ -1290,4 +1357,19 @@ test('todo deadlines use calendar days and Monday-based weeks without a year', (
     assert.equal(item.end_time, end.toISOString(), 'display never rewrites the school timestamp');
   }
   assert.equal(todoView({ ...todo, end_time: null }, monday).deadline, null);
+});
+
+test('todo details resolve the selected account cache and show the full school deadline offline', async () => {
+  const item = { ...todo, end_time: '2026-12-31T16:05:00Z', is_locked: true };
+  const f = fixture(JSON.stringify({ ...JSON.parse(previous), todos: [item], rollcalls: [] }), null);
+  await f.learning.restore();
+  const snapshot = f.learning.getSnapshot();
+  assert.deepEqual(todoDetail(snapshot, 'homework:3:7', '42'), {
+    title: '学校待办', course: '测试课程', deadline: '2027-01-01 00:05', locked: true,
+  });
+  assert.equal(todoDetail(snapshot, 'homework:3:7', '99'), undefined);
+  assert.equal(todoDetail(snapshot, 'homework:4:7', '42'), undefined);
+  assert.equal(todoDetail({ ...snapshot, account: null }, 'homework:3:7', '42'), undefined);
+  assert.equal(todoDetail({ ...snapshot, todos: [{ ...item, end_time: null, is_locked: false }] }, 'homework:3:7', '42').deadline, null);
+  assert.equal(todoDetail({ ...snapshot, todos: [{ ...item, is_locked: false }] }, 'homework:3:7', '42').locked, false);
 });

@@ -37,4 +37,15 @@ for (const name of ['index', 'learning', 'profile']) {
   assert.equal(selectedTabs.routes[selectedTabs.index].name, name);
 }
 
+for (const name of ['index', 'learning']) {
+  const source = { ...tabState, index: names.indexOf(name) };
+  const todoRoot = { ...root, index: 1, routeNames: ['(tabs)', 'todo'], routes: [
+    { name: '(tabs)', key: '(tabs):0', state: source },
+    { name: 'todo', key: 'todo:1', params: { id: 'homework:3:7', accountId: '42' } },
+  ] };
+  const result = entry(stack).reduce(todoRoot, { type: 'GO_BACK' }).state;
+  assert.deepEqual(result.routes.map(route => route.key), ['(tabs):0']);
+  assert.equal(result.routes[0].state.routes[result.routes[0].state.index].name, name);
+}
+
 console.log('Navigation self-check passed');

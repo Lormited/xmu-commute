@@ -22,10 +22,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     const update = () => {
       const current = new Date();
       setNow(current);
-      const midnight = new Date(current);
-      midnight.setHours(24, 0, 0, 0);
       const schoolMidnight = Date.parse(historyDate(current) + 'T00:00:00+08:00') + 86_400_000;
-      timer = setTimeout(update, Math.min(midnight.getTime(), schoolMidnight) - current.getTime());
+      timer = setTimeout(update, schoolMidnight - current.getTime());
     };
     update();
     const listener = AppState.addEventListener('change', status => {

@@ -122,15 +122,18 @@ function useRowStyle() {
   const { state } = useDemo();
   return { variant: state.listStyle, rowStyle: state.listStyle === 'soft' ? s.softRow : undefined };
 }
-export function TodoRow({ todo, last = false, flushTop = false }: { todo: Todo; last?: boolean; flushTop?: boolean }) {
+export function TodoRow({ todo, last = false, flushTop = false, preview = false }: { todo: Todo; last?: boolean; flushTop?: boolean; preview?: boolean }) {
+  const { real, data } = useDemo();
   const { variant, rowStyle } = useRowStyle();
   const style = [s.todoRow, rowStyle, flushTop && variant === 'space' && { paddingTop: 0, minHeight: 61 }];
+  const label = todo.title + '，' + todo.course + (todo.deadline ? '，' + todo.deadline : '');
   const content = <>
     <View style={s.todoIcon}><Icon name="document-text-outline" size={21} color="#8b759f" /></View>
-    <View style={{ flex: 1, minWidth: 0, gap: 5 }}><Text style={s.todoTitle} numberOfLines={1}>{todo.title}</Text><Text style={s.todoMeta} numberOfLines={1}>{todo.course}{todo.deadline ? ' · ' + todo.deadline : ''}</Text></View>
+    <View style={{ flex: 1, minWidth: 0, gap: 5 }}><Text style={s.todoTitle} numberOfLines={1}>{todo.title}</Text><Text style={s.todoMeta} numberOfLines={1}>{todo.course}{todo.deadline ? ' ' + todo.deadline : ''}</Text></View>
     {variant === 'group' && !last && <View style={s.insetRule} />}
   </>;
-  return <View accessible accessibilityLabel={todo.title + '，' + todo.course + (todo.deadline ? '，' + todo.deadline : '')} style={style}>{content}</View>;
+  return preview ? <View accessible accessibilityLabel={label} style={style}>{content}</View>
+    : <Tap haptic label={label} onPress={() => router.push({ pathname: '/todo', params: { id: todo.id, ...(real && data.account ? { accountId: String(data.account.lntId) } : {}) } })} style={style}>{content}</Tap>;
 }
 export function SettingRow({ icon, title, value, onPress, danger = false, trailing, last = false, haptic = false }: { icon: IconName; title: string; value?: string; onPress?: () => void; danger?: boolean; trailing?: ReactNode; last?: boolean; haptic?: boolean }) {
   const { variant, rowStyle } = useRowStyle();
