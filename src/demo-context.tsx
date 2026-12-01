@@ -38,7 +38,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!real || !schoolRemindersAvailable || !data.ready) return;
     void syncSchoolReminders().catch(() => {});
-  }, [real, data.ready, data.account?.lntId, data.authenticated, data.loggingIn, data.schedule, data.reminders]);
+  }, [real, data.ready, data.account?.lntId, data.authenticated, data.loggingIn, data.schedule]);
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
   }

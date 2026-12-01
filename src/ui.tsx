@@ -66,7 +66,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
       </Tap>}
     </View>
     <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || (real && message) ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : real && message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'offline' ? '无网络，保留现有数据' : ''}</Text>
-    <PageScrollContext.Provider value={{ tab, enabled, pull, rotation, refresh: pullHaptic ? withLightFeedback(refresh) : refresh, refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
+    <PageScrollContext.Provider value={{ tab, enabled: enabled && (!pullHaptic || !real || data.authenticated && !signingIn), pull, rotation, refresh: pullHaptic ? withLightFeedback(refresh) : refresh, refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
 export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number; pullHaptic?: boolean }) {

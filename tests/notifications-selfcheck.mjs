@@ -11,7 +11,7 @@ import { createRuntimeLogger } from '../src/runtime-logger.ts';
 
 const require = createRequire(import.meta.url);
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const monday = (hour, minute = 0) => new Date(2026, 10, 16, hour, minute).getTime();
+const monday = (hour, minute = 0) => Date.UTC(2026, 10, 16, hour - 8, minute);
 const lesson = (id, start, end) => ({ WID: id, BJDM: id, KCMC: id, XQ: 1, KSJCDM: 1, JSJCDM: 2,
   KSSJ: start, JSSJ: end, ZCMC: '9周', JCFADM: '1', JASMC: '', JSXM: '' });
 const calendar = rows => ({ weekAt: monday(12), currentWeek: 9, weeks: [9, 10], rows });
@@ -43,7 +43,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     delete() { fixture.deleteFile(this.uri); }
   }
   const pending = { rollcall_id: 81, course_id: 1, is_number: true, course_title: '隐私课程' };
-  const job = { async schedule(at) { scheduled.push(at); }, async cancel() { current = null; },
+  const job = { async schedule(at) { if (fixture.scheduleFailure) throw Error('JOB_SCHEDULE'); scheduled.push(at); }, async cancel() { current = null; },
     async finish(token, at) { finished.push([token, at]); }, isCurrent: token => token === current,
     post: (...args) => fixture.post(...args),
     addListener(_event, listener) { onStop = listener; return { remove() { onStop = undefined; } }; } };
@@ -644,12 +644,20 @@ test('a cold sync dismisses only presented attendance notifications from other a
   await fixture.schoolLearning.restore();
   const notice = (identifier, data) => ({ request: { identifier, content: { data } } });
   fixture.presented.push(
+    notice('school-attendance:41:legacy', { source: 'school', rollcallId: 'legacy' }),
+    notice('school-attendance:41:mismatch', { source: 'school', rollcallId: 'unrelated' }),
     notice('school-attendance:42:81', { source: 'school', accountId: 42, rollcallId: '81' }),
     notice('school-attendance:41:81', { source: 'school', accountId: 41, rollcallId: '81' }),
     notice('exam:42:81', { source: 'exam', accountId: 42 }),
   );
+  fixture.files.set('school-reminders-41.json', JSON.stringify({ accountId: 41, sent: ['81'] }));
+  const settings = fixture.files.get('settings');
   await fixture.syncSchoolReminders();
-  assert.deepEqual(fixture.dismissed, ['school-attendance:42:81']);
+  assert.deepEqual(fixture.dismissed, ['school-attendance:41:legacy', 'school-attendance:42:81']);
+  assert.equal(fixture.files.has('school-reminders-41.json'), true);
+  assert.equal(fixture.files.get('settings'), settings);
+  await fixture.syncSchoolReminders();
+  assert.equal(fixture.dismissed.length, 2);
 });
 
 test('a failed disable write leaves the running Job and enabled setting intact', async () => {
@@ -669,6 +677,19 @@ test('a failed disable write leaves the running Job and enabled setting intact',
   fixture.stop();
   respond({ rollcalls: [] });
   await running;
+});
+
+test('a scheduling failure is returned to the toggle and the saved preference survives', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  fixture.scheduleFailure = true;
+  await assert.rejects(fixture.setSchoolReminders(true), /JOB_SCHEDULE/);
+  assert.equal(fixture.schoolLearning.getSnapshot().reminders, true);
+  assert.equal(JSON.parse(fixture.files.get('settings')).reminders, true);
+  assert.deepEqual(fixture.scheduled, []);
+  fixture.scheduleFailure = false;
+  assert.equal(await fixture.syncSchoolReminders(), true);
+  assert.deepEqual(fixture.scheduled, [monday(9, 50)]);
 });
 
 test('account removal can retry failed reminder deletion before deleting the account', async () => {

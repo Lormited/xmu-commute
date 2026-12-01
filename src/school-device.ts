@@ -385,7 +385,13 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   const contents = await file.text();
   let data;
   try { data = JSON.parse(contents); } catch { throw fail('INVALID_CACHE'); }
-  if (data?.version === 3) return emptyCache();
+  if (data?.version === 3) {
+    for (const name of ['school-reminders.json', 'school-reminders.tmp']) {
+      const legacy = new File(Paths.document, name);
+      if (legacy.exists) legacy.delete();
+    }
+    return emptyCache();
+  }
   if (data?.version !== 4 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
   const accounts: CachedAccount[] = data.accounts.map((entry: CachedAccount) => {
     const { account, learning, session } = entry;

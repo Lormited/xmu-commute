@@ -10,11 +10,6 @@ export function schoolWeekday(date: Date) {
   return (schoolClock(date).getUTCDay() + 6) % 7;
 }
 
-function schoolCalendarDate(date: Date) {
-  const clock = schoolClock(date);
-  return new Date(clock.getUTCFullYear(), clock.getUTCMonth(), clock.getUTCDate(), 12);
-}
-
 export type SchoolScheduleRow = { WID: string; BJDM: string; KCMC: string; JASMC: string; JSXM: string;
   XQ: number; KSJCDM: number; JSJCDM: number; KSSJ: string; JSSJ: string; ZCMC: string; JCFADM: string };
 export type SchoolSchedule = { jwTermCode: string; name: string; currentWeek: number; weeks: number[]; weekAt: number; rows: SchoolScheduleRow[] };
@@ -67,7 +62,7 @@ function weeksFrom(value: unknown): Pick<SchoolSchedule, 'currentWeek' | 'weeks'
   return { currentWeek: response.currentZc == null || response.currentZc === '' ? 0 : weekNumber(response.currentZc), weeks };
 }
 export async function readSchedule(device: SchoolDevice, studentNumber: string, now = Date.now, cached: SchoolSchedule | null = null, account?: import('./learning.ts').Account): Promise<SchoolSchedule> {
-  const elapsedWeeks = cached ? weeksSince(schoolCalendarDate(new Date(now())), monday(schoolCalendarDate(new Date(cached.weekAt)))) : 0;
+  const elapsedWeeks = cached ? weeksSince(schoolClock(new Date(now())), monday(schoolClock(new Date(cached.weekAt)))) : 0;
   if (cached && cached.weeks.includes(cached.currentWeek + elapsedWeeks)) {
     const rows = await device.read('jwSchedule', { jwTermCode: cached.jwTermCode, studentNumber }, account);
     return { ...cached, rows: scheduleRowsFrom(rows) };
@@ -99,8 +94,8 @@ function matchesTeachingWeek(ranges: ReturnType<typeof teachingWeeks>, week: num
     && (range.parity === '单' ? week % 2 === 1 : range.parity === '双' ? week % 2 === 0 : true));
 }
 function monday(date: Date) {
-  const result = new Date(date); result.setHours(12, 0, 0, 0);
-  result.setDate(result.getDate() - (result.getDay() + 6) % 7);
+  const result = new Date(date); result.setUTCHours(0, 0, 0, 0);
+  result.setUTCDate(result.getUTCDate() - (result.getUTCDay() + 6) % 7);
   return result;
 }
 function weeksSince(date: Date, anchor: Date) {
@@ -108,20 +103,19 @@ function weeksSince(date: Date, anchor: Date) {
 }
 export function nextReminderWindow(schedule: SchoolSchedule | null, now: number) {
   if (!schedule) return null;
-  const anchor = monday(new Date(schedule.weekAt));
-  const firstWeek = schedule.currentWeek + weeksSince(new Date(now), anchor) - 1;
+  const anchor = monday(schoolClock(new Date(schedule.weekAt)));
+  const firstWeek = schedule.currentWeek + weeksSince(schoolClock(new Date(now)), anchor) - 1;
   const weeks = schedule.weeks.filter(week => week >= firstWeek);
   let next: { start: number; end: number } | null = null;
   for (const row of schedule.rows) {
     const ranges = teachingWeeks(row.ZCMC);
-    const [startHour, startMinute] = row.KSSJ.split(':').map(Number);
-    const [endHour, endMinute] = row.JSSJ.split(':').map(Number);
     for (const week of weeks) {
       if (!matchesTeachingWeek(ranges, week)) continue;
       const date = new Date(anchor);
-      date.setDate(date.getDate() + (week - schedule.currentWeek) * 7 + row.XQ - 1);
-      const start = date.setHours(startHour, startMinute, 0, 0) - 600000;
-      const end = date.setHours(endHour, endMinute, 0, 0) + 600000;
+      date.setUTCDate(date.getUTCDate() + (week - schedule.currentWeek) * 7 + row.XQ - 1);
+      const day = date.toISOString().slice(0, 10);
+      const start = Date.parse(`${day}T${row.KSSJ}:00+08:00`) - 600000;
+      const end = Date.parse(`${day}T${row.JSSJ}:00+08:00`) + 600000;
       if (end <= now) continue;
       if (!next || start < next.start || start === next.start && end < next.end) next = { start, end };
     }
@@ -142,9 +136,9 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     JASMC: [...new Set(group.map(row => row.JASMC).filter(Boolean))].join('、'),
     JSXM: [...new Set(group.map(row => row.JSXM).filter(Boolean))].join('、'),
   }));
-  const schoolDay = schoolCalendarDate(now);
-  const anchor = monday(schoolCalendarDate(new Date(schedule?.weekAt ?? now.getTime())));
-  const weekFor = (date: Date) => (schedule?.currentWeek ?? 1) + weeksSince(schoolCalendarDate(date), anchor);
+  const schoolDay = schoolClock(now).toISOString().slice(0, 10);
+  const anchor = monday(schoolClock(new Date(schedule?.weekAt ?? now.getTime())));
+  const weekFor = (date: Date) => (schedule?.currentWeek ?? 1) + weeksSince(schoolClock(date), anchor);
   const courseId = (row: SchoolScheduleRow) => {
     const matches = data.courses.filter(course => course.course_code === row.BJDM);
     return matches.length === 1 ? String(matches[0].id) : 'jw:' + row.BJDM;
@@ -173,8 +167,8 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     },
     weekDays(week: number) {
       return Array.from({ length: 7 }, (_, day) => {
-        const date = new Date(anchor); date.setDate(date.getDate() + (week - (schedule?.currentWeek ?? 1)) * 7 + day);
-        return { label: ['一', '二', '三', '四', '五', '六', '日'][day], date: date.getDate(), month: date.getMonth() + 1, today: date.toDateString() === schoolDay.toDateString() };
+        const date = new Date(anchor); date.setUTCDate(date.getUTCDate() + (week - (schedule?.currentWeek ?? 1)) * 7 + day);
+        return { label: ['一', '二', '三', '四', '五', '六', '日'][day], date: date.getUTCDate(), month: date.getUTCMonth() + 1, today: date.toISOString().slice(0, 10) === schoolDay };
       });
     },
   };

@@ -233,6 +233,23 @@ test('current learning data loads without an authenticated school session or net
   assert.deepEqual(f.calls, []);
 });
 
+test('v3 cache upgrade removes only the obsolete reminder files', async () => {
+  const files = new Map([[cacheName, JSON.stringify({ version: 3 })],
+    ['school-reminders.json', '{}'], ['school-reminders.tmp', '{}'], ['school-reminders-42.json', '{}'], ['unrelated.json', '{}']]);
+  const f = fixture(files);
+  assert.equal(await f.learning.restore(), true);
+  assert.equal(f.learning.getSnapshot().account, null);
+  assert.equal(files.has('school-reminders.json'), false);
+  assert.equal(files.has('school-reminders.tmp'), false);
+  assert.equal(await f.learning.setSettings({ showWeekends: true }), true);
+  const reopened = fixture(files);
+  assert.equal(await reopened.learning.restore(), true);
+  assert.equal(reopened.learning.getSnapshot().showWeekends, true);
+  assert.equal(files.has('school-reminders-42.json'), true);
+  assert.equal(files.has('unrelated.json'), true);
+  assert.deepEqual(f.calls, []);
+});
+
 test('a current learning cache keeps its data and gains a durable session on manual login', async () => {
   const learning = learningFixture();
   const files = new Map([[cacheName, cacheEnvelope(learning)]]);
@@ -1372,6 +1389,8 @@ test('cancellation drains late login results; unreadable-cache cleanup survives 
 // Execute the Provider and page callbacks with native rendering/effects replaced.
 function pages(f, previewMode = false, development = true, remindersEnabled = null) {
   let context, cursor = 0, pulses = 0;
+  let effectIndex = 0;
+  const providerEffects = [];
   let preview = demoState.demoReducer(demoState.initialState(), { type: 'scenario', scenario: 'signed-out' });
   const slots = [], navigations = [], focusEffects = [], effects = [];
   const todayEffects = [], todayFocusEffects = [];
@@ -1408,13 +1427,18 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400 }) };
   const provider = loadModule('../src/demo-context.tsx', {
-    react: { ...react, useMemo: memo }, 'react-native': { ...native, AppState: { addEventListener(_event, listener) {
+    react: { ...react, useMemo: memo, useEffect(effect, deps) {
+      const index = effectIndex++, previous = providerEffects[index];
+      if (!previous || deps.some((value, position) => !Object.is(value, previous[position]))) effects.push(effect);
+      providerEffects[index] = deps;
+    } }, 'react-native': { ...native, AppState: { addEventListener(_event, listener) {
       todoClock.listener = listener;
       return { remove() { todoClock.listener = null; } };
     } } }, './demo-state': demoState, './demo-data': demoData,
     './schedule': schedule, './learning': learningViews, './school-device': f,
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null,
-      clearSchoolReminders: async () => {}, syncSchoolReminders: async () => remindersEnabled },
+      clearSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
+      setSchoolReminders: remindersEnabled?.set },
   }, { Date: TodoDate,
     setTimeout(callback, delay) { todoClock.timer = { callback, delay }; return todoClock.timer; },
     clearTimeout(timer) { if (todoClock.timer === timer) todoClock.timer = null; },
@@ -1513,9 +1537,9 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     focusHistory() { focusEffects.at(-1)?.(); },
     pageTree(screen) { const page = screen.type(screen.props); return page.type(page.props); },
     historyContents(index) { cursor = 30; const screen = historyPage.default(); const swipe = find(screen, props => props?.max === 1); const block = swipe.props.children(index); return block.type(block.props); },
-    pull(config, distance = 200, canceled = false) { scrollConfig = config; pageScroll.PageScroll({ children: null }); assert.equal(drag.enabled, true); nativeScroll.onScroll({ contentOffset: { y: 0 } }); drag.onBegin(); drag.onUpdate({ translationY: distance }); drag.onDeactivate({ canceled }); drag.onFinalize(); },
+    pull(config, distance = 200, canceled = false) { scrollConfig = config; pageScroll.PageScroll({ children: null }); if (!drag.enabled) return false; nativeScroll.onScroll({ contentOffset: { y: 0 } }); drag.onBegin(); drag.onUpdate({ translationY: distance }); drag.onDeactivate({ canceled }); drag.onFinalize(); return true; },
     runStartupEffects: () => effects.splice(0).map(effect => effect()),
-    pullToRefresh(page, distance, canceled) { this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
+    pullToRefresh(page, distance, canceled) { return this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
     learningPage: () => learningPage.LearningScreen(),
     settings: () => settingsPage.default(),
     tabBar(navigateToTab) {
@@ -1534,7 +1558,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     schedulePage: () => schedulePage.default(),
     weekGrid: week => { const page = schedulePage.default(); const pager = find(page, props => typeof props?.children === 'function'); return expand(pager.props.children(week)); },
     conflicts: (session, week) => { Object.assign(params, { session, week }); return conflictsPage.default(); },
-    render() { cursor = 0; context = provider.DemoProvider({ children: null }).props.value; return context; },
+    render() { cursor = 0; effectIndex = 0; context = provider.DemoProvider({ children: null }).props.value; return context; },
     loginButton(page) {
       const tree = page === 'today' ? renderToday() : page === 'profile' ? profilePage.default()
         : ui.ResourceBlock({ resource: page, children: null, emptyTitle: '暂无数据' });
@@ -1573,6 +1597,35 @@ test('home content navigation, settings switches and valid home pull each vibrat
     row.props.trailing.props.onValueChange(!row.props.trailing.props.value);
     assert.equal(app.pulses, count + 1, title);
   }
+});
+
+test('cached home without a school session does not accept pull feedback', async () => {
+  const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture())]]));
+  await f.learning.restore();
+  const app = pages(f), context = app.render();
+  assert.equal(context.state.loggedIn, true);
+  assert.equal(context.data.authenticated, false);
+  assert.equal(app.pullToRefresh('today'), false);
+  assert.equal(app.pulses, 0);
+  assert.equal(context.todos.length, 1);
+  assert.deepEqual(f.calls, []);
+});
+
+test('the reminder toggle owns its sync without a second Provider effect', async () => {
+  const f = fixture();
+  await f.learning.restore();
+  let syncs = 0;
+  const sync = async () => { syncs++; return true; };
+  const app = pages(f, false, true, { sync, set: async enabled => {
+    if (!await f.learning.setSettings({ reminders: enabled })) return false;
+    return sync();
+  } });
+  const context = app.render(); app.runStartupEffects(); await tick();
+  assert.equal(syncs, 1);
+  assert.equal(await context.changeSchoolReminders(true), true);
+  app.render(); app.runStartupEffects(); await tick();
+  assert.equal(syncs, 2);
+  assert.equal(f.learning.getSnapshot().reminders, true);
 });
 
 test('course cards vibrate once; bottom tabs and style choices retain their original feedback', () => {
@@ -2339,6 +2392,7 @@ test('today reuses its timetable across rollcall changes and keeps the course ca
     schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows: [row] }, scheduleAt: monday });
   const f = await boundFixture(learning), app = pages(f);
   app.todoClock.now = app.todayClock.now = monday;
+  f.handler = async url => url.includes('/api/course/3/student/42/rollcalls') ? response(url, { rollcalls: [{ rollcall_id: 81, rollcall_time: '2026-11-16T09:15:00+08:00', title: '本人签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true }] }) : undefined;
   app.render(); app.runStartupEffects(); await tick(); await f.learning.refresh(); app.render();
   const timetable = app.render().timetable;
   const builds = app.derivations.timetable;
@@ -2346,8 +2400,10 @@ test('today reuses its timetable across rollcall changes and keeps the course ca
   const home = app.today(), scrolls = [];
   assert.equal(app.derivations.timetable, builds, 'today uses the provider timetable');
   assert.equal(home.props.title, '11月16日 · 星期一');
-  assert.ok(app.find(carousel(home), props => props?.label === '查看周一课程课程详情'));
+  assert.ok(app.find(carousel(home), props => props?.label === '查看周一课程课程详情，已签到'));
   carousel(home).props.ref.current = { scrollTo: value => scrolls.push(value) };
+  carousel(home).props.onContentSizeChange(400, 260);
+  scrolls.length = 0;
   f.handler = async url => url === rollcallsUrl ? response(url, { rollcalls: [{ rollcall_id: 81, course_id: 3, course_title: '测试签到' }] }) : undefined;
   await f.learning.refreshPendingRollcalls(recoveryAccount, new AbortController().signal, () => true);
   assert.strictEqual(app.render().timetable, timetable);
@@ -2362,10 +2418,15 @@ test('today reuses its timetable across rollcall changes and keeps the course ca
   assert.equal(resumed.props.title, '11月24日 · 星期二');
   const courseCard = app.find(carousel(resumed), props => props?.label === '查看周一课程课程详情');
   assert.ok(courseCard);
+  assert.equal(courseCard.props.children.props.attended, false);
+  carousel(resumed).props.onContentSizeChange(400, 218);
   courseCard.props.onPress();
   assert.equal(app.navigations.at(-1)[1].params.week, 8);
   assert.deepEqual(scrolls, [], 'the date change does not recenter the carousel');
   assert.equal(f.calls.length, requests);
+  assert.equal(await f.learning.refresh(), true);
+  app.render();
+  assert.equal(carousel(app.today()), undefined);
 });
 
 test('today title updates at school midnight without waiting for device midnight', () => {

@@ -80,8 +80,11 @@ async function dismissAttendanceNotices(matches: (id: number) => boolean) {
   const api = await notifications();
   for (const { request: { identifier, content: { data } } } of await api.getPresentedNotificationsAsync()) {
     const { source, accountId, rollcallId } = data ?? {};
-    if (source === 'school' && typeof accountId === 'number' && typeof rollcallId === 'string'
-      && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId)) {
+    if (source !== 'school' || typeof rollcallId !== 'string') continue;
+    const legacyAccountId = Number(identifier.split(':')[1]);
+    const legacy = accountId === undefined && Number.isSafeInteger(legacyAccountId) && legacyAccountId > 0
+      && identifier === `${channelId}:${legacyAccountId}:${rollcallId}`;
+    if (legacy || typeof accountId === 'number' && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId)) {
       await api.dismissNotificationAsync(identifier).catch(() => {});
     }
   }

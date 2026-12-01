@@ -10,7 +10,7 @@ const makeData = (rows = [row]) => ({ courses, schedule: { ...term, weekAt: at, 
 
 test('reminders use each lesson’s actual times with ten minutes on either side', () => {
   const { schedule } = makeData([row, { ...row, WID: 'later', KSSJ: '1400', JSSJ: '1545' }]);
-  const local = (hour, minute) => new Date(2026, 9, 26, hour, minute).getTime();
+  const local = (hour, minute) => Date.UTC(2026, 9, 26, hour - 8, minute);
   const morning = { start: local(7, 50), end: local(9, 50) };
   const afternoon = { start: local(13, 50), end: local(15, 55) };
   assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(7, 0)), morning);
@@ -25,10 +25,19 @@ test('reminders honor teaching-week parity and choose the shorter of windows wit
     { ...row, WID: 'shorter', ZCMC: '7-10双周', JSSJ: '0830' },
     { ...row, WID: 'odd', ZCMC: '7-10单周', XQ: 2, KSSJ: '1030', JSSJ: '1100' },
   ]);
-  const local = (daysLater, hour, minute = 0) => new Date(2026, 9, 26 + daysLater, hour, minute).getTime();
+  const local = (daysLater, hour, minute = 0) => Date.UTC(2026, 9, 26 + daysLater, hour - 8, minute);
   assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(0, 8)), { start: local(0, 7, 50), end: local(0, 8, 40) });
   assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(0, 8, 40)), { start: local(0, 7, 50), end: local(0, 9, 50) });
   assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(0, 9, 50)), { start: local(8, 10, 20), end: local(8, 11, 10) });
+});
+
+test('a school Monday anchor before midnight in America uses the same exact reminder epoch', () => {
+  const { schedule } = makeData([row]);
+  const schoolMonday = Date.parse('2026-10-26T00:01:00+08:00');
+  assert.equal(scheduleModule.schoolWeekday(new Date(schoolMonday)), 0);
+  assert.deepEqual(scheduleModule.nextReminderWindow({ ...schedule, weekAt: schoolMonday }, schoolMonday), {
+    start: Date.parse('2026-10-26T07:50:00+08:00'), end: Date.parse('2026-10-26T09:50:00+08:00'),
+  });
 });
 
 test('schedule needs only arrangement rows, keeps late sections, and validates their bounds', () => {
