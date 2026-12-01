@@ -94,7 +94,7 @@ export function syncSchoolReminders() {
   if (!schoolRemindersAvailable) return Promise.resolve(false);
   if (running?.scope && !running.scope.valid()) {
     running.stop();
-    void job?.cancel().catch(() => {});
+    void job?.cancel().catch(error => { void logRuntime('background-job-work', 'failed', error); });
   }
   return serialize(async () => {
     const { account, reminders: enabled } = schoolLearning.getSnapshot();
@@ -111,6 +111,9 @@ export function syncSchoolReminders() {
       await dismissAttendanceNotices(id => id !== schoolLearning.getSnapshot().account?.lntId);
     }
     return enabled;
+  }).catch(error => {
+    void logRuntime('background-job-work', 'failed', error);
+    throw error;
   });
 }
 
@@ -124,7 +127,7 @@ export async function setSchoolReminders(enabled: boolean) {
 export function clearSchoolReminders(id: number) {
   if (schoolLearning.getSnapshot().account?.lntId === id) {
     running?.stop();
-    void job?.cancel().catch(() => {});
+    void job?.cancel().catch(error => { void logRuntime('background-job-work', 'failed', error); });
   }
   return serialize(async () => {
     await dismissAttendanceNotices(accountId => accountId === id);
