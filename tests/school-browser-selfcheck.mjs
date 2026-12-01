@@ -1951,16 +1951,17 @@ test('timetable requests send the current term and own student number without a 
 });
 
 test('school timetable reaches today, selected weeks and conflict details through the provider', async () => {
-  const f = fixture(), app = pages(f); app.render();
-  const morning = new Date(); morning.setHours(7, 30, 0, 0);
-  const previousDay = new Date(morning); previousDay.setDate(previousDay.getDate() - 1); previousDay.setHours(23, 55);
-  app.todayClock.now = previousDay.getTime();
-  const weekday = (morning.getDay() + 6) % 7 + 1;
+  const f = fixture(), app = pages(f);
+  const morning = Date.parse('2026-11-16T07:30:00+08:00');
+  app.todoClock.now = morning;
+  app.todayClock.now = Date.parse('2026-11-15T23:55:00+08:00');
+  app.render();
+  const weekday = 1;
   const row = { WID: 'school-row', BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室 101', JSXM: '张老师', XQ: weekday, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   f.handler = async url => url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'second-room', JASMC: '学校教室 102' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = app.loginButton('today').props.onPress();
-  app.todoClock.now = app.todayClock.now = morning.getTime();
+  app.todoClock.now = app.todayClock.now = morning;
   await authorize(f); await initialize(f); assert.equal(await login, true);
   let context = app.render();
   assert.equal(context.state.load, 'empty');
@@ -2202,10 +2203,10 @@ test('release debug settings show the account card choice without attendance con
 
 
 test('today renders school course cards by starting section', async () => {
-  const f = fixture(), app = pages(f); app.render();
-  const now = new Date(); now.setHours(7, 30, 0, 0);
-  app.todoClock.now = app.todayClock.now = now.getTime();
-  const weekday = (now.getDay() + 6) % 7 + 1;
+  const f = fixture(), app = pages(f);
+  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T07:30:00+08:00');
+  app.render();
+  const weekday = 1;
   const rows = [
     { WID: 'section-2', BJDM: 'section-2', KCMC: '第二节课程', JASMC: '教室 2', JSXM: '张老师', XQ: weekday, KSJCDM: 2, JSJCDM: 2, KSSJ: '0800', JSSJ: '0845', ZCMC: '8周', JCFADM: 'a' },
     { WID: 'section-1', BJDM: 'section-1', KCMC: '第一节课程', JASMC: '教室 1', JSXM: '李老师', XQ: weekday, KSJCDM: 1, JSJCDM: 1, KSSJ: '1000', JSSJ: '1045', ZCMC: '8周', JCFADM: 'a' },
@@ -2218,7 +2219,7 @@ test('today renders school course cards by starting section', async () => {
 });
 
 test('today shows the same empty card with no classes today or no timetable', async () => {
-  const monday = new Date(2026, 10, 16, 9, 30).getTime();
+  const monday = Date.parse('2026-11-16T09:30:00+08:00');
   const tuesday = { WID: 'tuesday', BJDM: '001-A', KCMC: '周二课程', JASMC: '教室', JSXM: '张老师', XQ: 2, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   for (const [scenario, rows] of [['classes on another day', [tuesday]], ['empty timetable', []], ['no timetable cache', null]]) {
     const learning = learningFixture({ todosAt: monday,
@@ -2242,14 +2243,13 @@ test('today shows the same empty card with no classes today or no timetable', as
 });
 
 test('today keeps the initial lesson until an ordinary refresh, then uses the cached timetable', async () => {
-  const f = fixture(), app = pages(f); app.render();
-  const now = new Date(); now.setHours(9, 30, 0, 0);
-  app.todayClock.now = now.getTime();
+  const f = fixture(), app = pages(f);
+  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T09:30:00+08:00');
+  app.render();
   const times = [['0800', '0940'], ['1010', '1150']];
-  const rows = times.map(([start, end], index) => ({ WID: 'today-' + index, BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室', JSXM: '张老师', XQ: (now.getDay() + 6) % 7 + 1, KSJCDM: index + 1, JSJCDM: index + 1, KSSJ: start, JSSJ: end, ZCMC: '8周', JCFADM: 'a' }));
+  const rows = times.map(([start, end], index) => ({ WID: 'today-' + index, BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室', JSXM: '张老师', XQ: 1, KSJCDM: index + 1, JSJCDM: index + 1, KSSJ: start, JSSJ: end, ZCMC: '8周', JCFADM: 'a' }));
   f.handler = async url => url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: rows }) : undefined;
   const login = f.learning.login(); await authorize(f); await initialize(f); assert.equal(await login, true);
-  app.todoClock.now = now.getTime();
   app.render(); app.runStartupEffects(); await tick(); app.render();
   const requests = f.calls.length, scrolls = [];
   const carousel = () => app.find(app.today(), props => props?.horizontal);
@@ -2261,7 +2261,7 @@ test('today keeps the initial lesson until an ordinary refresh, then uses the ca
   assert.equal(scrolls.at(-1).animated, false);
   const leave = app.focusToday();
   const initialScrolls = scrolls.length;
-  now.setHours(9, 45, 0, 0); app.todoClock.now = app.todayClock.now = now.getTime();
+  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T09:45:00+08:00');
   app.todayClock.timer?.callback();
   carousel();
   assert.equal(scrolls.at(-1).x, 0, 'time passing does not advance the initial card');
@@ -2281,7 +2281,7 @@ test('today keeps the initial lesson until an ordinary refresh, then uses the ca
   cards.props.onLayout({ nativeEvent: { layout: { width: 700 } } });
   cards = carousel(); cards.props.onContentSizeChange();
   assert.equal(cards.props.contentContainerStyle.paddingHorizontal, 200, 'the selected card also centers in a wide viewport');
-  now.setHours(11, 50, 0, 0); app.todoClock.now = app.todayClock.now = now.getTime();
+  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T11:50:00+08:00');
   app.pullToRefresh('profile');
   assert.equal(f.learning.getSnapshot().refreshing, true);
   assert.equal(await f.learning.refresh(), true);
@@ -2333,7 +2333,7 @@ test('closing a successful attendance updates the school course selection and hi
 });
 
 test('today reuses its timetable across rollcall changes and keeps the course card across weeks until refresh', async () => {
-  const monday = new Date(2026, 10, 16, 9, 30).getTime();
+  const monday = Date.parse('2026-11-16T09:30:00+08:00');
   const row = { WID: 'monday', BJDM: '001-A', KCMC: '周一课程', JASMC: '教室', JSXM: '张老师', XQ: 1, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   const learning = learningFixture({ todosAt: monday,
     schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows: [row] }, scheduleAt: monday });
@@ -2355,7 +2355,7 @@ test('today reuses its timetable across rollcall changes and keeps the course ca
   assert.equal(app.derivations.timetable, builds, 'a rollcall-only update does not rebuild the timetable');
   const requests = f.calls.length;
 
-  app.todoClock.now = app.todayClock.now = new Date(2026, 10, 24, 9).getTime();
+  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-24T09:00:00+08:00');
   app.todoClock.listener('active');
   assert.equal(app.render().timetable.currentWeek, 9);
   const resumed = app.today();
@@ -2415,7 +2415,9 @@ test('shared todo dates update at midnight and resume; missing deadlines leave n
   app.todoClock.now = new Date(2026, 10, 16).getTime();
   app.todoClock.timer.callback();
   assert.deepEqual(app.render().todos.map(item => item.deadline), ['明天 18:00', '后天 08:05', null]);
-  assert.equal(app.todoClock.timer.delay, 24 * 60 * 60 * 1000);
+  const localMidnight = new Date(2026, 10, 17).getTime();
+  const schoolMidnight = [Date.parse('2026-11-16T00:00:00+08:00'), Date.parse('2026-11-17T00:00:00+08:00')].find(time => time > app.todoClock.now);
+  assert.equal(app.todoClock.timer.delay, Math.min(localMidnight, schoolMidnight) - app.todoClock.now);
   app.todoClock.now = new Date(2026, 10, 17, 9).getTime();
   app.todoClock.listener('active');
   assert.deepEqual(app.render().todos.map(item => item.deadline), ['今天 18:00', '明天 08:05', null]);
