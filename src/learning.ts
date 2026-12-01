@@ -528,6 +528,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   async function setSettings(patch: Partial<GlobalSettings>): Promise<boolean> {
     if (!await restore()) return false;
     const saved = writing.then(async () => {
+      const keys = Object.keys(patch) as (keyof GlobalSettings)[];
+      if (keys.every(key => state[key] === patch[key])) return true;
       publish(await device.saveSettings(patch));
       return true;
     }).catch(() => { publish({ message: '设置保存失败，请重试' }); return false; });
@@ -586,7 +588,6 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     refresh: () => update(false),
     refreshHistory,
     setSettings,
-    setRefreshSchedule: (enabled: boolean) => setSettings({ refreshSchedule: enabled }),
     selectAccount: (id: number) => changeAccount(id, false),
     removeAccount: (id: number) => changeAccount(id, true),
     submitNumber(id: string, numberCode: string): Promise<AttendanceReceipt> {

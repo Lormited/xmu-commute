@@ -55,6 +55,21 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
+test('unchanged global settings skip disk writes and queued changes use the latest saved value', async () => {
+  const f = fixture();
+  await f.learning.restore();
+  const writes = [];
+  const save = f.device.saveSettings;
+  f.device.saveSettings = async patch => { writes.push(patch); return save(patch); };
+  assert.equal(await f.learning.setSettings({ listStyle: 'space' }), true);
+  assert.deepEqual(await Promise.all([
+    f.learning.setSettings({ listStyle: 'group' }),
+    f.learning.setSettings({ listStyle: 'group' }),
+    f.learning.setSettings({ listStyle: 'space' }),
+  ]), [true, true, true]);
+  assert.deepEqual(writes, [{ listStyle: 'group' }, { listStyle: 'space' }]);
+  assert.equal(f.learning.getSnapshot().listStyle, 'space');
+});
 test('refresh logs the known validation failure without recording the invalid response', async () => {
   const f = fixture(previous), records = [];
   await f.learning.restore();
@@ -314,7 +329,7 @@ test('first business read or save failure keeps authentication and ordinary refr
 test('invalid school data and failed storage retain the last saved page', async () => {
   for (const failure of ['todos', 'rollcalls', 'jwTerms', 'jwWeek', 'courses', 'jwSchedule', 'save']) {
     const f = fixture(previous); await f.learning.restore();
-    assert.equal(await f.learning.setRefreshSchedule(true), true);
+    assert.equal(await f.learning.setSettings({ refreshSchedule: true }), true);
     const saved = f.stored();
     if (failure === 'save') f.device.save = async () => { throw Error('DISK'); };
     else f.device.read = async action => action === failure ? { success: false } : schoolData(action);
@@ -454,7 +469,7 @@ test('invalid term, week, and course responses retain the entire saved batch', a
     let clock = 2000;
     const f = fixture(); f.learning = createLearning(f.device, () => clock);
     assert.equal(await f.learning.login(), true);
-    await f.learning.setRefreshSchedule(true);
+    await f.learning.setSettings({ refreshSchedule: true });
     const saved = f.stored(), before = f.learning.getSnapshot();
     clock += 20 * 604800000;
     f.device.read = async action => action === failedAction ? response : schoolData(action);
@@ -516,7 +531,7 @@ test('late term, week, or course responses cannot restore courses after logout',
     let clock = 2000;
     const f = fixture(); f.learning = createLearning(f.device, () => clock);
     await f.learning.login();
-    await f.learning.setRefreshSchedule(true);
+    await f.learning.setSettings({ refreshSchedule: true });
     const gate = deferred(), read = f.device.read;
     let waiting = false;
     f.device.read = async (action, params) => {
@@ -553,7 +568,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   let clock = new Date(2026, 9, 26, 12).getTime();
   const f = fixture(); f.learning = createLearning(f.device, () => clock);
   assert.equal(await f.learning.login(), true);
-  assert.equal(await f.learning.setRefreshSchedule(true), true);
+  assert.equal(await f.learning.setSettings({ refreshSchedule: true }), true);
   const initial = f.learning.getSnapshot().schedule;
   clock += 7 * 86400000; f.calls.length = 0;
   assert.equal(await f.learning.refresh(), true);
@@ -568,7 +583,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   const reopened = fixture(JSON.stringify({ ...current, schedule: { ...current.schedule, extra: ['unused'] } }));
   await reopened.learning.restore();
   assert.deepEqual(reopened.learning.getSnapshot().schedule, current.schedule);
-  assert.equal(await reopened.learning.setRefreshSchedule(false), true);
+  assert.equal(await reopened.learning.setSettings({ refreshSchedule: false }), true);
   assert.deepEqual(JSON.parse(reopened.stored()).schedule, { ...current.schedule, extra: ['unused'] });
   clock += 20 * 7 * 86400000;
   for (const failedAction of ['jwTerms', 'jwWeek', 'jwSchedule']) {
@@ -619,7 +634,7 @@ test('ordinary refresh keeps the cached timetable and late timetable reads canno
   assert.deepEqual(f.learning.getSnapshot().schedule, original);
   const pending = fixture(previous), gate = deferred(), read = pending.device.read;
   await pending.learning.restore();
-  await pending.learning.setRefreshSchedule(true);
+  await pending.learning.setSettings({ refreshSchedule: true });
   pending.device.read = async (action, params) => { if (action === 'jwSchedule') await gate.promise; return read(action, params); };
   const login = pending.learning.refresh(); await tick();
   assert.equal(await pending.learning.logout(), true);
@@ -647,7 +662,7 @@ test('damaged timetable caches are rejected without modifying the file', async (
 test('failed login timetable reads retain the batch belonging to the verified LNT id and global settings', async () => {
   const initial = fixture(); initial.learning = createLearning(initial.device, () => 1000);
   assert.equal(await initial.learning.login(), true);
-  assert.equal(await initial.learning.setRefreshSchedule(true), true);
+  assert.equal(await initial.learning.setSettings({ refreshSchedule: true }), true);
   const savedA = initial.stored(), oldBatch = JSON.parse(savedA);
   const nextTodo = { ...todo, id: 9, title: '新账号待办' };
   const nextCourse = { ...course, id: 9, course_code: '009-B', name: '新账号课程' };
@@ -679,8 +694,8 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     for (const [key, blank] of Object.entries({ todos: [], courses: [], rollcalls: [], history: [], attendance: {}, schedule: null, term: null, refreshSchedule: true })) {
       assert.deepEqual(f.learning.getSnapshot()[key], keep ? oldBatch[key] : blank, key);
     }
-    assert.equal(await f.learning.setRefreshSchedule(true), true);
-    assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : { version: 1, refreshSchedule: true });
+    assert.equal(await f.learning.setSettings({ refreshSchedule: true }), true);
+    assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : null);
     failedAction = null; scheduleCalls.length = 0; f.calls.length = 0;
     assert.equal(await f.learning.refresh(), true);
     assert.deepEqual(scheduleCalls, [['jwSchedule', { jwTermCode: '20261', studentNumber: account.studentNumber }]]);
@@ -1036,13 +1051,13 @@ test('QR rejects malformed or mismatched scans without a school submission', asy
 test('timetable refresh setting defaults off and reopens without authenticating a signed-out device', async () => {
   const f = fixture(); await f.learning.restore();
   assert.equal(f.learning.getSnapshot().refreshSchedule, false);
-  assert.equal(await f.learning.setRefreshSchedule(true), true);
+  assert.equal(await f.learning.setSettings({ refreshSchedule: true }), true);
   assert.deepEqual(JSON.parse(f.stored()), { version: 1, refreshSchedule: true });
   const reopened = fixture(f.stored(), null); await reopened.learning.restore();
   assert.equal(reopened.learning.getSnapshot().refreshSchedule, true);
   assert.equal(reopened.learning.getSnapshot().authenticated, false);
   assert.deepEqual(reopened.calls, ['load']);
-  assert.equal(await reopened.learning.setRefreshSchedule(false), true);
+  assert.equal(await reopened.learning.setSettings({ refreshSchedule: false }), true);
   const disabled = fixture(reopened.stored(), null); await disabled.learning.restore();
   assert.equal(disabled.learning.getSnapshot().refreshSchedule, false);
   const existing = fixture(previous); await existing.learning.restore();
@@ -1072,12 +1087,12 @@ test('disabled ordinary refresh reads the core batch without timetable requests 
     assert.equal(data.scheduleAt, oldSchedule ? 1000 : null);
     const reopened = fixture(f.stored()); await reopened.learning.restore();
     assert.deepEqual(reopened.learning.getSnapshot().schedule, oldSchedule);
-    assert.equal(await reopened.learning.setRefreshSchedule(true), true);
+    assert.equal(await reopened.learning.setSettings({ refreshSchedule: true }), true);
     const enabled = fixture(reopened.stored()); await enabled.learning.restore();
     assert.equal(await enabled.learning.refresh(), true);
     assert.deepEqual(enabled.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'jwSchedule', ...(!oldSchedule ? ['jwTerms', 'jwWeek'] : []), 'lntTerms', 'rollcalls', 'todos']);
     assert.equal(enabled.learning.getSnapshot().scheduleAt, 2000);
-    assert.equal(await enabled.learning.setRefreshSchedule(false), true);
+    assert.equal(await enabled.learning.setSettings({ refreshSchedule: false }), true);
     enabled.calls.length = 0;
     assert.equal(await enabled.learning.refresh(), true);
     assert.equal(enabled.calls.includes('jwSchedule'), false);
@@ -1131,7 +1146,7 @@ test('any request or save failure retains every collection and timestamp in the 
   assert.equal(await initial.learning.login(), true);
   for (const enabled of [false, true]) {
     const setup = fixture(initial.stored()); await setup.learning.restore();
-    assert.equal(await setup.learning.setRefreshSchedule(enabled), true);
+    assert.equal(await setup.learning.setSettings({ refreshSchedule: enabled }), true);
     const saved = setup.stored();
     for (const failedAction of ['todos', 'rollcalls', 'lntTerms', 'courses', ...(enabled ? ['jwSchedule'] : []), 'save']) {
       const f = fixture(saved); await f.learning.restore();
@@ -1164,12 +1179,12 @@ test('a setting change cannot replace unreadable account data with a preference-
   for (const failure of ['load', 'parse']) {
     const raw = failure === 'load' ? previous : '{invalid-json', f = fixture(raw);
     if (failure === 'load') f.device.load = async () => { throw Error('DISK'); };
-    assert.equal(await f.learning.setRefreshSchedule(true), false);
+    assert.equal(await f.learning.setSettings({ refreshSchedule: true }), false);
     assert.equal(f.stored(), raw);
     assert.equal(f.learning.getSnapshot().refreshSchedule, false);
     assert.match(f.learning.getSnapshot().message, /读取失败/);
     assert.equal(await f.learning.login(), true);
-    assert.equal(await f.learning.setRefreshSchedule(true), true);
+    assert.equal(await f.learning.setSettings({ refreshSchedule: true }), true);
     const reopened = fixture(f.stored()); await reopened.learning.restore();
     assert.equal(reopened.learning.getSnapshot().authenticated, true);
     assert.equal(reopened.learning.getSnapshot().refreshSchedule, true);
@@ -1180,7 +1195,7 @@ test('a setting change cannot replace unreadable account data with a preference-
 test('enabled refresh waits for the timetable and successful saving before publishing its entire new batch', async () => {
   const initial = fixture(); initial.learning = createLearning(initial.device, () => 1000);
   assert.equal(await initial.learning.login(), true);
-  assert.equal(await initial.learning.setRefreshSchedule(true), true);
+  assert.equal(await initial.learning.setSettings({ refreshSchedule: true }), true);
   const f = fixture(initial.stored()); await f.learning.restore();
   const before = f.learning.getSnapshot(), saved = f.stored(), reads = deferred(), disk = deferred(), save = f.device.save;
   f.device.read = async action => action === 'jwSchedule' ? reads.promise
@@ -1213,14 +1228,14 @@ test('enabled refresh waits for the timetable and successful saving before publi
 test('global setting writes preserve accepted attendance and survive account removal or replacement', async () => {
   const broken = await attendanceFixture(), old = broken.stored();
   broken.device.saveSettings = async () => { throw Error('DISK'); };
-  assert.equal(await broken.learning.setRefreshSchedule(true), false);
+  assert.equal(await broken.learning.setSettings({ refreshSchedule: true }), false);
   assert.equal(broken.learning.getSnapshot().refreshSchedule, false);
   assert.equal(broken.stored(), old);
   assert.match(broken.learning.getSnapshot().message, /设置保存失败/);
   const f = await attendanceFixture(), gate = deferred(), save = f.device.saveSettings;
   let first = true;
   f.device.saveSettings = async value => { if (first) { first = false; await gate.promise; } return save(value); };
-  const setting = f.learning.setRefreshSchedule(true); await tick();
+  const setting = f.learning.setSettings({ refreshSchedule: true }); await tick();
   assert.equal((await f.learning.submitNumber('81', '0206')).result, 'success');
   f.learning.attendanceDismissed({ openIds: [] }); gate.resolve();
   assert.equal(await setting, true); await tick();
@@ -1232,7 +1247,7 @@ test('global setting writes preserve accepted attendance and survive account rem
     const f = fixture(); await f.learning.login();
     const gate = deferred(), save = f.device.saveSettings;
     f.device.saveSettings = async value => { await gate.promise; return save(value); };
-    const setting = f.learning.setRefreshSchedule(true); await tick();
+    const setting = f.learning.setSettings({ refreshSchedule: true }); await tick();
     f.loginAs({ lntId: 99, studentNumber: '009999', name: '新账号' });
     const replacement = action === 'logout' ? f.learning.logout() : f.learning.login();
     gate.resolve();

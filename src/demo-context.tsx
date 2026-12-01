@@ -58,7 +58,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (data.schedule) setSelectedWeek({ term: data.schedule.jwTermCode, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, event.week)) });
       return;
     }
-    if (real && event.type === 'refresh-schedule') { void learning.setRefreshSchedule(event.enabled); return; }
+    if (real && event.type === 'refresh-schedule') { void learning.setSettings({ refreshSchedule: event.enabled }); return; }
     if (real && event.type === 'weekends') { void learning.setSettings({ showWeekends: event.enabled }); return; }
     if (real && event.type === 'list-style') { void learning.setSettings({ listStyle: event.value }); return; }
     if (real && event.type === 'course-style') { void learning.setSettings({ courseStyle: event.value }); return; }
@@ -121,10 +121,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   async function logout() {
     setSyncResult(null);
     setSelectedWeek(null);
-    if (real) {
-      const id = learning.getSnapshot().account?.lntId;
-      return id === undefined ? learning.logout() : learning.removeAccount(id);
-    }
+    if (real) return learning.logout();
     previewDispatch({ type: 'logout' });
     return true;
   }

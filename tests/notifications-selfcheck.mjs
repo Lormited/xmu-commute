@@ -433,7 +433,7 @@ test('one poll reads reminder records once and saves each posted activity before
 test('a timetable change can replace the Job between notices in the same poll', async () => {
   const fixture = schoolFixture(), firstPosted = Promise.withResolvers();
   await fixture.schoolLearning.restore();
-  await fixture.schoolLearning.setRefreshSchedule(true);
+  await fixture.schoolLearning.setSettings({ refreshSchedule: true });
   await fixture.setSchoolReminders(true);
   await fixture.advance(monday(10));
   fixture.read = async () => ({ rollcalls: [81, 84].map(rollcall_id => ({ rollcall_id, course_id: 1 })) });
@@ -598,7 +598,7 @@ test('a timetable refresh replaces the Job only if the current window changes', 
   for (const changed of [false, true]) {
     const fixture = schoolFixture(new Map(), 41, [lesson('first', '10:00', '10:50'), lesson('later', '14:00', '15:00')]);
     await fixture.schoolLearning.restore();
-    await fixture.schoolLearning.setRefreshSchedule(true);
+    await fixture.schoolLearning.setSettings({ refreshSchedule: true });
     await fixture.setSchoolReminders(true);
     await fixture.advance(monday(10));
     const running = fixture.runSchoolReminderJob('job-1');

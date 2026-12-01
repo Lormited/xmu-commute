@@ -55,6 +55,9 @@ internal object RuntimeLog {
     val target = exports(cache)
     if (!target.exists()) check(target.mkdirs())
     target.listFiles().orEmpty().forEach { check(it.delete()) }
-    return File.createTempFile("runtime-logs-", ".txt", target).apply { writeText(read(directory)) }
+    val source = file(directory)
+    return File.createTempFile("runtime-logs-", ".txt", target).apply {
+      if (source.exists()) source.copyTo(this, overwrite = true)
+    }
   }
 }

@@ -1,4 +1,4 @@
-import { courses as courseColors, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
+import { courses as courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
 import type { LearningSnapshot, SchoolDevice } from './learning.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
@@ -136,7 +136,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     JASMC: [...new Set(group.map(row => row.JASMC).filter(Boolean))].join('、'),
     JSXM: [...new Set(group.map(row => row.JSXM).filter(Boolean))].join('、'),
   }));
-  const schoolDay = schoolClock(now).toISOString().slice(0, 10);
+  const schoolDay = historyDate(now);
   const anchor = monday(schoolClock(new Date(schedule?.weekAt ?? now.getTime())));
   const weekFor = (date: Date) => (schedule?.currentWeek ?? 1) + weeksSince(schoolClock(date), anchor);
   const courseId = (row: SchoolScheduleRow) => {
@@ -159,7 +159,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
       return sessions.filter(session => matchesTeachingWeek(teachingWeeks(session.weeks!), week));
     },
     courseFor(id: string, session?: Session): Course | undefined {
-      const row = session ? rows.find((row, index) => row.WID + ':' + index === session.id && courseId(row) === id) : rows.find(row => courseId(row) === id);
+      const row = rows[sessions.findIndex(item => item.courseId === id && (!session || item.id === session.id))];
       const course = data.courses.find(course => String(course.id) === id);
       if (!row && !course) return;
       const appearance = courseColors[courseIds.indexOf(id) % courseColors.length];

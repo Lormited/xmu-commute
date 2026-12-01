@@ -518,7 +518,7 @@ async function combinedFixture(enabled = false) {
   await f.learning.restore();
   assert.equal(await f.learning.login(), true);
   assert.equal(await f.learning.refreshHistory(), true);
-  assert.equal(await f.learning.setRefreshSchedule(enabled), true);
+  assert.equal(await f.learning.setSettings({ refreshSchedule: enabled }), true);
   return f;
 }
 
@@ -593,9 +593,9 @@ test('history, setting and accepted receipt writes preserve each other while sha
     const f = await combinedFixture(), before = f.learning.getSnapshot(), gate = deferred(), save = f.device.save;
     let firstSave = true;
     f.device.save = async value => { if (firstSave) { firstSave = false; await gate.promise; } await save(value); };
-    const first = firstAction === 'history' ? f.learning.refreshHistory() : f.learning.setRefreshSchedule(true);
+    const first = firstAction === 'history' ? f.learning.refreshHistory() : f.learning.setSettings({ refreshSchedule: true });
     await tick();
-    const second = firstAction === 'history' ? f.learning.setRefreshSchedule(true) : f.learning.refreshHistory();
+    const second = firstAction === 'history' ? f.learning.setSettings({ refreshSchedule: true }) : f.learning.refreshHistory();
     await tick();
     assert.equal((await f.learning.submitNumber('81', '0007')).result, 'success');
     assert.deepEqual(f.learning.getSnapshot().pendingAttendance, { '81': 'success' });
@@ -643,7 +643,7 @@ test('submission authentication expiry cancels in-flight history and finishes it
     else {
       let firstSave = true;
       f.device.save = async value => { if (firstSave) { firstSave = false; await gate.promise; } await save(value); };
-      setting = f.learning.setRefreshSchedule(true); await tick();
+      setting = f.learning.setSettings({ refreshSchedule: true }); await tick();
     }
     const history = f.learning.refreshHistory(); await tick();
     assert.equal(f.learning.getSnapshot().historyRefreshing, true);

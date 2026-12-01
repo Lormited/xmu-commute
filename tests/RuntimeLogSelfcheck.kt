@@ -42,6 +42,7 @@ fun main() {
     check(nextExport != exported && !exported.exists() && nextExport.readText() == rolled)
     RuntimeLog.clear(directory, cache)
     check(RuntimeLog.read(directory).isEmpty() && !nextExport.exists())
+    check(RuntimeLog.export(directory, cache).length() == 0L)
     RuntimeLog.append(directory, "cache-read", "success")
     check(RuntimeLog.read(directory).contains("\"operation\":\"cache-read\""))
     println("Runtime log storage checks passed: allowlist, rollover, reread, TXT export, clear and append.")
