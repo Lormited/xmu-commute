@@ -2305,6 +2305,7 @@ test('closing a successful attendance updates the school course selection and hi
   await f.learning.restore(); assert.equal(await f.learning.refresh(), true);
   const context = app.render();
   const carousel = () => app.find(app.today(), props => props?.horizontal);
+  assert.equal(app.today().props.title, '11月16日 · 星期一');
   const scrolls = [];
   carousel().props.ref.current = { scrollTo: value => scrolls.push(value) };
   carousel().props.onContentSizeChange();
@@ -2321,6 +2322,7 @@ test('closing a successful attendance updates the school course selection and hi
   assert.equal(await f.learning.refresh(), true);
   const refreshed = app.render();
   assert.equal(refreshed.homeRefreshAt.getTime(), app.todoClock.now);
+  assert.equal(app.today().props.title, '11月16日 · 星期一');
   const cards = React.Children.toArray(carousel().props.children);
   assert.equal(scrolls.at(-1).x, 312);
   assert.deepEqual(cards.map(card => card.props.children.props.attended), [true, false]);
@@ -2364,6 +2366,20 @@ test('today reuses its timetable across rollcall changes and keeps the course ca
   assert.equal(app.navigations.at(-1)[1].params.week, 8);
   assert.deepEqual(scrolls, [], 'the date change does not recenter the carousel');
   assert.equal(f.calls.length, requests);
+});
+
+test('today title updates at school midnight without waiting for device midnight', () => {
+  const app = pages(fixture());
+  app.todoClock.now = Date.parse('2026-11-15T23:59:59+08:00');
+  app.render();
+  const cleanups = app.runStartupEffects();
+  assert.equal(app.today().props.title, '11月15日 · 星期日');
+  assert.equal(app.todoClock.timer.delay, 1000);
+  app.todoClock.now += 1000;
+  app.todoClock.timer.callback();
+  app.render();
+  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  cleanups.forEach(cleanup => { if (typeof cleanup === 'function') cleanup(); });
 });
 
 test('shared todo dates update at midnight and resume; missing deadlines leave no placeholder or separator', async () => {

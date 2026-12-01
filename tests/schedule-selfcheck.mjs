@@ -5,7 +5,7 @@ import { courses as courseColors, groupSessions, periods as defaultPeriods } fro
 const row = { WID: 'one', BJDM: '001-A', KCMC: '教务课程一', JASMC: '学校教室 101', JSXM: '张老师', XQ: '1', KSJCDM: '1', JSJCDM: '2', KSSJ: '0800', JSSJ: '0940', ZCMC: '1-2,7-9周', JCFADM: 'a' };
 const term = { jwTermCode: '20261', name: '学校当前学期', currentWeek: 8, weeks: Array.from({ length: 18 }, (_, i) => i + 1) };
 const courses = [{ id: 3, course_code: '001-A', name: 'LNT 课程一' }, { id: 4, course_code: '001-A ', name: '同名但不同教学班' }];
-const at = new Date(2026, 9, 26, 12).getTime();
+const at = Date.parse('2026-10-26T18:00:00+08:00');
 const makeData = (rows = [row]) => ({ courses, schedule: { ...term, weekAt: at, rows: scheduleModule.scheduleRowsFrom({ success: true, pkjgList: rows }) } });
 
 test('reminders use each lesson’s actual times with ten minutes on either side', () => {
@@ -83,7 +83,7 @@ test('page data selects actual teaching weeks, exact class ids, school times and
 });
 
 test('grid uses default sections while lessons retain actual plan times and cached dates', () => {
-  const view = scheduleModule.schoolScheduleView(makeData([{ ...row, JCFADM: 'b', KSSJ: '0900', JSSJ: '1040' }]), new Date(2026, 10, 2, 12));
+  const view = scheduleModule.schoolScheduleView(makeData([{ ...row, JCFADM: 'b', KSSJ: '0900', JSSJ: '1040' }]), new Date('2026-11-02T12:00:00+08:00'));
   assert.equal(view.currentWeek, 9);
   assert.deepEqual(view.periods, defaultPeriods);
   assert.equal(view.sessionsForWeek(9)[0].planId, 'b');
@@ -142,12 +142,15 @@ test('today advances at the actual lesson end, including gaps and overlapping le
     [7, 0, 0, 0], [9, 39, 59, 0], [9, 40, 0, 1], [10, 0, 0, 1],
     [10, 10, 0, 1], [11, 49, 59, 1], [11, 50, 0, 2], [16, 10, 0, -1], [23, 59, 59, -1],
   ]) {
-    assert.equal(scheduleModule.currentCourseIndex(sessions, new Date(2026, 10, 13, hour, minute, second)), expected);
+    const now = new Date('2026-11-13T00:00:00+08:00');
+    now.setUTCSeconds(now.getUTCSeconds() + hour * 3600 + minute * 60 + second);
+    assert.equal(scheduleModule.currentCourseIndex(sessions, now), expected);
   }
   const overlap = [sessions[0], { ...sessions[1], time: '09:00 — 10:30' }, sessions[2]];
-  assert.equal(scheduleModule.currentCourseIndex(overlap, new Date(2026, 10, 13, 9, 40)), 1);
-  assert.equal(scheduleModule.currentCourseIndex([{ ...sessions[0], time: '08:00 — 10:40' }, sessions[2]], new Date(2026, 10, 13, 9, 40)), 0, 'school end times take precedence over demo periods');
-  assert.equal(scheduleModule.currentCourseIndex([{ ...sessions[0], time: undefined }, sessions[2]], new Date(2026, 10, 13, 9, 40)), 1, 'preview sessions fall back to their existing period times');
+  const between = new Date('2026-11-13T09:40:00+08:00');
+  assert.equal(scheduleModule.currentCourseIndex(overlap, between), 1);
+  assert.equal(scheduleModule.currentCourseIndex([{ ...sessions[0], time: '08:00 — 10:40' }, sessions[2]], between), 0, 'school end times take precedence over demo periods');
+  assert.equal(scheduleModule.currentCourseIndex([{ ...sessions[0], time: undefined }, sessions[2]], between), 1, 'preview sessions fall back to their existing period times');
   assert.equal(scheduleModule.currentCourseIndex([], new Date(at)), -1);
-  assert.equal(scheduleModule.currentCourseIndex([sessions[0]], new Date(2026, 10, 13, 23)), -1);
+  assert.equal(scheduleModule.currentCourseIndex([sessions[0]], new Date('2026-11-13T23:00:00+08:00')), -1);
 });
