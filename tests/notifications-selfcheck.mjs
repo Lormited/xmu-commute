@@ -245,10 +245,10 @@ test('a starting Job shares the foreground activity read and a newer poll still 
   await fixture.schoolLearning.restore();
   await fixture.setSchoolReminders(true);
   await fixture.advance(monday(10));
-  const activities = Promise.withResolvers(), terms = Promise.withResolvers();
+  const activities = Promise.withResolvers(), history = Promise.withResolvers();
   const read = fixture.read;
   fixture.read = () => activities.promise;
-  fixture.readTerms = () => terms.promise;
+  fixture.readHistory = () => history.promise;
   const refreshing = fixture.schoolLearning.refresh();
   await flush();
   const running = fixture.runSchoolReminderJob('job-1');
@@ -260,7 +260,7 @@ test('a starting Job shares the foreground activity read and a newer poll still 
   assert.equal(fixture.notices.length, 1);
   fixture.read = async () => ({ rollcalls: [] });
   await fixture.advance(monday(10, 1));
-  terms.resolve({ semesters: [{ id: 1, name: '本学期', is_active: true }] });
+  history.resolve({ rollcalls: [] });
   assert.equal(await refreshing, true);
   assert.deepEqual(fixture.schoolLearning.getSnapshot().rollcalls, []);
   assert.deepEqual(JSON.parse(fixture.files.get('learning')).rollcalls, []);
@@ -276,21 +276,21 @@ test('a starting Job shares the foreground activity read and a newer poll still 
 });
 
 test('an unchanged Job result still supersedes an older ordinary batch', async () => {
-  const fixture = schoolFixture(), terms = Promise.withResolvers();
+  const fixture = schoolFixture(), history = Promise.withResolvers();
   await fixture.schoolLearning.restore();
   await fixture.setSchoolReminders(true);
   await fixture.advance(monday(10));
-  fixture.readTerms = () => terms.promise;
+  fixture.readHistory = () => history.promise;
   const refreshing = fixture.schoolLearning.refresh();
   await flush();
-  assert.equal(fixture.calls.at(-1)[0], 'lntTerms');
+  assert.equal(fixture.calls.at(-1)[0], 'history');
 
   fixture.read = async () => ({ rollcalls: [] });
   const running = fixture.runSchoolReminderJob('job-1');
   await flush();
   fixture.stop();
   await running;
-  terms.resolve({ semesters: [{ id: 1, name: '本学期', is_active: true }] });
+  history.resolve({ rollcalls: [] });
   assert.equal(await refreshing, true);
   assert.deepEqual(fixture.schoolLearning.getSnapshot().rollcalls, []);
 });

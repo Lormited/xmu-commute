@@ -170,6 +170,10 @@ function loginRetryMessage(error: unknown) {
     : code === 'SESSION_DRAINING' ? '学校登录状态仍在处理，请稍后重试'
     : code === 'AUTH_REQUIRED' || needsLogin ? '学校登录失效，请重新登录' : null;
 }
+function readFailure(responses: PromiseSettledResult<unknown>[]) {
+  const failures = responses.filter(result => result.status === 'rejected');
+  return failures.find(({ reason }) => loginRetryMessage(reason)) ?? failures[0];
+}
 function todosFrom(value: unknown): SchoolTodo[] {
   const list = (value as { todo_list?: unknown } | null)?.todo_list;
   if ((value as { success?: unknown } | null)?.success === false || !Array.isArray(list) || !list.every(item => item && Number.isSafeInteger(item.id) && Number.isSafeInteger(item.course_id)
@@ -397,9 +401,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   async function readHistory(courses: SchoolCourse[], account: Account, day?: string): Promise<SchoolHistory[]> {
     const studentId = account.lntId;
     const responses = await Promise.allSettled(courses.map(async course => historyFrom(await device.read('history', { courseId: course.id, studentId }, account), course, day)));
-    const failures = responses.filter(result => result.status === 'rejected');
-    const authFailure = failures.find(({ reason }) => loginRetryMessage(reason));
-    const failure = authFailure ?? failures[0];
+    const failure = readFailure(responses);
     if (failure) throw failure.reason;
     return responses.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   }
@@ -449,7 +451,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (!current(version)) return false;
         const previous = new Map(state.todos.map(item => [todoKey(item), item.detail]));
         let detailsFailed = false;
-        const todos = await Promise.all(listed.map(async item => {
+        progress('正在读取作业详情与当前学期课程');
+        const detailReads = listed.map(async item => {
           const { detail: _, ...todo } = item;
           if (todo.type !== 'homework') return todo as SchoolTodo;
           try {
@@ -463,8 +466,22 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             const detail = previous.get(todoKey(item));
             return { ...todo, ...(detail ? { detail } : {}) } as SchoolTodo;
           }
-        }));
+        });
+        const curriculumRead = (async () => {
+          failure = 'LNT 当前学期读取失败，已保留原数据';
+          const term = lntTermFrom(await device.read('lntTerms', undefined, account));
+          if (!current(version)) return null;
+          failure = 'LNT 课程更新失败，已保留原数据';
+          const courses = coursesFrom(await device.read('courses', { semesterId: term.id }, account), term);
+          return { term, courses };
+        })();
+        const [curriculum, ...details] = await Promise.allSettled([curriculumRead, ...detailReads]);
         if (!current(version)) return false;
+        const failed = readFailure([curriculum, ...details]);
+        if (failed) throw failed.reason;
+        if (curriculum.status !== 'fulfilled' || !curriculum.value) return false;
+        const { term, courses } = curriculum.value;
+        const todos = details.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
         progress('正在读取进行中的签到');
         failure = 'LNT 进行中签到更新失败，已保留原数据';
         const revisionAtReadStart = pollRevision;
@@ -477,13 +494,6 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           try { rollcalls = await reading.result; }
           finally { if (foregroundRollcalls === reading) foregroundRollcalls = undefined; }
         }
-        if (!current(version)) return false;
-        progress('正在读取当前学期与课程');
-        failure = 'LNT 当前学期读取失败，已保留原数据';
-        const term = lntTermFrom(await device.read('lntTerms', undefined, account));
-        if (!current(version)) return false;
-        failure = 'LNT 课程更新失败，已保留原数据';
-        const courses = coursesFrom(await device.read('courses', { semesterId: term.id }, account), term);
         if (!current(version)) return false;
         progress('正在读取教务数据');
         failure = '教务课表更新失败，已保留原数据';

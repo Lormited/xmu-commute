@@ -587,6 +587,32 @@ test('concurrent LNT reads share recovery, keep valid successes and replay only 
   assert.equal(CookieJar.deserializeSync(savedSession(f).cookies).getCookieStringSync(lntRoot), 'lnt_session=web-lnt');
 });
 
+
+test('refresh homework and semester expiry share one renewal before courses and batch save', async () => {
+  const f = await boundFixture(learningFixture()), renewal = deferred(), counts = new Map();
+  await f.learning.restore();
+  f.handler = async url => {
+    if (url === lntRoot) await renewal.promise;
+    if (!url.endsWith('/api/activities/7') && !url.endsWith('/api/semesters')) return;
+    const count = (counts.get(url) ?? 0) + 1;
+    counts.set(url, count);
+    if (count === 1) return response(url, {}, 401);
+    if (url.endsWith('/api/activities/7')) return response(url, { ...todo, data: { description: '正文' }, uploads: [] });
+  };
+  const refreshing = f.learning.refresh();
+  await tick();
+  try {
+    assert.deepEqual([...counts.values()], [1, 1]);
+    assert.equal(f.calls.filter(call => call.url === lntRoot).length, 1);
+    assert.deepEqual(f.cacheMoves, []);
+  } finally { renewal.resolve(); }
+  assert.equal(await refreshing, true);
+  assert.deepEqual([...counts.values()], [2, 2]);
+  assert.equal(f.calls.filter(call => call.url === lntRoot).length, 1);
+  assert.deepEqual(f.cacheMoves, [cacheName, cacheName]);
+  assert.equal(f.learning.getSnapshot().todos[0].detail.description, '正文');
+});
+
 test('each attendance PUT waits for durable recovery and an expired write is never replayed', async () => {
   const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: 0, speed: 0 };
   for (const submit of [
@@ -922,7 +948,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(f.cacheMoves, [cacheName, cacheName]);
   assert.deepEqual(authorized.requests, loginRequests);
   assert.deepEqual(f.calls.map(call => call.url), [
-    ...loginRequests, lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses',
+    ...loginRequests, lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', lntRoot + 'api/semesters', lntRoot + 'api/my-courses', rollcallsUrl,
     'https://jw.xmu.edu.cn' + timetablePaths[0], 'https://jw.xmu.edu.cn' + timetablePaths[1] + '?XNXQDM=20261',
     'https://jw.xmu.edu.cn' + timetablePaths[2], lntRoot + 'api/course/3/student/42/rollcalls?page=1&page_size=100',
   ]);
@@ -952,7 +978,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(reopened.learning.getSnapshot().todos, [todo]);
   assert.equal(reopened.learning.getSnapshot().authenticated, true);
   assert.equal(await reopened.learning.refresh(), true);
-  assert.deepEqual(reopened.calls.map(call => call.url), [lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses']);
+  assert.deepEqual(reopened.calls.map(call => call.url), [lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', lntRoot + 'api/semesters', lntRoot + 'api/my-courses', rollcallsUrl]);
   assert.equal(await f.learning.logout(), true);
   assert.deepEqual(envelope(f).accounts, []);
   assert.deepEqual(f.cookieCalls, ['clearAllStores', 'clearAllStores']);

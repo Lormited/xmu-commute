@@ -55,6 +55,92 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
+
+test('refresh overlaps homework and courses before reading activities or committing the batch', async () => {
+  const f = fixture(previous), detail = deferred();
+  await f.learning.restore();
+  const before = f.stored(), read = f.device.read;
+  f.device.read = async (action, params) => {
+    if (action === 'homework') {
+      f.calls.push(action);
+      await detail.promise;
+      return { ...todo, data: { description: '新正文' }, uploads: [] };
+    }
+    return read(action, params);
+  };
+  const refreshing = f.learning.refresh();
+  await tick();
+  try {
+    assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'lntTerms', 'courses']);
+    assert.equal(f.stored(), before);
+    assert.equal(f.learning.getSnapshot().todosAt, 1000);
+  } finally { detail.resolve(); }
+  assert.equal(await refreshing, true);
+  assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'save']);
+  assert.equal(f.learning.getSnapshot().todos[0].detail.description, '新正文');
+});
+
+
+test('concurrent refresh drains every detail and prioritizes authentication over core failures', async () => {
+  for (const [core, expired] of [['lntTerms', false], ['courses', false], ['courses', true]]) {
+    const f = fixture(previous), gate = deferred();
+    await f.learning.restore();
+    const before = f.stored(), read = f.device.read;
+    f.device.read = async (action, params) => {
+      if (action === 'todos') return { todo_list: [todo, { ...todo, id: 8 }] };
+      if (action === core) throw Error('NETWORK');
+      if (action === 'homework') {
+        if (params.activityId === 7) throw Error('NETWORK');
+        await gate.promise;
+        if (expired) throw Object.assign(Error('expired'), { code: 'AUTH_REQUIRED' });
+      }
+      return read(action);
+    };
+    let finished = false;
+    const refreshing = f.learning.refresh().then(result => { finished = true; return result; });
+    await tick();
+    try {
+      assert.equal(finished, false);
+      assert.equal(f.learning.getSnapshot().refreshing, true);
+      assert.equal(f.stored(), before);
+    } finally { gate.resolve(); }
+    assert.equal(await refreshing, false);
+    assert.equal(f.stored(), before);
+    assert.equal(f.learning.getSnapshot().authenticated, !expired);
+    assert.equal(f.learning.getSnapshot().message, expired ? '学校登录失效，请重新登录'
+      : core === 'lntTerms' ? 'LNT 当前学期读取失败，已保留原数据' : 'LNT 课程更新失败，已保留原数据');
+    assert.equal(f.calls.includes('rollcalls'), false);
+    assert.equal(f.calls.includes('save'), false);
+  }
+});
+
+test('account replacement during concurrent refresh stops old semester work and ignores late detail expiry', async () => {
+  const f = fixture(previous), termGate = deferred(), detailGate = deferred();
+  await f.learning.restore();
+  const read = f.device.read, calls = [];
+  f.device.read = async (action, params, account) => {
+    calls.push([action, account.lntId]);
+    if (account.lntId === 42 && action === 'lntTerms') await termGate.promise;
+    if (account.lntId === 42 && action === 'homework') {
+      await detailGate.promise;
+      throw Object.assign(Error('expired'), { code: 'AUTH_REQUIRED' });
+    }
+    return read(action, params);
+  };
+  const refreshing = f.learning.refresh();
+  await tick();
+  f.loginAs({ lntId: 99, studentNumber: '009999', name: '新账号' });
+  try {
+    assert.equal(await f.learning.login(), true);
+  } finally { termGate.resolve(); detailGate.resolve(); }
+  assert.equal(await refreshing, false);
+  assert.deepEqual(calls.filter(([, id]) => id === 42), [['todos', 42], ['homework', 42], ['lntTerms', 42]]);
+  assert.equal(f.learning.getSnapshot().account.lntId, 99);
+  assert.equal(f.learning.getSnapshot().authenticated, true);
+  assert.equal(JSON.parse(f.stored()).account.lntId, 99);
+  assert.equal(f.calls.filter(action => action === 'save').length, 1);
+});
+
 test('homework refresh caches only matching details and reads allowed attachments on demand', async () => {
   const f = fixture(previous);
   const uploads = [
@@ -339,7 +425,7 @@ test('login saves one account, preserves the school collection, and publishes on
   assert.deepEqual(f.learning.getSnapshot().courses, []);
   gate.resolve();
   assert.equal(await login, true);
-  assert.deepEqual(f.calls, ['load', 'authenticate', 'todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['load', 'authenticate', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
   assert.equal(JSON.parse(f.stored()).account.studentNumber, '001234');
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
   assert.equal(f.learning.getSnapshot().todosAt, 2000);
@@ -503,7 +589,7 @@ test('restore exposes the bound account and refresh fills its missing first batc
     return read(action, params);
   };
   assert.equal(await f.learning.refresh(), true);
-  assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
   const { todosAt, coursesAt, scheduleAt, historyAt } = f.learning.getSnapshot();
   assert.deepEqual([todosAt, coursesAt, scheduleAt, historyAt], [2000, 2000, 2000, 2000]);
 });
@@ -783,7 +869,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   assert.equal(schoolScheduleView(f.learning.getSnapshot(), new Date(clock)).currentWeek, 9);
   f.calls.length = 0;
   assert.equal(await f.learning.login(), true);
-  assert.deepEqual(f.calls, ['authenticate', 'todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['authenticate', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'jwSchedule', 'history', 'save']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   const current = JSON.parse(f.stored());
   const reopened = fixture(JSON.stringify({ ...current, schedule: { ...current.schedule, extra: ['unused'] } }));
@@ -905,7 +991,7 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     failedAction = null; scheduleCalls.length = 0; f.calls.length = 0;
     assert.equal(await f.learning.refresh(), true);
     assert.deepEqual(scheduleCalls, [['jwSchedule', { jwTermCode: '20261', studentNumber: account.studentNumber }]]);
-    assert.deepEqual(f.calls, ['todos', 'homework', 'rollcalls', 'lntTerms', 'courses', ...(keep ? [] : ['jwTerms', 'jwWeek']), 'jwSchedule', ...(keep ? [] : ['history']), 'save']);
+    assert.deepEqual(f.calls, ['todos', 'homework', 'lntTerms', 'courses', 'rollcalls', ...(keep ? [] : ['jwTerms', 'jwWeek']), 'jwSchedule', ...(keep ? [] : ['history']), 'save']);
     const snapshot = f.learning.getSnapshot(), savedB = JSON.parse(f.stored());
     assert.deepEqual(snapshot.account, account);
     assert.deepEqual(snapshot.todos, [nextTodo]);
