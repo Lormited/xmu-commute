@@ -31,6 +31,21 @@ test('reminders honor teaching-week parity and choose the shorter of windows wit
   assert.deepEqual(scheduleModule.nextReminderWindow(schedule, local(0, 9, 50)), { start: local(8, 10, 20), end: local(8, 11, 10) });
 });
 
+test('reminders find the earliest window in unsorted cached weeks, including duplicates', () => {
+  const { schedule } = makeData([row]);
+  const weeks = Object.freeze([9, 8, 7, 8]);
+  const cached = { ...schedule, weeks };
+  const local = (daysLater, hour, minute) => Date.UTC(2026, 9, 26 + daysLater, hour - 8, minute);
+  assert.deepEqual(scheduleModule.nextReminderWindow(cached, local(0, 7, 0)), {
+    start: local(0, 7, 50), end: local(0, 9, 50),
+  });
+  assert.deepEqual(scheduleModule.nextReminderWindow(cached, local(0, 9, 50)), {
+    start: local(7, 7, 50), end: local(7, 9, 50),
+  });
+  assert.equal(scheduleModule.nextReminderWindow(cached, local(7, 9, 50)), null);
+  assert.equal(scheduleModule.nextReminderWindow({ ...cached, rows: [] }, local(0, 7, 0)), null);
+});
+
 test('a school Monday anchor before midnight in America uses the same exact reminder epoch', () => {
   const { schedule } = makeData([row]);
   const schoolMonday = Date.parse('2026-10-26T00:01:00+08:00');

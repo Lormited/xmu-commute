@@ -106,7 +106,7 @@ export function nextReminderWindow(schedule: SchoolSchedule | null, now: number)
   if (!schedule) return null;
   const anchor = monday(schoolClock(new Date(schedule.weekAt)));
   const firstWeek = schedule.currentWeek + weeksSince(schoolClock(new Date(now)), anchor) - 1;
-  const weeks = schedule.weeks.filter(week => week >= firstWeek);
+  const weeks = schedule.weeks.filter(week => week >= firstWeek).sort((a, b) => a - b);
   let next: { start: number; end: number } | null = null;
   for (const row of schedule.rows) {
     const ranges = teachingWeeks(row.ZCMC);
@@ -119,6 +119,7 @@ export function nextReminderWindow(schedule: SchoolSchedule | null, now: number)
       const end = Date.parse(`${day}T${row.JSSJ}:00+08:00`) + 600000;
       if (end <= now) continue;
       if (!next || start < next.start || start === next.start && end < next.end) next = { start, end };
+      break;
     }
   }
   return next;
