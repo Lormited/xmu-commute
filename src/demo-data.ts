@@ -90,7 +90,7 @@ export function weekDays(week: number) {
     return { label: ['一', '二', '三', '四', '五', '六', '日'][day], date: date.getUTCDate(), month: date.getUTCMonth() + 1, today: date.toISOString().slice(0, 10) === DEMO_DAY };
   });
 }
-export type Todo = { id: string; title: string; course: string; type: string; deadline: string | null; locked?: boolean };
+export type Todo = { id: string; title: string; course: string; type: string; deadline: string | null };
 export const todos: Todo[] = [
   { id: 'reading', title: '阅读：设计中的设计', course: '设计思维与方法', type: 'homework', deadline: '明天 18:00' },
   { id: 'writing', title: 'Unit 4 · A letter to the future', course: '大学英语', type: 'homework', deadline: '后天 23:59' },
@@ -107,7 +107,7 @@ export function todoFixtures(longText: boolean): Todo[] {
   return longText ? [
     { ...todos[0], title: '阅读与讨论：从以人为中心的设计到校园公共空间的可持续更新——小组资料整理与阶段性报告' },
     ...todos.slice(1),
-    { id: 'unknown', title: '课程新增活动', course: '跨学科课程与联合教学实践', type: 'new_activity_type', deadline: null, locked: true },
+    { id: 'unknown', title: '课程新增活动', course: '跨学科课程与联合教学实践', type: 'new_activity_type', deadline: null },
   ] : todos;
 }
 export type Method = 'number' | 'qr' | 'radar';
@@ -119,7 +119,7 @@ export function codeResult(code: string, outcome: AttendanceResult): AttendanceR
   if (!/^\d{4}$/.test(code)) return 'incomplete';
   return code === DEMO_CODE ? outcome : 'failed';
 }
-export type HistoryItem = { id: string; course: string; date: string; time: string; type: string; status: 'success' | 'absent'; detail?: string | null; at?: number };
+export type HistoryItem = { id: string; course: string; date: string; time: string; type: string; status: 'success' | 'absent' | 'late'; detail?: string | null; at?: number };
 export const historyFixtures: HistoryItem[] = [
   { id: 'past-1', course: '高等数学', date: '2026-10-23', time: '10:10', type: '教师点名', status: 'success' },
   { id: 'past-2', course: '大学英语', date: '2026-10-22', time: '16:30', type: methodLabel.number, status: 'success' },
@@ -127,8 +127,12 @@ export const historyFixtures: HistoryItem[] = [
   { id: 'past-4', course: '高等数学', date: '2026-10-16', time: '10:10', type: '教师点名', status: 'absent' },
 ];
 export function historyLabel(status: HistoryItem['status']) {
-  return status === 'success' ? '已签到' : '缺勤';
+  return status === 'success' ? '已签到' : status === 'late' ? '迟到' : '缺勤';
 }
+export type TodayAttendance = 'signed' | 'not-signed' | 'not-started';
+export const todayAttendanceLabel: Record<TodayAttendance, string> = {
+  signed: '已签到', 'not-signed': '未签到', 'not-started': '未发起签到',
+};
 export function schoolClock(date = new Date()) {
   return new Date(date.getTime() + 8 * 60 * 60 * 1000);
 }

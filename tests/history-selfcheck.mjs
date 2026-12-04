@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { attendedSessionIds, createLearning, defaultSettings, historyView } from '../src/learning.ts';
-import { visibleHistory } from '../src/demo-data.ts';
+import { todayAttendanceStatuses, createLearning, defaultSettings, historyView } from '../src/learning.ts';
+import { historyLabel, visibleHistory } from '../src/demo-data.ts';
 import { currentCourseIndex, schoolScheduleView, schoolWeekday } from '../src/schedule.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
@@ -74,19 +74,41 @@ test('ordinary refresh and today selection share the Xiamen Monday and teaching 
   assert.equal(schoolWeekday(date), 0);
   const sessions = timetable.sessionsForWeek(9).filter(session => session.day === schoolWeekday(date));
   assert.equal(currentCourseIndex(sessions, date), 1);
-  assert.deepEqual([...attendedSessionIds(sessions, snapshot.history, date)], [sessions[0].id]);
+  assert.deepEqual([...todayAttendanceStatuses(sessions, snapshot.history, [], date, snapshot.rollcallsAt)], [[sessions[0].id, 'signed']]);
 });
-test('today card status requires a successful record within exactly one matching course period', () => {
+test('today card status matches a single course that day or a unique period for repeated sessions', () => {
   const day = new Date('2026-11-10T12:00:00+08:00');
   const session = { id: 'morning', courseId: '3', day: 1, start: 0, length: 1, time: '08:00 — 08:45' };
   const sessions = [session, { ...session, id: 'later', start: 2, time: '10:00 — 10:45' },
     { ...session, id: 'other', courseId: '4' }];
   const history = [{ ...record, course_id: 3, course_name: course.name, rollcall_time: '2026-11-10T00:15:00Z' }];
-  assert.deepEqual([...attendedSessionIds(sessions, history, day)], ['morning']);
-  assert.deepEqual([...attendedSessionIds([...sessions, { ...session, id: 'overlap', time: '08:10 — 09:00' }], history, day)], []);
-  for (const changed of [{ status: 'absent' }, { rollcall_time: '2026-11-09T00:15:00Z' }, { rollcall_time: '2026-11-10T00:45:01Z' }, { rollcall_time: '2026-11-10T08:15:00' }, { course_id: 7 }]) {
-    assert.deepEqual([...attendedSessionIds(sessions, [{ ...history[0], ...changed }], day)], []);
+  const statuses = (sessions, history, rollcalls = [], rollcallsAt = day.getTime()) => [...todayAttendanceStatuses(sessions, history, rollcalls, day, rollcallsAt)];
+  assert.deepEqual(statuses(sessions, history), [['morning', 'signed']]);
+  const early = [{ ...history[0], rollcall_time: '2026-11-10T07:50:00+08:00' }];
+  assert.deepEqual(statuses([session], early), [['morning', 'signed']]);
+  assert.deepEqual(statuses(sessions, early), []);
+  assert.deepEqual(statuses([...sessions, { ...session, id: 'overlap', time: '08:10 — 09:00' }], history), []);
+  for (const changed of [{ rollcall_time: '2026-11-09T00:15:00Z' }, { rollcall_time: '2026-11-10T00:45:01Z' }, { rollcall_time: '2026-11-10T08:15:00' }, { course_id: 7 }]) {
+    assert.deepEqual(statuses(sessions, [{ ...history[0], ...changed }]), []);
   }
+  const late = { ...history[0], status: 'on_call_arrive_late' };
+  const absent = { ...history[0], status: 'absent' };
+  assert.equal(historyLabel(historyView(late).status), '迟到');
+  assert.deepEqual(statuses(sessions, [late]), [['morning', 'signed']]);
+  assert.deepEqual(statuses(sessions, [absent]), [['morning', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, [late, absent, ...history]), [['morning', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, [...history, absent, late]), [['morning', 'not-signed']]);
+  const active = { id: '11', courseId: '3', time: history[0].rollcall_time };
+  assert.deepEqual(statuses(sessions, [], [active]), [['morning', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, history, [active]), [['morning', 'signed']]);
+  assert.deepEqual(statuses(sessions, history, [{ ...active, id: '12' }]), [['morning', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, history, [{ ...active, id: '12', time: '2026-11-10T10:15:00+08:00' }]), [['morning', 'signed'], ['later', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, [], [{ ...active, courseId: '4', time: '' }]), [['other', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, [], [{ ...active, courseId: '4', time: '' }], Date.parse('2026-11-09T23:59:00+08:00')), []);
+  assert.deepEqual(statuses(sessions, [], [{ ...active, courseId: '4', time: '' }], null), []);
+  assert.deepEqual(statuses(sessions, [], [active], null), [['morning', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, [], [{ ...active, time: '' }]), []);
+  assert.deepEqual(statuses(sessions, []), []);
 });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account ?? null) {
@@ -273,7 +295,7 @@ test('login history and save failures retain the batch only for the same account
     const pending = f.learning.login();
     try {
       await tick(); late.resolve();
-      assert.equal(await pending, true);
+      assert.equal(await pending, failure !== 'expired');
       const sameAccount = account === saved.account;
       assert.equal(f.stored(), sameAccount ? previous : null);
       const emptyBatch = { account, todos: [], todosAt: null, term: null, courses: [], coursesAt: null,
@@ -311,6 +333,18 @@ test('history reads the current courses with the bound account id, merges by tim
   f.calls.length = 0; assert.equal(await f.learning.refresh(), true);
   assert.equal(f.calls.some(([action]) => action === 'history'), false);
   assert.deepEqual(JSON.parse(f.stored()).history, snapshot.history);
+});
+
+test('teacher-marked late history survives school parsing and cache reopening', async () => {
+  const f = fixture();
+  const read = f.device.read;
+  f.device.read = (action, params) => action === 'history' && params.courseId === course.id
+    ? Promise.resolve({ rollcalls: [{ ...record, status: 'on_call_arrive_late' }] }) : read(action, params);
+  await f.learning.restore();
+  assert.equal(await f.learning.refreshHistory(), true);
+  const reopened = fixture(f.stored());
+  await reopened.learning.restore();
+  assert.equal(historyLabel(historyView(reopened.learning.getSnapshot().history.find(item => item.course_id === course.id)).status), '迟到');
 });
 
 test('history starts every course before the first response and publishes one sorted collection after all complete', async () => {
@@ -381,7 +415,8 @@ test('history errors keep the last saved collection and authentication expiry st
   f.device.save = save; f.device.read = async () => { throw Object.assign(Error('private data'), { code: 'AUTH_REQUIRED' }); };
   assert.equal(await f.learning.refreshHistory(), false);
   assert.equal(f.learning.getSnapshot().authenticated, false); assert.equal(f.learning.getSnapshot().needsLogin, true);
-  assert.doesNotMatch(f.learning.getSnapshot().historyMessage, /private/);
+  assert.equal(f.learning.getSnapshot().historyMessage, null);
+  assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
   f.device.read = () => assert.fail('expired sessions must wait for explicit login');
   assert.equal(await f.learning.refreshHistory(), false);
 });
@@ -407,7 +442,8 @@ test('history waits for parallel peers and gives a late login failure priority o
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, false);
     assert.equal(after.needsLogin, true);
-    assert.match(after.historyMessage, /登录失效/);
+    assert.equal(after.historyMessage, null);
+    assert.equal(after.message, '学校登录失效，请重新登录');
     assert.strictEqual(after.history, before.history);
     assert.equal(after.historyAt, before.historyAt);
     assert.equal(f.stored(), previous);

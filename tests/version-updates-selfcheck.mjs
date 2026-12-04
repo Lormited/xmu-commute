@@ -154,6 +154,10 @@ try {
   const [, , confirmButtons] = await manual();
   confirmButtons[1].onPress();
   assert.deepEqual(opened, ['https://github.com/Lormited/xmu-commute/releases/tag/v0.10.0']);
+  exports.simulateAvailableUpdate();
+  assert.equal(alerts.at(-1)[0], '发现新版本');
+  assert.match(alerts.at(-1)[1], /9\.9\.9/);
+  assert.equal(opened.length, 1);
 }
 {
   const data = { ready: false, autoCheckUpdates: true };

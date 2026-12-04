@@ -16,6 +16,7 @@
     "@expo/metro-runtime": "~58.0.16",
     "@expo/vector-icons": "^15.1.1",
     "@preeternal/react-native-cookie-manager": "7.0.0",
+    "entities": "4.5.0",
     "expo": "^58.0.22",
     "expo-blur": "~58.0.5",
     "expo-camera": "~58.0.14",

@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDemo } from '@/demo-context';
 import { canAttend } from '@/demo-state';
 import { DEMO_CODE, cleanCode, codeResult, courseFor, type AttendanceResult } from '@/demo-data';
-import { Button, Icon, Tap, c, goBack, s } from '@/ui';
+import { Button, Icon, SchoolLoginNotice, Tap, c, goBack, s } from '@/ui';
 import { AttendanceMark } from '@/status-motion';
 import { QrAttendance } from '@/qr-attendance';
 import { lightFeedback } from '@/haptics';
@@ -139,8 +139,9 @@ export default function Attendance() {
           <AttendanceMark success={phase === 'success'} />
           <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? real ? message || receiptTitle : '签到成功（模拟）' : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
         </View> : phase === 'ended' ? <View style={a.result}><Icon name="time-outline" size={34} /><Text style={s.rowLabel}>{message || receiptTitle}</Text></View>
+        : real && data.account && data.needsLogin ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
         : phase === 'failed' ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text accessibilityRole="alert" style={[s.rowLabel, { textAlign: 'center' }]}>{message || (method === 'number' && code !== DEMO_CODE ? '签到码不正确' : '签到失败，请重试')}</Text><Button secondary label={eligible ? '重新签到' : '返回'} onPress={eligible ? resetInput : close} /></View>
-        : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>{real && data.needsLogin ? '学校登录失效，请重新登录' : '签到不可用，请刷新后重试'}</Text><Button secondary label="返回" onPress={close} /></View>
+        : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>签到不可用，请刷新后重试</Text><Button secondary label="返回" onPress={close} /></View>
         : method === 'number' ? <>
           <TextInput ref={field} value={code} onChangeText={enterCode} accessibilityLabel={real ? '四位签到码' : '四位演示签到码'} testID="attendance-code" inputMode="numeric" keyboardType="number-pad" maxLength={4} autoFocus={Platform.OS !== 'web'} selectTextOnFocus autoComplete="off" placeholder="····" placeholderTextColor="#888888" selectionColor={c.accent} style={a.code} />
           <Text style={a.hint}>{real ? '输入四位签到码后自动提交' : `演示码 ${DEMO_CODE}`}</Text>

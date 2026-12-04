@@ -23,7 +23,7 @@ test('HTTP cookie targets are the five exact HTTPS school hosts', () => {
   ]) assert.throws(() => schoolHttpUrl(url));
 });
 
-test('first binding imports scoped SSO and JW cookies from three pinned routes', async () => {
+test('first binding imports scoped SSO and timetable cookies', async () => {
   const readUrls = [];
   const jar = await captureSchoolCookies(async url => {
     readUrls.push(url);

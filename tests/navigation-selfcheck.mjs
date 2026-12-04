@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { jsx, jsxs } from 'react/jsx-runtime';
+import ts from 'typescript';
 import { StackRouter } from 'expo-router/build/react-navigation/routers/StackRouter.js';
 import { TabRouter } from 'expo-router/build/react-navigation/routers/TabRouter.js';
+import { RouterActionHandling } from 'expo-router/build/react-navigation/routers/types.js';
 import { resolveNavigationDestination } from 'expo-router/build/global-state/resolveNavigationDestination.js';
 
 const courseSource = readFileSync(new URL('../app/course.tsx', import.meta.url), 'utf8');
@@ -9,7 +13,18 @@ assert.match(courseSource, /router\.dismissTo\(real \? '\/learning' : '\/profile
 const accountSource = readFileSync(new URL('../app/accounts.tsx', import.meta.url), 'utf8');
 assert.match(accountSource, /router\.dismissTo\('\/'\)/);
 const stack = StackRouter({ initialRouteName: '(tabs)' });
-const tabs = TabRouter({ initialRouteName: 'index', backBehavior: 'none' });
+const layout = {};
+const layoutSource = ts.transpileModule(readFileSync(new URL('../app/(tabs)/_layout.tsx', import.meta.url), 'utf8'), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const Tabs = Object.assign(() => null, { Screen: 'Screen' });
+runInNewContext(layoutSource, { exports: layout, require: name => ({
+  'react/jsx-runtime': { jsx, jsxs }, 'expo-router': { Tabs },
+  'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
+})[name] ?? {} });
+const { backBehavior } = layout.default().props;
+assert.equal(backBehavior, 'none');
+const tabs = TabRouter({ initialRouteName: 'index', backBehavior });
 const names = ['index', 'schedule', 'learning', 'profile'];
 const tabState = {
   stale: false, type: 'tab', key: 'navigator:0', routeKeySeq: 4, index: 1, routeNames: names,
@@ -22,6 +37,12 @@ const root = {
   routes: [{ name: '(tabs)', key: '(tabs):0', state: tabState }, { name: 'course', key: 'course:1' }],
 };
 const entry = router => ({ reduce: (state, action) => router.getStateForAction(state, action, { routeNames: state.routeNames, routeGetIdList: {} }) });
+for (const index of names.keys()) {
+  const state = { ...tabState, index, history: [{ type: 'route', key: tabState.routes[index].key }] };
+  assert.equal(entry(tabs).reduce(state, { type: 'GO_BACK' }), RouterActionHandling.Unhandled, names[index]);
+  const rootOnly = { ...root, index: 0, routes: [{ ...root.routes[0], state }] };
+  assert.equal(entry(stack).reduce(rootOnly, { type: 'GO_BACK' }), RouterActionHandling.Unhandled, names[index]);
+}
 const registry = new Map([[root.key, entry(stack)], [tabState.key, entry(tabs)]]);
 const routeNode = { children: [{ route: '(tabs)', children: names.map(route => ({ route, children: [] })) }, { route: 'course', children: [] }] };
 

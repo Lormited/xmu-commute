@@ -37,7 +37,7 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
     selected, account, accounts: [...entries.values()].map(entry => entry.account), settings });
   const device = {
     load: async () => { calls.push('load'); JSON.parse(raw); return snapshot(); },
-    save: async value => { calls.push('save'); entries.set(value.account.lntId, { account: value.account, session: account, learning: value }); store(value); },
+    save: async value => { calls.push('save'); entries.set(value.account.lntId, { ...entries.get(value.account.lntId), account: value.account, session: account, learning: value }); store(value); },
     saveSettings: async patch => { settings = { ...settings, ...patch }; store(snapshot().learning ?? { version: 1 }); return settings; },
     select: async id => { const entry = entries.get(id); selected = entry.account; account = entry.session; store(entry.learning); return snapshot(); },
     remove: async id => { calls.push('clear'); entries.delete(id); if (selected?.lntId === id) { selected = account = null; store(null); } return snapshot(); },
@@ -47,9 +47,9 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
       selected = account = loginAccount;
       const cached = entries.get(account.lntId)?.learning;
       const learning = cached ? { ...cached, account } : null;
-      entries.set(account.lntId, { account, session: account, learning });
+      entries.set(account.lntId, { ...entries.get(account.lntId), account, session: account, learning });
       store(learning);
-      return { account, learning, accounts: [...entries.values()].map(entry => entry.account), settings };
+      return snapshot();
     },
     read: async action => { calls.push(action); return schoolData(action); },
   };
@@ -91,6 +91,7 @@ test('homework refresh caches only matching details and reads allowed attachment
   assert.deepEqual(todoDetail(reopened.learning.getSnapshot(), key, '42').detail, { description, uploads });
   fail = true;
   assert.equal(await f.learning.refresh(), true);
+  assert.equal(f.learning.getSnapshot().message, '部分作业详情更新失败，已保留可用数据');
   assert.deepEqual(getDetail(), { description, uploads });
   await assert.rejects(f.learning.readHomeworkUpload(key, '42', 12));
   await assert.rejects(f.learning.readHomeworkUpload(key, '99', 11));
@@ -110,10 +111,126 @@ test('homework refresh caches only matching details and reads allowed attachment
   assert.equal(await f.learning.selectAccount(99), true);
   gate.resolve(new Uint8Array([1, 2, 3]));
   await pending;
-  await f.learning.removeAccount(42);
+  assert.equal(await f.learning.selectAccount(42), true);
+  await f.learning.logout();
   await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
 });
+test('attachment authentication errors invalidate only the originating account', async () => {
+  const upload = { reference_id: 11, name: '作业.pdf', size: 3, type: 'document', allow_download: true, status: 'ready' };
+  const detail = { description: '正文', uploads: [upload] };
+  const key = 'homework:3:7';
+  const cached = JSON.stringify({ ...JSON.parse(previous), todos: [{ ...todo, detail }] });
+  for (const error of [{ code: 'AUTH_REQUIRED' }, { code: 'COOKIE_STORAGE' }, { needsLogin: true }]) {
+    const f = fixture(cached);
+    await f.learning.restore();
+    f.device.read = async () => { throw Object.assign(Error('NETWORK'), { code: 'NETWORK' }); };
+    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+    assert.equal(f.learning.getSnapshot().authenticated, true);
+    f.device.read = async () => { throw Object.assign(Error('failure'), error); };
+    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+    assert.equal(f.learning.getSnapshot().authenticated, false);
+    assert.equal(f.learning.getSnapshot().needsLogin, true);
+    assert.deepEqual(todoDetail(f.learning.getSnapshot(), key, '42').detail, detail);
+  }
+  const f = fixture(cached);
+  await f.learning.restore();
+  const gate = deferred();
+  f.device.read = async action => action === 'homeworkUpload' ? gate.promise : schoolData(action);
+  const pending = assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+  f.loginAs({ lntId: 99, studentNumber: '009999', name: '新账号' });
+  assert.equal(await f.learning.login(), true);
+  gate.resolve(Promise.reject(Object.assign(Error('failure'), { code: 'AUTH_REQUIRED' })));
+  await pending;
+  assert.equal(f.learning.getSnapshot().account.lntId, 99);
+  assert.equal(f.learning.getSnapshot().authenticated, true);
+  assert.equal(f.learning.getSnapshot().needsLogin, false);
+});
+test('login expiry across learning, homework, history and reminders keeps the same cached state', async () => {
+  for (const source of ['todos', 'homework', 'history', 'rollcalls']) {
+    const f = fixture();
+    assert.equal(await f.learning.login(), true);
+    const before = f.learning.getSnapshot(), read = f.device.read;
+    f.device.read = async action => {
+      if (action === source) throw Object.assign(Error('expired'), { code: 'AUTH_REQUIRED' });
+      return read(action);
+    };
+    if (source === 'history') assert.equal(await f.learning.refreshHistory(), false);
+    else if (source === 'rollcalls') assert.deepEqual(await f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), []);
+    else assert.equal(await f.learning.refresh(), false);
+    const after = f.learning.getSnapshot();
+    assert.equal(after.authenticated, false, source);
+    assert.equal(after.needsLogin, true, source);
+    assert.equal(after.message, '学校登录失效，请重新登录', source);
+    assert.equal(after.historyMessage, null, source);
+    assert.equal(after.refreshing, false, source);
+    assert.equal(after.historyRefreshing, false, source);
+    for (const key of ['todos', 'courses', 'schedule', 'history']) assert.strictEqual(after[key], before[key], `${source}: ${key}`);
+    const requests = f.calls.length;
+    assert.equal(await f.learning.refresh(), false);
+    assert.equal(await f.learning.refreshHistory(), false);
+    assert.equal(f.calls.length, requests);
+    f.device.read = read;
+    assert.equal(await f.learning.login(), true);
+    assert.equal(f.learning.getSnapshot().needsLogin, false);
+  }
+});
+test('background authentication expiry invalidates a concurrent learning refresh without clearing its cache', async () => {
+  const f = fixture();
+  assert.equal(await f.learning.login(), true);
+  const before = f.learning.getSnapshot(), read = f.device.read, gate = deferred();
+  f.device.read = async action => {
+    if (action === 'todos') await gate.promise;
+    if (action === 'rollcalls') throw Object.assign(Error('expired'), { code: 'AUTH_REQUIRED', httpStatus: 302 });
+    return read(action);
+  };
+  const pending = f.learning.refresh();
+  await tick();
+  assert.deepEqual(await f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), []);
+  gate.resolve();
+  assert.equal(await pending, false);
+  const after = f.learning.getSnapshot();
+  assert.equal(after.needsLogin, true);
+  assert.equal(after.refreshing, false);
+  assert.strictEqual(after.todos, before.todos);
+  assert.strictEqual(after.schedule, before.schedule);
+});
+test('a save already in progress keeps the committed cache visible after another request expires', async () => {
+  for (const source of ['refresh', 'refreshHistory']) {
+    const f = fixture();
+    assert.equal(await f.learning.login(), true);
+    const { read, save } = f.device;
+    const entered = deferred(), gate = deferred();
+    const newTodo = { ...todo, title: '已验证的新待办' };
+    const history = { rollcall_id: 1, rollcall_time: '2026-11-08T08:00:00+08:00', title: '签到记录', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null };
+    f.device.read = async action => action === 'todos' ? { todo_list: [newTodo] }
+      : action === 'history' ? { rollcalls: [history] }
+      : read(action);
+    f.device.save = async value => { entered.resolve(); await gate.promise; return save(value); };
+    const pending = f.learning[source]();
+    await entered.promise;
+    const successfulRead = f.device.read;
+    f.device.read = async action => {
+      if (action === 'rollcalls') throw Object.assign(Error('expired'), { code: 'AUTH_REQUIRED' });
+      return successfulRead(action);
+    };
+    try {
+      assert.deepEqual(await f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), []);
+      assert.equal(f.learning.getSnapshot().needsLogin, true);
+    } finally { gate.resolve(); }
+    assert.equal(await pending, false);
+    const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.needsLogin, true);
+    const disk = await f.device.load();
+    assert.deepEqual(snapshot.todos, disk.learning.todos);
+    assert.deepEqual(snapshot.history, disk.learning.history);
+    if (source === 'refresh') assert.equal(snapshot.todos[0].title, newTodo.title);
+    else assert.equal(snapshot.history[0].rollcall_id, history.rollcall_id);
+  }
+});
 test('homework descriptions become selectable plain text with list and table separators', () => {
+  assert.equal(homeworkText('令 x<y 且 y>z'), '令 x<y 且 y>z');
+  assert.equal(homeworkText('<p title="a > b">作业内容</p>'), '作业内容');
+  assert.equal(homeworkText('<p>计算 &times; 及 &le;</p>'), '计算 × 及 ≤');
   assert.equal(homeworkText('<h2>题目</h2><p>正文 &amp; &#x4e2d;</p><ul><li>第一项</li></ul><table><tr><td>甲</td><td>乙</td></tr></table>'), '题目\n正文 & 中\n\n• 第一项\n\n甲　乙');
   assert.equal(homeworkText('<script>ignored()</script><img src="https://example.invalid/image"><p>&lt;b&gt;</p>'), '[图片]<b>');
   assert.equal(homeworkText('<p><img src="https://example.invalid/image"></p>'), '[图片]');
@@ -314,6 +431,29 @@ test('invalid learning data preserves the independently restored accounts and gl
   assert.match(reopened.getSnapshot().message, /读取失败/);
 });
 
+test('damaged learning caches record fixed diagnostics during restore, selection and authentication', async () => {
+  const invalid = { ...JSON.parse(previous), coursesAt: null };
+  const records = [];
+  configureRuntimeLogger((...fields) => records.push(fields));
+  try {
+    const f = fixture(JSON.stringify(invalid));
+    await f.learning.restore();
+    const other = { ...boundAccount, lntId: 43 };
+    f.device.select = async () => ({ learning: { ...invalid, account: other }, account: null, selected: other,
+      accounts: [boundAccount, other], settings: defaultSettings() });
+    f.device.load = async () => ({ learning: invalid, account: boundAccount, selected: boundAccount,
+      accounts: [boundAccount, other], settings: defaultSettings() });
+    const reopened = createLearning(f.device);
+    await reopened.restore();
+    assert.equal(await reopened.selectAccount(43), true);
+    f.device.authenticate = async () => ({ learning: invalid, account: boundAccount, accounts: [boundAccount, other], settings: defaultSettings() });
+    f.device.read = async () => { throw Error('NETWORK'); };
+    await reopened.login();
+    assert.equal(records.filter(([operation, result, , , code]) => operation === 'cache-read' && result === 'failed' && code === 'INVALID_CACHE').length, 4);
+    assert.doesNotMatch(JSON.stringify(records), /001234|测试同学/);
+  } finally { configureRuntimeLogger(() => {}); }
+});
+
 test('login waits for cold restoration and cancellation retains the existing account', async () => {
   const f = fixture(previous), gate = deferred(), load = f.device.load;
   f.device.load = async () => { await gate.promise; return load(); };
@@ -420,12 +560,10 @@ test('invalid school data and failed storage retain the last saved page', async 
 test('late reads and saves cannot undo current-account removal', async () => {
   for (const phase of ['read', 'save']) {
     const f = fixture(previous), gate = deferred();
-    if (phase !== 'load') await f.learning.restore();
+    await f.learning.restore();
     if (phase === 'read') f.device.read = async action => { await gate.promise; return schoolData(action); };
     if (phase === 'save') { const save = f.device.save; f.device.save = async value => { await gate.promise; await save(value); }; }
-    if (phase === 'load') f.device.load = async () => { await gate.promise; return { learning: JSON.parse(previous), account: boundAccount }; };
-    if (phase === 'authenticate') f.device.authenticate = async () => { await gate.promise; return { learning: JSON.parse(previous), account: boundAccount }; };
-    const pending = phase === 'load' ? f.learning.restore() : phase === 'authenticate' ? f.learning.login() : f.learning.refresh();
+    const pending = f.learning.refresh();
     await tick();
     const logout = f.learning.logout();
     assert.equal(f.learning.getSnapshot().loggingIn, true);
@@ -1365,11 +1503,10 @@ test('todo details resolve the selected account cache and show the full school d
   await f.learning.restore();
   const snapshot = f.learning.getSnapshot();
   assert.deepEqual(todoDetail(snapshot, 'homework:3:7', '42'), {
-    title: '学校待办', course: '测试课程', deadline: '2027-01-01 00:05', locked: true,
+    title: '学校待办', course: '测试课程', deadline: '2027-01-01 00:05',
   });
   assert.equal(todoDetail(snapshot, 'homework:3:7', '99'), undefined);
   assert.equal(todoDetail(snapshot, 'homework:4:7', '42'), undefined);
   assert.equal(todoDetail({ ...snapshot, account: null }, 'homework:3:7', '42'), undefined);
   assert.equal(todoDetail({ ...snapshot, todos: [{ ...item, end_time: null, is_locked: false }] }, 'homework:3:7', '42').deadline, null);
-  assert.equal(todoDetail({ ...snapshot, todos: [{ ...item, is_locked: false }] }, 'homework:3:7', '42').locked, false);
 });

@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { accountCardStyles, methods, outcomes, scenarios } from '@/debug-options';
 import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
+import { simulateAvailableUpdate } from '@/version-update-view';
 export default function Lab() {
   const { state, dispatch, real } = useDemo();
   function choose(kind: string) { router.push({ pathname: '/debug-choice', params: { kind } }); }
@@ -12,7 +13,7 @@ export default function Lab() {
       <SettingRow haptic icon="card-outline" title="账号卡片" last value={accountCardStyles[state.accountCardStyle]} onPress={() => choose('account-card')} />
     </RowGroup>
     <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
-    <RowGroup><SettingRow haptic icon="document-text-outline" title="运行日志" last onPress={() => router.push('/runtime-logs')} /></RowGroup>
+    <RowGroup><SettingRow haptic icon="cloud-download-outline" title="模拟发现新版本" last onPress={simulateAvailableUpdate} /></RowGroup>
     {!real && <>
       <Text accessibilityRole="header" style={s.sectionTitle}>模拟活动</Text>
       <RowGroup>

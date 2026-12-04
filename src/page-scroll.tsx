@@ -34,7 +34,7 @@ export function PageScroll({ children }: { children: ReactNode }) {
   const native = useNativeGesture();
   const drag = usePanGesture({
     enabled: Platform.OS !== 'ios' && custom && !refreshing, activeOffsetY: 10, failOffsetX: [-18, 18],
-    onBegin: () => { 'worklet'; atTop.set(offset.get() <= 1); },
+    onBegin: () => { 'worklet'; atTop.set(offset.get() <= 1); pull.set(0); },
     onUpdate: event => {
       'worklet';
       if (atTop.get() && offset.get() <= 1) {
@@ -45,7 +45,7 @@ export function PageScroll({ children }: { children: ReactNode }) {
     },
     onDeactivate: event => {
       'worklet';
-      if (!event.canceled && shouldRefresh(pull.get(), custom, refreshing)) scheduleOnRN(refresh);
+      if (!event.canceled && atTop.get() && offset.get() <= 1 && shouldRefresh(pull.get(), custom, refreshing)) scheduleOnRN(refresh);
     },
     onFinalize: () => {
       'worklet';

@@ -120,7 +120,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (name === '@/demo-context') return { useDemo: () => context };
       if (name === '@/demo-state') return { canAttend };
       if (name === '@/demo-data') return data;
-      if (name === '@/ui') return { Button: 'Button', Icon: 'Icon', Tap: 'Tap', c: {}, s: {}, goBack };
+      if (name === '@/ui') return { Button: 'Button', Icon: 'Icon', SchoolLoginNotice: 'SchoolLoginNotice', Tap: 'Tap', c: {}, s: {}, goBack };
       if (name === '@/status-motion') return { AttendanceMark: 'AttendanceMark' };
       if (name === '@/qr-attendance') return { QrAttendance: 'QrAttendance' };
       if (name === '@/haptics') return { lightFeedback: () => pulses++ };
@@ -313,7 +313,9 @@ async function notificationScreen(app, learning, id) {
     } } };
     if (name === './demo-context') return { useDemo: () => app.context };
     if (name === './school-reminder-device') return { schoolLearning: learning };
+    if (name === './runtime-logger') return { logRuntime: () => {} };
     if (name === 'expo-notifications') return { DEFAULT_ACTION_IDENTIFIER: 'default',
+      cancelAllScheduledNotificationsAsync: async () => {},
       addNotificationResponseReceivedListener: listener => { click = listener; return { remove() {} }; },
       getLastNotificationResponse: () => null, clearLastNotificationResponse: () => {} };
     return require(name);
@@ -480,7 +482,7 @@ test('real ended and expired-session feedback use the same sheet without pretend
   assert.deepEqual(activeRollcalls(ended.app.state).map(item => item.id), ['82']);
   const expired = await realScreen(async () => { throw Object.assign(Error('private'), { code: 'AUTH_REQUIRED' }); });
   expired.app.enter('0206'); await expired.app.flush();
-  assert.ok(expired.app.find(node => node.type === 'Text' && node.props.children === '学校登录失效，请重新登录'));
+  assert.ok(expired.app.find(node => node.type === 'SchoolLoginNotice'));
   assert.equal(expired.app.find(node => node.props?.label === '重新签到'), undefined);
   assert.ok(expired.app.find(node => node.props?.label === '返回'));
 });

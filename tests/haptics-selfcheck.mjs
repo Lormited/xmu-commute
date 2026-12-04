@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
-let pulses = 0;
-const haptics = {
-  AndroidHaptics: { Context_Click: 'context-click' },
-  ImpactFeedbackStyle: { Light: 'light' },
-  performAndroidHapticsAsync: async type => { assert.equal(type, 'context-click'); pulses++; },
-  impactAsync: async style => { assert.equal(style, 'light'); pulses++; },
-};
+const feedback = [];
 const platform = { OS: 'android' };
+const haptics = {
+  AndroidHaptics: { Virtual_Key: 'virtual-key' },
+  ImpactFeedbackStyle: { Light: 'light' },
+  performAndroidHapticsAsync: async type => { feedback.push(type); },
+  impactAsync: async style => { feedback.push(style); },
+};
 function load(path, dependencies) {
   const source = readFileSync(new URL(path, import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } });
@@ -28,10 +28,10 @@ const toggle = withLightFeedback(value => actions.push(value));
 assert.equal(toggle(true), 1);
 assert.equal(toggle(false), 2);
 assert.deepEqual(actions, [true, false]);
-assert.equal(pulses, 2, 'one feedback per switch callback');
+assert.deepEqual(feedback, ['virtual-key', 'virtual-key'], 'one system virtual-key pulse per Android switch callback');
 platform.OS = 'ios';
 lightFeedback();
-assert.equal(pulses, 3, 'iOS uses one light impact');
+assert.deepEqual(feedback, ['virtual-key', 'virtual-key', 'light'], 'one light impact on iOS');
 platform.OS = 'android';
 
 const { usePressGuard } = load('../src/press-guard.ts', {
@@ -46,14 +46,14 @@ navigation.onTouchStart(pointer(100, 100));
 navigation.onTouchMove(pointer(120, 100));
 navigation.onPress(pointer(120, 100));
 assert.equal(presses, 0);
-assert.equal(pulses, 3, 'card swipe must not vibrate');
+assert.equal(feedback.length, 3, 'card swipe must not vibrate');
 navigation.onTouchStart(pointer(100, 100));
 navigation.onPress(pointer(100, 100));
 assert.equal(presses, 1);
-assert.equal(pulses, 4, 'activated navigation produces one pulse');
+assert.deepEqual(feedback, ['virtual-key', 'virtual-key', 'light', 'virtual-key'], 'activated navigation produces one system pulse');
 const ordinary = usePressGuard(() => presses++);
 ordinary.onPress();
 assert.equal(presses, 2);
-assert.equal(pulses, 4, 'ordinary taps keep their original feedback');
+assert.equal(feedback.length, 4, 'ordinary taps keep their original feedback');
 
 console.log('haptics selfcheck passed');

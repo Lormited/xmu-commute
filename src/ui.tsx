@@ -31,8 +31,8 @@ export function Glass({ children, style }: { children: ReactNode; style?: StyleP
 export function Background() {
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#fff', overflow: 'hidden' }]}><LinearGradient colors={['#dfd5e9', '#ecd8e3', '#f8f1f4', '#fff']} locations={[0, 0.35, 0.72, 1]} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 660 }} /></View>;
 }
-function Page({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24, pullHaptic = false }: {
-  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number; pullHaptic?: boolean;
+function Page({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24 }: {
+  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number;
 }) {
   const insets = useSafeAreaInsets();
   const demo = useDemo();
@@ -44,6 +44,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   const syncResult = history ? (message ? 'offline' : null) : demo.syncResult;
   const enabled = Boolean(tab || resource) && state.loggedIn;
   const signingIn = real && data.loggingIn;
+  const loginRequired = real && !!data.account && data.needsLogin && !signingIn;
   const pull = useSharedValue(0);
   const rotation = useSharedValue(0);
   const result = useSharedValue(0);
@@ -60,16 +61,17 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
     <View style={[s.between, { marginHorizontal: back ? 18 : 24, marginTop: Math.max(insets.top, 12), marginBottom: headerGap, minHeight: 48, gap: 8 }]}>
       <View style={[s.inline, { flex: 1, gap: 8 }]}>{back && <Tap label="返回" onPress={goBack} style={s.iconButton}><Icon name="chevron-back" size={22} /></Tap>}<Text accessibilityRole="header" {...titleProps} style={[s.headerTitle, { flexShrink: 1 }]}>{title}</Text></View>
       {headerAction}
-      {enabled && <Tap label={history ? (refreshing ? '正在刷新历史签到' : '刷新历史签到') : refreshing ? '正在同步所有学习数据' : syncResult === 'success' ? '同步成功，再次同步' : syncResult === 'offline' ? '无网络，保留现有数据，重新同步' : '同步所有学习数据'} accessibilityState={{ busy: refreshing }} disabled={signingIn} onPress={refresh} style={[s.iconButton, { backgroundColor: 'transparent' }]}>
+      {enabled && !loginRequired && <Tap label={history ? (refreshing ? '正在刷新历史签到' : '刷新历史签到') : refreshing ? '正在同步所有学习数据' : syncResult === 'success' ? '同步成功，再次同步' : syncResult === 'offline' ? '无网络，保留现有数据，重新同步' : '同步所有学习数据'} accessibilityState={{ busy: refreshing }} disabled={signingIn} onPress={refresh} style={[s.iconButton, { backgroundColor: 'transparent' }]}>
         <Animated.View style={iconStyle}><Icon name="sync-outline" size={23} /></Animated.View>
         <Animated.View style={resultStyle}>{syncResult === 'offline' ? <Icon name="cloud-offline-outline" size={23} color={c.amber} /> : <DrawnCheck active={syncResult === 'success'} size={25} />}</Animated.View>
       </Tap>}
     </View>
-    <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || (real && message) ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : real && message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'offline' ? '无网络，保留现有数据' : ''}</Text>
-    <PageScrollContext.Provider value={{ tab, enabled: enabled && (!pullHaptic || !real || data.authenticated && !signingIn), pull, rotation, refresh: pullHaptic ? withLightFeedback(refresh) : refresh, refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
+    {loginRequired ? <View style={{ marginHorizontal: 24, marginBottom: 12 }}><SchoolLoginNotice /></View>
+      : <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || (real && message) ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : real && message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'offline' ? '无网络，保留现有数据' : ''}</Text>}
+    <PageScrollContext.Provider value={{ tab, enabled: enabled && (!real || data.authenticated && !signingIn), pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
-export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number; pullHaptic?: boolean }) {
+export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number }) {
   return <Page {...props} />;
 }
 export function goBack() { if (router.canGoBack()) router.back(); else router.replace('/'); }
@@ -103,6 +105,12 @@ export function Note({ children, tone = 'neutral', action, onPress }: { children
   const color = tone === 'warning' ? c.amber : tone === 'success' ? c.green : c.muted;
   return <View style={[s.note, { backgroundColor: tone === 'warning' ? '#faf3e8' : tone === 'success' ? '#edf4ef' : '#f5eff8' }]}><View style={[s.inline, { alignItems: 'flex-start', gap: 9 }]}><Icon name={tone === 'success' ? 'checkmark-circle-outline' : 'information-circle-outline'} color={color} size={18} /><Text selectable style={{ flex: 1, fontSize: 13, lineHeight: 21, color: c.secondary }}>{children}</Text></View>{action && onPress && <Tap onPress={onPress} label={action} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 27 }}><Text style={s.actionText}>{action} →</Text></Tap>}</View>;
 }
+export function SchoolLoginNotice() {
+  const { data, login } = useDemo();
+  const message = '学校登录失效，请重新登录';
+  const cached = data.todosAt !== null;
+  return <Note tone="warning" action="学校统一登录" onPress={login}>{message}。{cached ? '已保留本机缓存' : '暂无本机缓存'}{data.message && data.message !== message ? `。${data.message}` : ''}</Note>;
+}
 export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
   const { state, refresh, refreshing, real, data, login } = useDemo();
   const status = real ? (resource === 'lnt' && data.todos.length) || (resource === 'courses' && data.courses.length) || (resource === 'jw' && data.schedule?.rows.length) || (resource === 'history' && data.history.length) ? 'ready' : resource === 'history' && data.historyRefreshing ? 'loading' : 'empty' : state.load;
@@ -111,8 +119,8 @@ export function ResourceBlock({ resource, children, emptyTitle, emptyDescription
   if (status === 'empty' && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
   return <>{children}</>;
 }
-export function StateCard({ icon, title, description, action, onPress, busy }: { icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; busy?: boolean }) {
-  return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 16 }}><View style={s.bigIcon}><Icon name={icon} color={c.accent} size={28} /></View><Text accessibilityRole="header" style={s.cardTitle}>{title}</Text>{description && <Text selectable style={s.body}>{description}</Text>}{action && onPress && <Button secondary label={action} onPress={onPress} busy={busy} />}</Glass>;
+export function StateCard({ icon, title, description, action, onPress, busy, haptic = false }: { icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; busy?: boolean; haptic?: boolean }) {
+  return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 16 }}><View style={s.bigIcon}><Icon name={icon} color={c.accent} size={28} /></View><Text accessibilityRole="header" style={s.cardTitle}>{title}</Text>{description && <Text selectable style={s.body}>{description}</Text>}{action && onPress && <Button haptic={haptic} secondary label={action} onPress={onPress} busy={busy} />}</Glass>;
 }
 export function RowGroup({ children }: { children: ReactNode }) {
   const { state } = useDemo();
@@ -135,10 +143,10 @@ export function TodoRow({ todo, last = false, flushTop = false, preview = false 
   return preview ? <View accessible accessibilityLabel={label} style={style}>{content}</View>
     : <Tap haptic label={label} onPress={() => router.push({ pathname: '/todo', params: { id: todo.id, ...(real && data.account ? { accountId: String(data.account.lntId) } : {}) } })} style={style}>{content}</Tap>;
 }
-export function SettingRow({ icon, title, value, onPress, danger = false, trailing, last = false, haptic = false }: { icon: IconName; title: string; value?: string; onPress?: () => void; danger?: boolean; trailing?: ReactNode; last?: boolean; haptic?: boolean }) {
+export function SettingRow({ icon, title, value, onPress, danger = false, trailing, last = false, haptic = false, disabled = false }: { icon: IconName; title: string; value?: string; onPress?: () => void; danger?: boolean; trailing?: ReactNode; last?: boolean; haptic?: boolean; disabled?: boolean }) {
   const { variant, rowStyle } = useRowStyle();
   const content = <><Icon name={icon} color={danger ? c.red : c.icon} /><Text style={s.settingLabel}>{title}</Text>{value && <Text style={s.settingValue} numberOfLines={1}>{value}</Text>}{trailing ?? (onPress && <Icon name="chevron-forward" size={15} color="#b9b2c1" />)}{variant === 'group' && !last && <View style={s.insetRule} />}</>;
-  return onPress ? <Tap haptic={haptic} label={title} onPress={onPress} style={[s.settingRow, rowStyle]}>{content}</Tap> : <View style={[s.settingRow, rowStyle]}>{content}</View>;
+  return onPress ? <Tap haptic={haptic} disabled={disabled} label={title} onPress={onPress} style={[s.settingRow, rowStyle]}>{content}</Tap> : <View style={[s.settingRow, rowStyle]}>{content}</View>;
 }
 export function Choice({ title, description, selected, onPress }: { title: string; description?: string; selected: boolean; onPress: () => void }) {
   return <Tap onPress={onPress} role="radio" label={title} accessibilityState={{ checked: selected }} style={[s.choice, selected && { backgroundColor: '#ece3f1', borderColor: '#d6c8df' }]}><View style={{ flex: 1, gap: 5 }}><Text style={s.todoTitle}>{title}</Text>{description && <Text style={s.small}>{description}</Text>}</View><Icon name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={selected ? c.accent : '#b6a8bf'} /></Tap>;

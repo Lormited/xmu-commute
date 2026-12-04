@@ -13,7 +13,9 @@ internal object RuntimeLog {
   private val codes = setOf("AUTH_REQUIRED", "HTTP_ERROR", "NETWORK", "TIMEOUT", "INVALID_RESPONSE", "INVALID_TOKEN", "INVALID_ACADEMIC_SESSION", "INVALID_CALLBACK", "AUTH_FAILED", "BUSY", "UNTRUSTED_LINK", "INVALID_AUTHORIZATION", "WEBVIEW_PROCESS_GONE", "COOKIE_STORAGE", "CACHE_STORAGE", "INVALID_CACHE", "CANCELLED", "CLEANUP_REQUIRED", "CLEANUP_FAILED", "SESSION_DRAINING", "INVALID_ROLLCALLS", "INVALID_TODOS", "INVALID_COURSES", "INVALID_HISTORY", "INVALID_LNT_TERM", "INVALID_ATTENDANCE", "UNEXPECTED",
     "INVALID_SCHEDULE", "INVALID_SCHEDULE_WEEKS", "INVALID_TERMS", "INVALID_WEEKS", "NO_CURRENT_TERM", "LEARNING_RESTORE", "REMINDER_STORAGE",
     "INVALID_SEMESTER", "INVALID_TERM", "INVALID_HISTORY_QUERY", "INVALID_QR", "QR_ACTIVITY_MISMATCH", "INVALID_SETTINGS")
-  private val clock = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
+  private val clock = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("Asia/Shanghai") }
+  private val utcClock = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSX", Locale.ROOT)
+  private val utcTimestamp = Regex("\"time\":\"(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z)\"")
   private fun file(directory: File) = File(directory, "runtime-logs.txt")
   private fun exports(cache: File) = File(cache, "runtime-log-export")
 
@@ -42,7 +44,12 @@ internal object RuntimeLog {
   }
 
   @Synchronized
-  fun read(directory: File): String = file(directory).let { if (it.exists()) it.readText() else "" }
+  fun read(directory: File): String = file(directory).let { saved ->
+    if (!saved.exists()) "" else utcTimestamp.replace(saved.readText()) { match ->
+      val date = runCatching { utcClock.parse(match.groupValues[1]) }.getOrNull()
+      if (date == null) match.value else "\"time\":\"${clock.format(date)}\""
+    }
+  }
 
   @Synchronized
   fun clear(directory: File, cache: File) {
@@ -55,9 +62,8 @@ internal object RuntimeLog {
     val target = exports(cache)
     if (!target.exists()) check(target.mkdirs())
     target.listFiles().orEmpty().forEach { check(it.delete()) }
-    val source = file(directory)
     return File.createTempFile("runtime-logs-", ".txt", target).apply {
-      if (source.exists()) source.copyTo(this, overwrite = true)
+      writeText(read(directory))
     }
   }
 }

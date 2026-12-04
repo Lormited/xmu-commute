@@ -1,38 +1,23 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode } from 'react';
-import { AccessibilityInfo, AppState, Platform } from 'react-native';
+import { AccessibilityInfo, Platform } from 'react-native';
 import { demoReducer, initialState, type DemoEvent, type DemoState } from './demo-state';
 import { TERM, courseFor, historyDate, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
 import { createLearning, todoView, type LearningSnapshot } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders } from './school-reminder-device';
 import { schoolScheduleView } from './schedule';
 
-type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshing: boolean; homeRefreshAt: Date | null; syncResult: 'success' | 'offline' | null; reducedMotion: boolean;
+type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshing: boolean; syncResult: 'success' | 'offline' | null; reducedMotion: boolean;
   timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; login: () => Promise<boolean>; logout: () => Promise<boolean>;
   schoolRemindersAvailable: boolean; changeSchoolReminders: (enabled: boolean) => Promise<boolean>;
-  setSettings: ReturnType<typeof createLearning>['setSettings']; selectAccount: ReturnType<typeof createLearning>['selectAccount']; removeAccount: ReturnType<typeof createLearning>['removeAccount'];
+  setSettings: ReturnType<typeof createLearning>['setSettings']; selectAccount: ReturnType<typeof createLearning>['selectAccount'];
   submitNumber: ReturnType<typeof createLearning>['submitNumber']; submitLocation: ReturnType<typeof createLearning>['submitLocation']; submitQr: ReturnType<typeof createLearning>['submitQr']; };
 const Context = createContext<Demo | null>(null);
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [preview, previewDispatch] = useReducer(demoReducer, undefined, initialState);
   const real = Platform.OS === 'android' && (!__DEV__ || process.env.EXPO_PUBLIC_PREVIEW !== '1');
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    if (!real) return;
-    let timer: ReturnType<typeof setTimeout>;
-    const update = () => {
-      const current = new Date();
-      setNow(current);
-      const schoolMidnight = Date.parse(historyDate(current) + 'T00:00:00+08:00') + 86_400_000;
-      timer = setTimeout(update, schoolMidnight - current.getTime());
-    };
-    update();
-    const listener = AppState.addEventListener('change', status => {
-      if (status === 'active') { clearTimeout(timer); update(); }
-    });
-    return () => { clearTimeout(timer); listener.remove(); };
-  }, [real]);
   const learning = schoolLearning;
   const data = useSyncExternalStore(learning.subscribe, learning.getSnapshot, learning.getSnapshot);
+  const now = useMemo(() => data.homeRefreshAt ?? new Date(), [data.homeRefreshAt]);
   useEffect(() => {
     if (!real || !schoolRemindersAvailable || !data.ready) return;
     void syncSchoolReminders().catch(() => {});
@@ -128,9 +113,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     return learning.selectAccount(id);
   }
   const todos = useMemo(() => real ? data.todos.map(item => todoView(item, now)) : todoFixtures(preview.longText), [real, data.todos, preview.longText, now]);
-  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshing: real ? data.refreshing : refreshing, homeRefreshAt: data.homeRefreshAt,
+  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshing: real ? data.refreshing : refreshing,
     syncResult: real && data.message ? 'offline' : syncResult, reducedMotion, timetable, real, data, todayDate: now, todos, login, logout,
-    schoolRemindersAvailable, changeSchoolReminders, setSettings: learning.setSettings, selectAccount, removeAccount: learning.removeAccount, submitNumber: learning.submitNumber,
+    schoolRemindersAvailable, changeSchoolReminders, setSettings: learning.setSettings, selectAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;
 }
 export function useDemo() {

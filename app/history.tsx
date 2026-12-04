@@ -25,7 +25,7 @@ export default function History() {
           <View style={[s.between, { alignItems: 'flex-start', gap: 10 }]}><Text selectable style={[s.rowLabel, { flex: 1 }]}>{item.course}</Text><Badge>{historyLabel(item.status)}</Badge></View>
           <Text selectable style={s.small}>{Number(item.date.slice(5, 7))}月{Number(item.date.slice(8, 10))}日 {Number(item.time.slice(0, 2))}{item.time.slice(2)} {item.type}</Text>
           {item.detail ? <Text selectable style={s.small}>{item.detail}</Text> : null}
-        </Glass>) : <View style={{ marginHorizontal: -24 }}><StateCard icon="time-outline" title="今天还没有记录" action="查看全部" onPress={() => setPage(1)} /></View>}
+        </Glass>) : <View style={{ marginHorizontal: -24 }}><StateCard icon="time-outline" title="今天还没有记录" haptic action={index === 0 ? "查看全部" : undefined} onPress={() => setPage(1)} /></View>}
       </View>
     </ResourceBlock>;
     }}</SwipePages>

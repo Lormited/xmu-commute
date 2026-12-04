@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 
 export function lightFeedback() {
   const feedback = Platform.OS === 'android'
-    ? performAndroidHapticsAsync(AndroidHaptics.Context_Click)
+    ? performAndroidHapticsAsync(AndroidHaptics.Virtual_Key)
     : impactAsync(ImpactFeedbackStyle.Light);
   void feedback.catch(() => {});
 }

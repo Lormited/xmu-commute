@@ -2,35 +2,33 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, Text, View, useWindowDimensions, type ScrollViewInstance } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
-import { courseFor, historyDate, methodLabel, schoolClock } from '@/demo-data';
+import { courseFor, methodLabel, schoolClock, todayAttendanceLabel } from '@/demo-data';
 import { activeRollcalls } from '@/demo-state';
 import { currentCourseIndex, schoolWeekday } from '@/schedule';
-import { attendedSessionIds } from '@/learning';
+import { todayAttendanceStatuses } from '@/learning';
 import { TodayCourseCard } from '@/today-course-card';
 import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
 
 export default function Today() {
-  const { state, real, data, todayDate, todos: list, login, timetable, homeRefreshAt } = useDemo();
+  const { state, real, data, todayDate, todos: list, login, timetable } = useDemo();
   const { width } = useWindowDimensions();
-  const [{ firstShownAt, previousRefreshAt }] = useState(() => ({ firstShownAt: new Date(), previousRefreshAt: homeRefreshAt }));
-  const courseAt = homeRefreshAt && homeRefreshAt !== previousRefreshAt ? homeRefreshAt : firstShownAt;
   const [carouselWidth, setCarouselWidth] = useState(width);
   const carousel = useRef<ScrollViewInstance>(null);
   const contentWidth = useRef<number | null>(null);
   const { week, today, courseIndex } = useMemo(() => {
-    const week = timetable.weekFor(courseAt);
-    const day = real ? schoolWeekday(courseAt) : 0;
+    const week = timetable.weekFor(todayDate);
+    const day = real ? schoolWeekday(todayDate) : 0;
     const today = timetable.sessionsForWeek(week).filter(item => item.day === day).sort((a, b) => a.start - b.start);
-    return { week, today, courseIndex: real ? currentCourseIndex(today, courseAt) : today.length ? 0 : -1 };
-  }, [timetable, courseAt, real]);
-  const attended = real && historyDate(courseAt) === historyDate(todayDate) ? attendedSessionIds(today, data.history, courseAt) : new Set<string>();
+    return { week, today, courseIndex: real ? currentCourseIndex(today, todayDate) : today.length ? 0 : -1 };
+  }, [timetable, todayDate, real]);
+  const statuses = real ? todayAttendanceStatuses(today, data.history, data.rollcalls, todayDate, data.rollcallsAt) : undefined;
   const title = real ? schoolClock(todayDate).toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'long' }).replace('星期', ' · 星期') : '10月26日 · 星期一';
   const active = real ? data.rollcalls : activeRollcalls(state);
   const cardWidth = Math.min(Math.min(carouselWidth, 440) - 84, 300);
   const courseId = today[courseIndex]?.id;
   const offset = Math.max(0, courseIndex) * (cardWidth + 12);
   const centerCourse = useCallback(() => carousel.current?.scrollTo({ x: offset, animated: false }), [offset]);
-  useEffect(() => { contentWidth.current = null; centerCourse(); }, [centerCourse, courseId, courseAt]);
+  useEffect(() => { contentWidth.current = null; centerCourse(); }, [centerCourse, courseId, todayDate]);
   const attendanceCards = active.length > 0 && <View style={{ marginHorizontal: 24, marginTop: state.loggedIn && courseId && (real || state.load === 'ready') ? 2 : 22, marginBottom: 22, gap: 10 }}>{active.map(item => {
     const course = real ? timetable.courseFor(item.courseId) : courseFor(item.courseId, state.longText);
     const name = item.title ?? course?.title ?? '签到活动';
@@ -46,7 +44,7 @@ export default function Today() {
   if (!state.loggedIn) return <Screen tab title={title}>
     <StateCard icon="school-outline" title="登录后查看学习数据" action="学校统一登录" busy={real && data.loggingIn} onPress={login} />
   </Screen>;
-  return <Screen tab pullHaptic resource="jw" title={title}>
+  return <Screen tab resource="jw" title={title}>
     <Section title="今日课程" action="全部课表" onPress={() => router.navigate('/schedule')} />
     <ResourceBlock resource="jw" emptyTitle="今天没有课程">
       {courseId ? <ScrollView ref={carousel} onLayout={event => setCarouselWidth(event.nativeEvent.layout.width)} onContentSizeChange={width => {
@@ -57,9 +55,9 @@ export default function Today() {
         horizontal directionalLockEnabled nestedScrollEnabled bounces overScrollMode="always" showsHorizontalScrollIndicator={false} snapToInterval={cardWidth + 12} decelerationRate="fast" contentContainerStyle={{ paddingHorizontal: (carouselWidth - cardWidth) / 2, gap: 12, paddingBottom: 20 }}>
         {today.map(session => {
           const course = timetable.courseFor(session.courseId, session)!;
-          const signed = attended.has(session.id);
-          return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情' + (signed ? '，已签到' : '')} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
-            <TodayCourseCard session={session} width={cardWidth} attended={signed} />
+          const status = statuses?.get(session.id) ?? 'not-started';
+          return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情，' + todayAttendanceLabel[status]} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
+            <TodayCourseCard session={session} width={cardWidth} attendance={status} />
           </Tap>;
         })}
       </ScrollView> : <StateCard icon="sunny-outline" title="今天没有课程" />}

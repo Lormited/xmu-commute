@@ -96,7 +96,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     failCrypto: false, captureGate: null, writeGate: null, moveGate: null, beforeMove: null, handler: null,
     console: Object.fromEntries(['info', 'warn'].map(level => [level, (...args) => logs.push([level, ...args])])) };
   class File {
-    constructor(root, name) { this.name = posix.relative(document, posix.resolve(root, name)); }
+    constructor(root, name) { this.name = posix.relative(document, posix.resolve(root.uri ?? root, name)); }
     get uri() { return this.name; }
     get exists() { return files.has(this.name); }
     async text() { return files.get(this.name); }
@@ -146,7 +146,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
         clearAllStores: async () => { cookieCalls.push('clearAllStores'); if (f.failClear) throw Error('COOKIE_STORAGE'); cookies.clear(); return true; },
       } };
     },
-    'expo-file-system': { File, Paths: { document } },
+    'expo-file-system': { File, Paths: { document: { uri: document, list: () => [...files.keys()].map(name => new File(document, name)) } } },
     'expo-file-system/legacy': { moveAsync: async ({ from, to }) => {
       f.beforeMove?.();
       if (f.moveGate) await f.moveGate.promise;
@@ -155,6 +155,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
       cacheMoves.push(to);
     } },
     'expo-crypto': { randomUUID, getRandomBytesAsync: async size => {
+      if (f.prepareGate) await f.prepareGate.promise;
       if (f.failCrypto) throw Object.assign(Error('password=private-password'), { code: 'private-token' });
       return randomBytes(size);
     },
@@ -203,7 +204,7 @@ async function initialize(f) {
   assert.equal(page.kind, 'academic');
   assert.equal(page.url, JW_APP);
   f.schoolBrowser.loaded(page, 'https://ids.xmu.edu.cn/authserver/login');
-  assert.equal(f.schoolBrowser.getSnapshot(), page, 'the SSO login page is not academic readiness');
+  assert.equal(f.schoolBrowser.getSnapshot(), page);
   f.schoolBrowser.loaded(page, academicPage);
   await tick();
 }
@@ -233,7 +234,7 @@ test('current learning data loads without an authenticated school session or net
   assert.deepEqual(f.calls, []);
 });
 
-test('v3 cache upgrade removes only the obsolete reminder files', async () => {
+test('v3 cache upgrade removes obsolete and unowned reminder files', async () => {
   const files = new Map([[cacheName, JSON.stringify({ version: 3 })],
     ['school-reminders.json', '{}'], ['school-reminders.tmp', '{}'], ['school-reminders-42.json', '{}'], ['unrelated.json', '{}']]);
   const f = fixture(files);
@@ -245,7 +246,7 @@ test('v3 cache upgrade removes only the obsolete reminder files', async () => {
   const reopened = fixture(files);
   assert.equal(await reopened.learning.restore(), true);
   assert.equal(reopened.learning.getSnapshot().showWeekends, true);
-  assert.equal(files.has('school-reminders-42.json'), true);
+  assert.equal(files.has('school-reminders-42.json'), false);
   assert.equal(files.has('unrelated.json'), true);
   assert.deepEqual(f.calls, []);
 });
@@ -290,6 +291,7 @@ test('global settings persist through the device when the selected learning cach
   const f = fixture(new Map([[cacheName, JSON.stringify(before)]]));
   await f.learning.restore();
   assert.equal(await f.learning.setSettings({ reminders: false, showWeekends: true }), true);
+  assert.match(f.learning.getSnapshot().message, /读取失败/);
   assert.deepEqual(envelope(f), { ...before, settings: { ...before.settings, reminders: false, showWeekends: true } });
   const reopened = fixture(f.files);
   assert.equal(await reopened.learning.restore(), true);
@@ -300,10 +302,15 @@ test('global settings persist through the device when the selected learning cach
 });
 
 test('two authorized accounts keep independent caches and sessions across switching, cancellation, reopening and removal', async () => {
-  const f = await boundFixture(learningFixture());
+  const monday = Date.parse('2026-11-16T09:30:00+08:00');
+  const row = { WID: 'tuesday', BJDM: '001-A', KCMC: '周二课程', JASMC: '教室', JSXM: '张老师', XQ: 2, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  const rows = [row, { ...row, WID: 'tuesday-next', KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150' }];
+  const f = await boundFixture(learningFixture({ schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows }, scheduleAt: monday }));
+  const app = pages(f);
+  app.todoClock.now = monday;
   const second = { lntId: 43, studentNumber: '004343', name: '第二账号' };
   await f.learning.restore();
-  assert.equal(await f.learning.setSettings({ showWeekends: true, autoCheckUpdates: false, examReminderMinutes: [15] }), true);
+  assert.equal(await f.learning.setSettings({ showWeekends: true, autoCheckUpdates: false }), true);
   f.handler = async url => {
     if (url.endsWith('/profile')) return response(url, { id: second.lntId, user_no: second.studentNumber, name: second.name });
     if (url === academicProfileUrl) return response(url, { data: [{ XH: second.studentNumber }] });
@@ -320,6 +327,14 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(f.learning.getSnapshot().authenticated, true);
   assert.equal(f.learning.getSnapshot().account.lntId, 43);
 
+  app.render();
+  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  app.find(app.profile(), props => props?.title === '退出当前账号').props.onPress();
+  assert.ok(app.find(app.profile(), props => props?.label === '确认退出'));
+
+  app.todoClock.now = Date.parse('2026-11-17T10:30:00+08:00');
+  app.render();
+  assert.equal(app.today().props.title, '11月16日 · 星期一');
   const gate = deferred();
   f.handler = async url => { if (url.includes('/todos')) { await gate.promise; return response(url, { todo_list: [todo] }); } };
   configureRuntimeLogger((...fields) => f.runtimeRecords.push(fields));
@@ -328,21 +343,93 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.ok(f.runtimeRecords.some(([operation, result, duration, status, code]) => operation === 'account-switch' && result === 'success' && Number.isSafeInteger(duration) && status === null && code === null));
   assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /004343|001234|第二账号/);
   assert.equal(f.learning.getSnapshot().todos[0].title, todo.title);
+  app.render();
+  const home = app.today();
+  assert.equal(home.props.title, '11月17日 · 星期二');
+  const carousel = app.find(home, props => props?.horizontal);
+  const scrolls = [];
+  carousel.props.ref.current = { scrollTo: value => scrolls.push(value) };
+  carousel.props.onContentSizeChange(1000);
+  assert.deepEqual(React.Children.toArray(carousel.props.children).map(card => card.props.children.props.session.day), [1, 1]);
+  assert.equal(scrolls.at(-1).x, 312);
+  assert.equal(app.find(app.profile(), props => props?.label === '确认退出'), undefined);
   assert.equal(f.learning.getSnapshot().showWeekends, true);
   assert.equal(f.learning.getSnapshot().autoCheckUpdates, false);
-  assert.deepEqual(f.learning.getSnapshot().examReminderMinutes, [15]);
   gate.resolve(); await f.learning.refresh();
   const reopened = fixture(f.files); await reopened.learning.restore();
   assert.equal(reopened.learning.getSnapshot().account.lntId, 42);
   assert.equal(reopened.learning.getSnapshot().accounts.length, 2);
-  assert.equal(await reopened.learning.removeAccount(43), true);
-  assert.equal(reopened.learning.getSnapshot().account.lntId, 42);
-  assert.equal(await reopened.learning.removeAccount(42), true);
+  assert.equal(await reopened.learning.logout(), true);
+  assert.equal(reopened.learning.getSnapshot().account, null);
+  assert.deepEqual(Array.from(reopened.learning.getSnapshot().accounts, item => item.lntId), [43]);
+  assert.equal(await reopened.learning.selectAccount(43), true);
+  assert.equal(await reopened.learning.logout(), true);
   const final = fixture(f.files); await final.learning.restore();
   assert.equal(final.learning.getSnapshot().accounts.length, 0);
   assert.equal(final.learning.getSnapshot().account, null);
   assert.equal(final.learning.getSnapshot().showWeekends, true);
   assert.equal(final.learning.getSnapshot().autoCheckUpdates, false);
+});
+
+test('failed logout keeps the reminder dedupe until the account commit and retries cleanup independently', async () => {
+  for (const restart of [false, true]) {
+    const f = await boundFixture(learningFixture());
+    const other = { ...recoveryAccount, lntId: 43, studentNumber: '004343' };
+    const data = envelope(f);
+    data.accounts.push({ account: other, learning: null, session: null });
+    data.settings.reminders = true;
+    f.files.set(cacheName, JSON.stringify(data));
+    const own = 'school-reminders-42.json', temporary = 'school-reminders-42.tmp', unrelated = 'school-reminders-43.json';
+    f.files.set(own, JSON.stringify({ accountId: 42, sent: ['81'] }));
+    f.files.set(temporary, '{}');
+    f.files.set(unrelated, JSON.stringify({ accountId: 43, sent: ['92'] }));
+    const original = f.files.get(own), otherReminder = f.files.get(unrelated);
+    await f.learning.restore();
+    for (const failure of ['failClear', 'failMove']) {
+      f[failure] = true;
+      assert.equal(await f.learning.logout(), false);
+      assert.equal(envelope(f).selectedId, 42);
+      assert.equal(f.files.get(own), original);
+      assert.equal(f.files.has(temporary), true);
+      assert.equal(f.files.get(unrelated), otherReminder);
+      f[failure] = false;
+    }
+    f.failDelete = own;
+    assert.equal(await f.learning.logout(), false);
+    assert.equal(envelope(f).selectedId, null);
+    assert.deepEqual(envelope(f).accounts.map(entry => entry.account), [other]);
+    assert.equal(f.learning.getSnapshot().account, null);
+    assert.equal(f.learning.getSnapshot().authenticated, false);
+    assert.equal(f.learning.getSnapshot().reminderCleanupFailed, true);
+    assert.equal(f.files.get(own), original);
+    assert.equal(f.files.get(unrelated), otherReminder);
+    const next = restart ? fixture(f.files) : f;
+    if (restart) {
+      next.failDelete = own;
+      await next.learning.restore();
+      assert.equal(next.learning.getSnapshot().reminderCleanupFailed, true);
+    }
+    const app = pages(next);
+    app.render();
+    const cleanup = app.find(app.profile(), props => props?.title === '清理已退出账号提醒数据');
+    assert.ok(cleanup);
+    assert.equal(app.find(app.profile(), props => props?.title === '清除学校登录数据'), undefined);
+    assert.equal(await next.learning.logout(), false);
+    next.failDelete = null;
+    cleanup.props.onPress();
+    app.render();
+    await app.find(app.profile(), props => props?.label === '确认清理').props.onPress();
+    app.render();
+    assert.equal(next.learning.getSnapshot().reminderCleanupFailed, false);
+    assert.equal(app.find(app.profile(), props => props?.title === '清理已退出账号提醒数据'), undefined);
+    assert.equal(next.learning.getSnapshot().account, null);
+    assert.deepEqual(Array.from(next.learning.getSnapshot().accounts, account => account.lntId), [43]);
+    assert.equal(next.learning.getSnapshot().reminders, true);
+    assert.equal(next.files.has(own), false);
+    assert.equal(next.files.has(temporary), false);
+    assert.equal(next.files.get(unrelated), otherReminder);
+    assert.deepEqual(next.calls, []);
+  }
 });
 
 test('the device rejects wrong-account reads, submissions and saves, and never restores mismatched cookies', async () => {
@@ -546,6 +633,36 @@ test('recovery waits for an in-flight attendance PUT to settle', async () => {
   await read;
   assert.equal(f.calls.filter(call => call.options.method === 'PUT').length, 1);
   assert.equal(f.calls.filter(call => call.url === lntRoot).length, 1);
+});
+
+test('a timed-out attendance PUT stays in flight until the transport settles', async () => {
+  const timers = new Map(), put = deferred();
+  const f = await boundFixture(undefined, { timers: {
+    setTimeout(fn) { const key = Symbol(); timers.set(key, fn); return key; },
+    clearTimeout(key) { timers.delete(key); },
+  } });
+  let expired = true;
+  f.handler = async (url, options) => {
+    if (options.method === 'PUT') { await put.promise; return response(url, { success: true }); }
+    if (url.includes('/todos') && expired) { expired = false; return response(url, {}, 401); }
+  };
+  const answer = assert.rejects(f.schoolDevice.answerNumber('81', '0007', recoveryAccount), { code: 'TIMEOUT' });
+  void answer.catch(() => {});
+  await tick();
+  const [writeDeadline] = timers.values();
+  const read = f.schoolDevice.read('todos', undefined, recoveryAccount);
+  await tick();
+  try {
+    writeDeadline();
+    assert.equal(f.calls.find(call => call.options.method === 'PUT').options.signal.aborted, true);
+    assert.equal(await Promise.race([answer.then(() => 'rejected'), tick().then(() => 'pending')]), 'pending');
+    assert.equal(f.calls.some(call => call.url === lntRoot), false);
+  } finally { put.resolve(); }
+  await answer;
+  await read;
+  assert.equal(f.calls.filter(call => call.options.method === 'PUT').length, 1);
+  assert.equal(f.calls.filter(call => call.url === lntRoot).length, 1);
+  assert.equal(timers.size, 0);
 });
 
 test('failed renewal or an expired retry keeps the confirmed learning batch', async () => {
@@ -767,8 +884,10 @@ test('invalid or failed later course pages retain the entire saved learning batc
   }
 });
 
-test('two-site login saves the verified session before success and the first timetable request', async () => {
+test('two-site login saves the verified session before success and the first timetable request', async t => {
   const f = fixture(); let authorized;
+  configureRuntimeLogger((...fields) => f.runtimeRecords.push(fields));
+  t.after(() => configureRuntimeLogger(() => {}));
   const commit = deferred();
   f.moveGate = commit;
   const unsubscribe = f.learning.subscribe(() => {
@@ -806,9 +925,11 @@ test('two-site login saves the verified session before success and the first tim
     'https://jw.xmu.edu.cn' + timetablePaths[2], lntRoot + 'api/course/3/student/42/rollcalls?page=1&page_size=100',
   ]);
   assert.equal(f.schoolBrowser.getSnapshot(), null);
+  assert.equal(requestCookie(f.calls.find(call => call.url.endsWith('queryXspkjg.do'))), 'JSESSIONID=web-jw');
   assert.deepEqual(f.cookieCalls, ['clearAllStores'], 'a new official login clears the prior WebView identity');
   const stored = savedSession(f);
-  assert.deepEqual(JSON.parse(authorized.cache), JSON.parse(cacheEnvelope(null, stored)));
+  const expectedAuthorized = JSON.parse(cacheEnvelope(null, stored));
+  assert.deepEqual(JSON.parse(authorized.cache), expectedAuthorized);
   const sessionOnly = await fixture(new Map([[cacheName, authorized.cache]])).schoolDevice.load();
   assert.equal(sessionOnly.learning, null);
   assert.deepEqual({ ...sessionOnly.account }, recoveryAccount);
@@ -866,6 +987,34 @@ test('an invalid JW term response fails the first timetable update after authori
   assert.deepEqual(f.cacheMoves, [cacheName]);
   assert.equal(selectedEntry(f).learning, null);
 });
+test('an expired academic session requires unified login while denied or unavailable resources retain authentication', async t => {
+  t.after(() => configureRuntimeLogger(() => {}));
+  for (const [status, location, requiresLogin] of [[401, null, true], [302, casLogin, true], [302, '/maintenance', false], [302, null, false], [403, null, false], [404, null, false]]) {
+    const f = fixture();
+    configureRuntimeLogger((...fields) => f.runtimeRecords.push(fields));
+    f.handler = async url => url.endsWith('queryXspkjg.do') ? location ? redirect(url, location) : response(url, {}, status) : undefined;
+    const login = f.learning.login();
+    await authorize(f); await initialize(f);
+    assert.equal(await login, !requiresLogin);
+    const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.authenticated, !requiresLogin);
+    assert.equal(snapshot.needsLogin, requiresLogin);
+    assert.deepEqual(snapshot.todos, []);
+    assert.equal(snapshot.loggingIn, false);
+    assert.equal(selectedEntry(f).learning, null);
+    if (requiresLogin) {
+      assert.equal(snapshot.message, '学校登录失效，请重新登录');
+      const before = f.calls.length;
+      assert.equal(await f.learning.refresh(), false);
+      assert.equal(await f.learning.refreshHistory(), false);
+      assert.equal(f.calls.length, before);
+    } else assert.match(snapshot.message, /教务课表更新失败/);
+    assert.equal(f.schoolBrowser.getSnapshot(), null);
+    assert.equal(f.calls.filter(call => call.url.endsWith('queryXspkjg.do')).length, 1);
+    assert.ok(f.runtimeRecords.some(([operation, result, , httpStatus]) => operation === 'refresh' && result === 'failed' && httpStatus === status));
+  }
+});
+
 test('manual login verifies the JW session own student number and only saves scoped cookies', async () => {
   for (const [body, valid] of [
     [{ data: [{ XH: '009999' }] }, false],
@@ -987,20 +1136,30 @@ test('failed file replacement keeps the old cache and removes temporary data', a
   f.failMove = false; await f.schoolDevice.saveSettings({ refreshSchedule: true });
   assert.equal((await f.schoolDevice.load()).settings.refreshSchedule, true);
 });
-test('the existing settings cleanup clears an invalid cache and enables official login', async () => {
-  const f = fixture(new Map([[cacheName, '{invalid-json']])), app = pages(f);
+test('the profile cleanup clears an invalid cache and enables official login', async () => {
+  const f = fixture(new Map([[cacheName, '{invalid-json'], ['school-reminders-42.json', '{}'], ['school-reminders-43.tmp', '{}'],
+    ['school-reminders.json', '{}'], ['school-reminders.tmp', '{}'], ['unrelated.json', '{}']])), app = pages(f);
   await f.learning.restore();
   const context = app.render();
   assert.equal(context.data.authenticated, false);
   assert.match(context.data.message, /学校本机数据读取失败/);
   assert.deepEqual(f.calls, []);
-  app.find(app.settings(), props => props?.title === '清除学校登录数据').props.onPress();
+  assert.equal(app.find(app.settings(), props => props?.title === '清除学校登录数据'), undefined);
+  app.find(app.profile(), props => props?.title === '清除学校登录数据').props.onPress();
   app.render();
-  app.find(app.settings(), props => props?.label === '确认退出').props.onPress();
+  f.failClear = true;
+  f.failDelete = 'school-reminders-42.json';
+  await app.find(app.profile(), props => props?.label === '确认退出').props.onPress();
+  assert.match(app.render().data.message, /本机数据清理失败/);
+  assert.ok(app.find(app.profile(), props => props?.title === '清除学校登录数据'));
+  f.failClear = false;
+  f.failDelete = null;
+  await app.find(app.profile(), props => props?.label === '确认退出').props.onPress();
   await tick();
   assert.equal(f.files.has(cacheName), false);
-  assert.deepEqual(f.cookieCalls, ['clearAllStores']);
-  assert.deepEqual(app.navigations, [['dismissTo', '/profile']], 'logout returns to the existing profile tab');
+  assert.deepEqual([...f.files.keys()], ['unrelated.json']);
+  assert.deepEqual(f.cookieCalls, ['clearAllStores', 'clearAllStores']);
+  assert.deepEqual(app.navigations, [], 'logout stays on the existing profile tab');
   app.render();
   const login = app.loginButton('profile').props.onPress();
   await authorize(f); await initialize(f);
@@ -1046,14 +1205,14 @@ test('authentication, cookie snapshot or cache storage failure preserves cached 
     assert.equal(await f.learning.refresh(), false);
     assert.equal(f.calls.length, requestCount, 'ordinary refresh cannot bypass an unfinished login');
     app.render();
-    const retry = app.loginButton('profile'); assert.ok(retry); assert.equal(retry.props.busy, false);
+    const retry = app.loginButton('profile'); assert.ok(retry); assert.equal(f.learning.getSnapshot().loggingIn, false);
     f.failCapture = false; f.failMove = false; f.handler = null;
     const retried = retry.props.onPress(); await authorize(f); await initialize(f);
     assert.equal(await retried, true);
     assert.deepEqual(savedSession(f).account, recoveryAccount, 'explicit login retries cookie saving');
     assert.equal(app.render().data.authenticated, true);
     assert.equal(app.loginButton('profile'), undefined);
-    assert.deepEqual(app.navigations, [['dismissTo', '/']]);
+    assert.deepEqual(app.navigations, cached ? [] : [['dismissTo', '/']]);
   }
 });
 
@@ -1406,11 +1565,6 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     constructor(...args) { super(...(args.length ? args : [todoClock.now])); }
     static now() { return todoClock.now; }
   }
-  const todayClock = { now: Date.now(), timer: null, listener: null };
-  class TodayDate extends Date {
-    constructor(...args) { super(...(args.length ? args : [todayClock.now])); }
-    static now() { return todayClock.now; }
-  }
   const react = { ...React, useEffect: effect => effects.push(effect), useMemo: factory => factory(), useCallback: callback => callback,
     useReducer: () => [preview, event => { preview = demoState.demoReducer(preview, event); }],
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
@@ -1421,8 +1575,8 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     },
   };
   const native = { AppState: { addEventListener(_event, listener) {
-    todayClock.listener = listener;
-    return { remove() { todayClock.listener = null; } };
+    todoClock.listener = listener;
+    return { remove() { todoClock.listener = null; } };
   } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400 }) };
@@ -1431,26 +1585,23 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
       const index = effectIndex++, previous = providerEffects[index];
       if (!previous || deps.some((value, position) => !Object.is(value, previous[position]))) effects.push(effect);
       providerEffects[index] = deps;
-    } }, 'react-native': { ...native, AppState: { addEventListener(_event, listener) {
-      todoClock.listener = listener;
-      return { remove() { todoClock.listener = null; } };
-    } } }, './demo-state': demoState, './demo-data': demoData,
+    } }, 'react-native': native, './demo-state': demoState, './demo-data': demoData,
     './schedule': schedule, './learning': learningViews, './school-device': f,
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null,
-      clearSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
+      stopSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
       setSchoolReminders: remindersEnabled?.set },
   }, { Date: TodoDate,
     setTimeout(callback, delay) { todoClock.timer = { callback, delay }; return todoClock.timer; },
     clearTimeout(timer) { if (todoClock.timer === timer) todoClock.timer = null; },
     __DEV__: development, process: { env: { EXPO_PUBLIC_PREVIEW: previewMode ? '1' : undefined } } });
   const demo = { useDemo: () => context };
-  let scrollConfig, drag, nativeScroll;
-  const shared = value => ({ get: () => value, set: next => { value = next; } });
+  let scrollConfig, drag, nativeScroll, holdSpring = false;
+  const shared = value => ({ get: () => value, set: next => { if (next?.pendingSpring !== true) value = next; } });
   const pageScroll = loadModule('../src/page-scroll.tsx', {
     react: { ...react, useContext: () => scrollConfig }, 'react-native': native, './demo-context': demo, './demo-data': demoData,
     'react-native-reanimated': { __esModule: true, default: { View: 'View', ScrollView: 'ScrollView' },
       Easing: { bezier: () => null }, useSharedValue: shared, useAnimatedScrollHandler: handlers => { nativeScroll = handlers; return handlers; },
-      useAnimatedStyle: factory => factory(), withSpring: value => value, withTiming: value => value },
+      useAnimatedStyle: factory => factory(), withSpring: value => holdSpring ? { pendingSpring: true } : value, withTiming: value => value },
     'react-native-gesture-handler': { GestureDetector: 'GestureDetector', useNativeGesture: () => ({}),
       usePanGesture: handlers => { drag = handlers; return handlers; }, useSimultaneousGestures: () => ({}) },
     'react-native-worklets': { scheduleOnRN: callback => callback() },
@@ -1458,7 +1609,9 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   });
   const router = Object.fromEntries(['push', 'back', 'navigate', 'replace', 'dismissTo'].map(name => [name, value => navigations.push([name, value])]));
   const haptics = loadModule('../src/haptics.ts', { 'react-native': native, 'expo-haptics': {
-    AndroidHaptics: { Context_Click: 'context-click' }, performAndroidHapticsAsync: async () => { pulses++; },
+    AndroidHaptics: { Virtual_Key: 'virtual-key' },
+    performAndroidHapticsAsync: async type => { assert.equal(type, 'virtual-key'); pulses++; },
+    ImpactFeedbackStyle: { Light: 'light' }, impactAsync: async () => assert.fail('Android must use the system virtual-key pulse'),
   } });
   const pressGuard = loadModule('../src/press-guard.ts', { react, './demo-data': demoData, './haptics': haptics });
   const ui = loadModule('../src/ui.tsx', {
@@ -1484,10 +1637,6 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     react: { ...react, useMemo: memo, useCallback: (callback, deps) => memo(() => callback, deps),
       useEffect: (effect, deps) => memo(() => todayEffects.push(effect), deps) },
     'expo-router': { router, useFocusEffect: callback => todayFocusEffects.push(callback) },
-  }, {
-    Date: TodayDate,
-    setTimeout(callback, delay) { todayClock.timer = { callback, delay }; return todayClock.timer; },
-    clearTimeout(timer) { if (todayClock.timer === timer) todayClock.timer = null; },
   });
   function renderToday() {
     cursor = 50; todayFocusEffects.length = 0;
@@ -1496,9 +1645,12 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     return page;
   }
   const profilePage = loadModule('../app/(tabs)/profile.tsx', pageMocks);
-  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions });
+  function renderProfile() { cursor = 120; return profilePage.default(); }
+  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions, '@/version-update-view': { simulateAvailableUpdate: () => {} } });
   const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
+  let accountsFocused = true;
+  const accountsPage = loadModule('../app/accounts.tsx', { ...pageMocks, 'expo-router': { router, useNavigation: () => ({ isFocused: () => accountsFocused }) } });
   const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const learningMocks = { 'react-native': native, 'expo-router': { router }, './demo-context': demo,
     './demo-data': demoData, './ui': ui };
@@ -1520,30 +1672,41 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   }
   function find(node, predicate) {
     if (!node || typeof node !== 'object') return;
-    if (predicate(node.props)) return node;
+    if (predicate(node.props, node)) return node;
     for (const child of React.Children.toArray(node.props?.children)) {
       const match = find(child, predicate); if (match) return match;
     }
   }
   function screen(page) {
     const root = page === 'today' ? renderToday() : page === 'schedule' ? schedulePage.default()
-      : page === 'learning' ? learningPage.LearningScreen() : profilePage.default();
+      : page === 'learning' ? learningPage.LearningScreen() : renderProfile();
     const screen = root.type(root.props);
     return screen.type(screen.props);
   }
   return {
-    navigations, find, todoClock, todayClock, derivations,
+    navigations, find, todoClock, derivations,
     get pulses() { return pulses; },
     focusToday() { const cleanups = todayFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     historyPage() { cursor = 30; return historyPage.default(); },
+    accountsPage(focused = true) { cursor = 140; accountsFocused = focused; return accountsPage.default(); },
     focusHistory() { focusEffects.at(-1)?.(); },
     pageTree(screen) { const page = screen.type(screen.props); return page.type(page.props); },
     historyContents(index) { cursor = 30; const screen = historyPage.default(); const swipe = find(screen, props => props?.max === 1); const block = swipe.props.children(index); return block.type(block.props); },
-    pull(config, distance = 200, canceled = false) { scrollConfig = config; pageScroll.PageScroll({ children: null }); if (!drag.enabled) return false; nativeScroll.onScroll({ contentOffset: { y: 0 } }); drag.onBegin(); drag.onUpdate({ translationY: distance }); drag.onDeactivate({ canceled }); drag.onFinalize(); return true; },
+    pull(config, distance = 200, canceled = false, { startOffset = 0, endOffset = startOffset, springPending = false } = {}) {
+      scrollConfig = config; pageScroll.PageScroll({ children: null }); if (!drag.enabled) return false;
+      holdSpring = springPending;
+      nativeScroll.onScroll({ contentOffset: { y: startOffset } });
+      drag.onBegin(); drag.onUpdate({ translationY: distance });
+      nativeScroll.onScroll({ contentOffset: { y: endOffset } });
+      drag.onDeactivate({ canceled }); drag.onFinalize();
+      holdSpring = false;
+      return true;
+    },
     runStartupEffects: () => effects.splice(0).map(effect => effect()),
     pullToRefresh(page, distance, canceled) { return this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
     learningPage: () => learningPage.LearningScreen(),
-    settings: () => settingsPage.default(),
+    settings() { cursor = 100; return settingsPage.default(); },
+    profile: renderProfile,
     tabBar(navigateToTab) {
       const Tabs = Object.assign(() => null, { Screen: 'Screen' });
       const layout = loadModule('../app/(tabs)/_layout.tsx', { ...pageMocks, 'expo-router': { Tabs },
@@ -1563,7 +1726,12 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     conflicts: (session, week) => { Object.assign(params, { session, week }); return conflictsPage.default(); },
     render() { cursor = 0; effectIndex = 0; context = provider.DemoProvider({ children: null }).props.value; return context; },
     loginButton(page) {
-      const tree = page === 'today' ? renderToday() : page === 'profile' ? profilePage.default()
+      if (context.real && context.data.account && context.data.needsLogin) {
+        const name = page === 'lnt' ? 'learning' : page === 'jw' ? 'schedule' : page;
+        const notice = find(screen(name), (_, node) => node.type === ui.SchoolLoginNotice);
+        return notice?.type(notice.props);
+      }
+      const tree = page === 'today' ? renderToday() : page === 'profile' ? renderProfile()
         : ui.ResourceBlock({ resource: page, children: null, emptyTitle: '暂无数据' });
       return find(tree, props => props?.label === '学校统一登录' || props?.action === '学校统一登录');
     },
@@ -1574,7 +1742,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   };
 }
 
-test('home content navigation, settings switches and valid home pull each vibrate once', () => {
+test('home content navigation, settings switches and valid pulls each vibrate once', () => {
   const app = pages(fixture(), true);
   app.render().dispatch({ type: 'scenario', scenario: 'normal' });
   app.render();
@@ -1590,16 +1758,79 @@ test('home content navigation, settings switches and valid home pull each vibrat
   app.pullToRefresh('today', 80);
   app.pullToRefresh('today', 200, true);
   app.refreshButton('today').props.onPress();
+  assert.equal(app.pulses, before, 'short, canceled and toolbar refreshes keep original feedback');
   app.pullToRefresh('profile');
-  assert.equal(app.pulses, before, 'short, canceled, toolbar and non-home refreshes keep original feedback');
-  app.pullToRefresh('today');
   assert.equal(app.pulses, before + 1);
+  app.pullToRefresh('today');
+  assert.equal(app.pulses, before + 2);
   for (const title of ['签到提醒', '刷新课表', '课表显示周末']) {
     const row = app.find(app.settings(), props => props?.title === title);
     const count = app.pulses;
     row.props.trailing.props.onValueChange(!row.props.trailing.props.value);
     assert.equal(app.pulses, count + 1, title);
   }
+});
+
+test('only the current pull at the top can refresh and vibrate before the previous spring settles', () => {
+  const app = pages(fixture(), true);
+  app.render().dispatch({ type: 'scenario', scenario: 'normal' }); app.render();
+  const tree = app.pageTree(app.today());
+  const config = app.find(tree, props => props?.value?.pull && props.value.rotation).props.value;
+  app.pull(config, 200, true, { springPending: true });
+  assert.equal(config.pull.get(), 96, 'the canceled gesture is still animating');
+  app.pull(config, 20, false, { startOffset: 30 });
+  assert.equal(app.pulses, 0);
+  app.pull(config, 200, false, { endOffset: 30 });
+  assert.equal(app.pulses, 0, 'leaving the top before release is not a refresh');
+  app.pull(config);
+  assert.equal(app.pulses, 1);
+});
+
+test('account rows disable during selection and a late completion cannot navigate away from another page', async () => {
+  const app = pages(fixture());
+  const context = app.render();
+  context.data = { ...context.data, accounts: [recoveryAccount, { ...recoveryAccount, lntId: 43, name: 'Other account' }], account: recoveryAccount };
+  let selections = 0;
+  let selected = deferred();
+  context.selectAccount = id => { assert.equal(id, 43); selections++; return selected.promise; };
+  const row = focused => {
+    const screen = app.accountsPage(focused);
+    const item = app.find(screen, props => props?.title === 'Other account');
+    const tap = item.type(item.props);
+    return tap.type(tap.props);
+  };
+  row(true).props.onPress();
+  const pending = row(true);
+  assert.equal(pending.props.disabled, true);
+  assert.equal(pending.props.accessibilityState.disabled, true);
+  if (!pending.props.disabled) pending.props.onPress();
+  assert.equal(selections, 1);
+  assert.equal(app.pulses, 1);
+  row(false); selected.resolve(true); await tick();
+  assert.deepEqual(app.navigations, []);
+  selected = deferred(); row(true).props.onPress(); selected.resolve(true); await tick();
+  assert.equal(selections, 2);
+  assert.equal(app.pulses, 2);
+  assert.deepEqual(app.navigations, [['dismissTo', '/']]);
+});
+
+test('history empty-day view all navigates with exactly one pulse', async () => {
+  const f = await boundFixture(learningFixture());
+  await f.learning.restore();
+  const yesterday = new Date(Date.now() - 86_400_000);
+  f.handler = async url => /\/course\/3\/student\/42\/rollcalls/.test(url) ? response(url, { rollcalls: [
+    { rollcall_id: 11, rollcall_time: demoData.historyDate(yesterday) + 'T04:00:00Z', title: 'Previous class', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true },
+  ] }) : undefined;
+  assert.equal(await f.learning.refreshHistory(), true);
+  const app = pages(f); app.render();
+  const card = app.find(app.historyContents(0), props => props?.action === '查看全部');
+  assert.ok(card);
+  const button = app.find(card.type(card.props), props => props?.label === '查看全部');
+  const tap = button.type(button.props);
+  tap.type(tap.props).props.onPress();
+  assert.equal(app.pulses, 1);
+  assert.equal(app.find(app.historyPage(), props => props?.max === 1).props.index, 1);
+  assert.ok(app.find(app.historyContents(1), props => props?.children === course.name));
 });
 
 test('offline home and learning open the same account-scoped todo with one pulse each', async () => {
@@ -1621,7 +1852,9 @@ test('offline home and learning open the same account-scoped todo with one pulse
     assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', expected]);
   }
   const detail = JSON.stringify(app.todoDetail(expected.params.id, expected.params.accountId));
-  for (const text of ['学校返回的作业', '课程', '2027-01-01 00:05', '已锁定', '正文', '附件', '暂不可用']) assert.ok(detail.includes(text), text);
+  for (const text of ['学校返回的作业', '课程', '2027-01-01 00:05', '正文', '附件', '暂不可用']) assert.ok(detail.includes(text), text);
+  assert.doesNotMatch(detail, /锁定/);
+  assert.ok(detail.indexOf('附件') < detail.indexOf('正文'));
   assert.match(JSON.stringify(app.todoDetail(expected.params.id, '999')), /这项作业当前不可用/);
   const previewRow = app.find(app.stylePage('list'), props => props?.todo);
   assert.equal(previewRow.type(previewRow.props).props.onPress, undefined);
@@ -1671,7 +1904,9 @@ test('cached home without a school session does not accept pull feedback', async
   const app = pages(f), context = app.render();
   assert.equal(context.state.loggedIn, true);
   assert.equal(context.data.authenticated, false);
-  assert.equal(app.pullToRefresh('today'), false);
+  for (const page of ['today', 'schedule', 'learning', 'profile']) assert.equal(app.pullToRefresh(page), false);
+  const scroll = app.find(app.pageTree(app.historyPage()), props => props?.value?.refresh).props.value;
+  assert.equal(app.pull(scroll), false);
   assert.equal(app.pulses, 0);
   assert.equal(context.todos.length, 1);
   assert.deepEqual(f.calls, []);
@@ -1699,7 +1934,7 @@ test('course cards vibrate once; bottom tabs and style choices retain their orig
   app.render().dispatch({ type: 'scenario', scenario: 'normal' });
   app.render();
   for (const [tree, label, params] of [
-    [app.today(), '查看设计思维与方法课程详情', { id: 'design', session: 'design-mon', week: 8 }],
+    [app.today(), '查看设计思维与方法课程详情，未发起签到', { id: 'design', session: 'design-mon', week: 8 }],
     [app.courseList(), '查看课程：设计思维与方法', { id: 'design', session: 'design-mon', week: 8 }],
   ]) {
     const card = app.find(tree, props => props?.label === label);
@@ -1794,62 +2029,46 @@ function browserHost(f) {
   const host = loadModule('../src/school-browser-view.tsx', {
     react: { ...React, useRef: value => ({ current: value === null ? pageRef : value }),
       useLayoutEffect: effect => effects.push(effect()), useSyncExternalStore: (_subscribe, snapshot) => snapshot() },
-    'react-native': { Modal: 'Modal', View: 'View', Text: 'Text', ActivityIndicator: 'ActivityIndicator' },
+    'react-native': { Modal: 'Modal', View: 'View', Text: 'Text', Pressable: 'Pressable', ActivityIndicator: 'ActivityIndicator' },
     'react-native-webview': { __esModule: true, default: 'WebView' },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     './school-device': f, './school-browser': browserModule, './runtime-logger': f.runtimeLogger,
   }, { console: f.console });
   return { ...host, disposed, detach: () => effects.splice(0).forEach(dispose => dispose()) };
 }
 
-test('one modal stays open across both pages, token exchange, LNT login and cookie persistence', async () => {
-  const f = fixture(), host = browserHost(f), token = deferred(), lnt = deferred();
-  const states = [];
-  f.schoolBrowser.subscribe(() => states.push(f.schoolBrowser.getSnapshot()?.kind ?? null));
-  f.handler = async url => {
-    if (url.endsWith('/token')) await token.promise;
-    if (url.includes('/api/login')) await lnt.promise;
-  };
-  const login = f.learning.login(); await tick();
-  const renderModal = () => {
-    const node = host.SchoolBrowserHost();
-    return typeof node?.type === 'function' ? node.type(node.props) : node;
-  };
-  const modal = renderModal();
-  assert.equal(modal.type, 'Modal');
-  const page = modal.props.children, web = typeof page.type === 'function' ? page.type(page.props) : page;
-  const state = new URL(web.props.source.uri).searchParams.get('state');
-  web.props.onLoadStart({ nativeEvent: androidNavigation(CALLBACK + '&code=value&state=' + state) });
-  const waiting = renderModal();
-  assert.ok(waiting, 'finishing the first page must not reveal the main screen');
-  assert.equal(waiting.type, modal.type); assert.equal(waiting.key, modal.key);
-  assert.equal(f.schoolBrowser.getSnapshot().kind, 'pending');
-  assert.equal(f.calls.length, 0, 'the old WebView is disposed before API work');
-  host.detach(); await tick();
-  assert.equal(f.calls.length, 1);
-  assert.equal(host.SchoolBrowserHost().type, modal.type);
-  token.resolve(); await tick();
-  const academicModal = host.SchoolBrowserHost();
-  assert.equal(academicModal.type, modal.type); assert.equal(academicModal.key, modal.key);
-  const academic = academicModal.props.children, academicWeb = academic.type(academic.props);
-  assert.equal(academicWeb.props.source.uri, JW_APP);
-  academicWeb.props.onLoadEnd({ nativeEvent: androidNavigation(academicPage) });
-  assert.equal(host.SchoolBrowserHost().type, modal.type);
-  host.detach(); await tick();
-  assert.equal(f.learning.getSnapshot().authenticated, false);
-  assert.equal(f.schoolBrowser.getSnapshot().kind, 'pending');
-  assert.equal(f.calls.some(call => call.url.endsWith('/profile')), false);
-  f.beforeMove = () => {
-    if (f.cacheMoves.length) return;
-    assert.equal(f.learning.getSnapshot().authenticated, false, 'success waits for cookie saving');
-    assert.equal(f.calls.some(call => call.url.endsWith('/profile')), true);
-    assert.equal(host.SchoolBrowserHost().type, modal.type, 'cookie persistence stays inside the same modal');
-  };
-  lnt.resolve(); assert.equal(await login, true);
-  assert.deepEqual(f.cacheMoves, [cacheName, cacheName]);
+test('school login shows native progress during the first timetable request and finishes without a browser', async () => {
+  const f = fixture(), host = browserHost(f), gate = deferred();
+  f.handler = async url => url.endsWith('queryXspkjg.do') ? gate.promise : undefined;
+  const login = f.learning.login();
+  await authorize(f); await initialize(f); await tick();
+  assert.equal(f.schoolBrowser.getSnapshot(), null);
   assert.equal(f.learning.getSnapshot().authenticated, true);
+  assert.equal(f.learning.getSnapshot().loggingIn, true);
+  const modal = host.SchoolBrowserHost({ loginProgress: f.learning.getSnapshot().loginProgress });
+  assert.equal(modal.type, 'Modal');
+  assert.ok(!modal.props.children.props.request);
+  gate.resolve(response('https://jw.xmu.edu.cn' + timetablePaths[2], { success: true, pkjgList: [] }));
+  assert.equal(await login, true);
+  assert.equal(f.learning.getSnapshot().loggingIn, false);
+  assert.ok(f.learning.getSnapshot().schedule);
   assert.equal(host.SchoolBrowserHost(), null);
-  assert.deepEqual(states, ['authorize', 'pending', 'academic', 'pending', null]);
-  assert.deepEqual(host.disposed, ['stop', 'history', 'form', 'cache', 'stop', 'history', 'form', 'cache']);
+});
+
+test('manual login preparation can be cancelled before the school page opens', async () => {
+  const f = fixture(), host = browserHost(f);
+  f.prepareGate = deferred();
+  const login = f.learning.login(); await tick();
+  assert.equal(f.schoolBrowser.getSnapshot().kind, 'pending');
+  const modal = host.SchoolBrowserHost({ loginProgress: f.learning.getSnapshot().loginProgress });
+  assert.equal(modal.type, 'Modal');
+  modal.props.onRequestClose();
+  f.prepareGate.resolve();
+  assert.equal(await login, false);
+  assert.equal(f.schoolBrowser.getSnapshot(), null);
+  assert.equal(f.learning.getSnapshot().loginProgress, null);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.files.size, 0);
 });
 
 test('cancelling during token exchange or cookie capture cannot reopen the modal or publish late data', async () => {
@@ -2072,15 +2291,14 @@ test('timetable requests send the current term and own student number without a 
 test('school timetable reaches today, selected weeks and conflict details through the provider', async () => {
   const f = fixture(), app = pages(f);
   const morning = Date.parse('2026-11-16T07:30:00+08:00');
-  app.todoClock.now = morning;
-  app.todayClock.now = Date.parse('2026-11-15T23:55:00+08:00');
+  app.todoClock.now = Date.parse('2026-11-15T23:55:00+08:00');
   app.render();
   const weekday = 1;
   const row = { WID: 'school-row', BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室 101', JSXM: '张老师', XQ: weekday, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   f.handler = async url => url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'second-room', JASMC: '学校教室 102' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = app.loginButton('today').props.onPress();
-  app.todoClock.now = app.todayClock.now = morning;
+  app.todoClock.now = morning;
   await authorize(f); await initialize(f); assert.equal(await login, true);
   let context = app.render();
   assert.equal(context.state.load, 'empty');
@@ -2094,7 +2312,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const today = app.today();
   const carousel = app.find(today, props => props?.horizontal);
   assert.ok(carousel, 'the first timetable after login uses the new day');
-  const card = app.find(today, props => props?.label === '查看学校课程课程详情');
+  const card = app.find(today, props => props?.label === '查看学校课程课程详情，未发起签到');
   assert.ok(card, 'today displays school lessons even when there are no todos');
   const schoolBlock = app.find(today, props => props?.resource === 'jw' && props?.emptyTitle);
   assert.equal(schoolBlock.type(schoolBlock.props).props.title, undefined, 'the resource gate exposes school lessons');
@@ -2197,7 +2415,9 @@ test('history page entry, toolbar and pull context refresh history independently
   assert.equal(f.calls.length, 1); assert.match(f.calls[0].url, /rollcalls/);
   const scroll = app.find(tree, props => props?.value?.refresh);
   assert.ok(scroll, 'pull-to-refresh receives the same history-specific action');
+  const priorPulses = app.pulses;
   f.calls.length = 0; app.pull(scroll.props.value); await tick();
+  assert.equal(app.pulses, priorPulses + 1);
   assert.equal(f.calls.length, 1); assert.match(f.calls[0].url, /rollcalls/);
   f.calls.length = 0; app.render(); app.refreshButton().props.onPress(); await tick();
   assert.equal(f.calls.some(call => /\/course\/\d+\/student\//.test(call.url)), false);
@@ -2250,9 +2470,13 @@ test('every ordinary page header and pull callback uses the same setting-control
       .map((end_time, index) => ({ ...todo, id: index + 1, title: '学校待办' + (index + 1), end_time, type: '学校类型', is_locked: true }));
     f.handler = async url => url.includes('/todos') ? response(url, { todo_list: schoolTodos }) : undefined;
     for (const page of ['today', 'schedule', 'learning', 'profile']) for (const entry of ['header', 'pull']) {
-      app.render(); const start = f.calls.length;
+      app.render(); const start = f.calls.length, pulses = app.pulses;
       if (entry === 'header') app.refreshButton(page).props.onPress(); else app.pullToRefresh(page);
+      assert.equal(app.pulses, pulses + (entry === 'pull' ? 1 : 0), page + ':' + entry);
       assert.equal(f.learning.getSnapshot().refreshing, true, page + ':' + entry + ' starts the batch');
+      app.render(); const busyPulses = app.pulses;
+      assert.equal(app.pullToRefresh(page), false);
+      assert.equal(app.pulses, busyPulses);
       assert.equal(await f.learning.refresh(), true);
       assert.deepEqual(f.calls.slice(start).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths.filter(path => path !== '/api/activities/7'), ...(enabled ? (page === 'today' && entry === 'header' ? timetablePaths : [timetablePaths[2]]) : [])].sort(), page + ':' + entry);
       assert.equal(app.render().todos.length, 4);
@@ -2263,7 +2487,6 @@ test('every ordinary page header and pull callback uses the same setting-control
     const complete = app.find(pager.props.children(0), props => Array.isArray(props?.children) && props.children.length === 4 && props.children.every(child => child?.props?.todo));
     assert.deepEqual(complete.props.children.map(child => child.props.todo.title), ['学校待办3', '学校待办4', '学校待办2', '学校待办1']);
     assert.equal(complete.props.children[0].props.todo.type, '学校类型');
-    assert.equal(complete.props.children[0].props.todo.locked, true);
   }
 });
 
@@ -2302,7 +2525,7 @@ test('provider startup shows cache and refreshes once using the restored setting
 });
 
 test('failed reminder renewal shows the homepage status and profile login without losing cached data', async () => {
-  const f = await boundFixture(), app = pages(f);
+  const f = await boundFixture(learningFixture()), app = pages(f);
   await f.learning.restore();
   const before = f.learning.getSnapshot();
   const cached = f.files.get(cacheName);
@@ -2318,8 +2541,17 @@ test('failed reminder renewal shows the homepage status and profile login withou
   assert.strictEqual(data.todos, before.todos);
   assert.equal(f.files.get(cacheName), cached);
   assert.deepEqual(f.calls.map(({ url }) => url), [rollcallsUrl, lntRoot, casLogin]);
-  assert.ok(app.find(app.pageTree(app.today()), props => props?.children === '学校登录失效，请重新登录'));
+  for (const page of ['today', 'profile', 'lnt', 'jw']) {
+    const notice = app.loginButton(page);
+    assert.equal(notice.props.action, '学校统一登录');
+    assert.match(React.Children.toArray(notice.props.children).join(''), /学校登录失效，请重新登录.*已保留本机缓存/);
+  }
   assert.ok(app.loginButton('profile'));
+  f.failMove = true;
+  assert.equal(await f.learning.setSettings({ showWeekends: true }), false);
+  app.render();
+  const notice = app.loginButton('profile');
+  assert.match(React.Children.toArray(notice.props.children).join(''), /学校登录失效，请重新登录.*已保留本机缓存.*设置保存失败/);
 });
 
 
@@ -2331,6 +2563,11 @@ test('release debug settings show the account card choice without attendance con
   assert.deepEqual(context.state.rollcalls, []);
   const lab = app.lab();
   assert.ok(app.find(lab, props => props?.title === '账号卡片'));
+  assert.equal(app.find(lab, props => props?.title === '运行日志'), undefined);
+  const logEntry = app.find(app.settings(), props => props?.title === '运行日志');
+  assert.ok(logEntry);
+  logEntry.props.onPress();
+  assert.deepEqual(app.navigations.at(-1), ['push', '/runtime-logs']);
   assert.equal(app.find(lab, props => props?.title === '签到方式'), undefined);
   assert.equal(app.find(lab, props => props?.label === '体验所选签到'), undefined);
 });
@@ -2338,7 +2575,7 @@ test('release debug settings show the account card choice without attendance con
 
 test('today renders school course cards by starting section', async () => {
   const f = fixture(), app = pages(f);
-  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T07:30:00+08:00');
+  app.todoClock.now = Date.parse('2026-11-16T07:30:00+08:00');
   app.render();
   const weekday = 1;
   const rows = [
@@ -2361,7 +2598,7 @@ test('today shows the same empty card with no classes today or no timetable', as
     const f = fixture(new Map([[cacheName, cacheEnvelope(learning)]]));
     await f.learning.restore();
     const app = pages(f);
-    app.todoClock.now = app.todayClock.now = monday;
+    app.todoClock.now = monday;
     const context = app.render();
     assert.equal(context.data.schedule?.rows.length ?? null, rows?.length ?? null, scenario);
     if (rows?.length) assert.equal(context.timetable.sessionsForWeek(8).length, 1, scenario);
@@ -2376,9 +2613,9 @@ test('today shows the same empty card with no classes today or no timetable', as
   }
 });
 
-test('today keeps the initial lesson until an ordinary refresh, then uses the cached timetable', async () => {
+test('today keeps the initial lesson until refresh and retains the last lesson after it ends', async () => {
   const f = fixture(), app = pages(f);
-  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T09:30:00+08:00');
+  app.todoClock.now = Date.parse('2026-11-16T09:30:00+08:00');
   app.render();
   const times = [['0800', '0940'], ['1010', '1150']];
   const rows = times.map(([start, end], index) => ({ WID: 'today-' + index, BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室', JSXM: '张老师', XQ: 1, KSJCDM: index + 1, JSJCDM: index + 1, KSSJ: start, JSSJ: end, ZCMC: '8周', JCFADM: 'a' }));
@@ -2395,13 +2632,11 @@ test('today keeps the initial lesson until an ordinary refresh, then uses the ca
   assert.equal(scrolls.at(-1).animated, false);
   const leave = app.focusToday();
   const initialScrolls = scrolls.length;
-  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T09:45:00+08:00');
-  app.todayClock.timer?.callback();
+  app.todoClock.now = Date.parse('2026-11-16T09:45:00+08:00');
   carousel();
   assert.equal(scrolls.at(-1).x, 0, 'time passing does not advance the initial card');
   leave(); app.focusToday();
-  app.todoClock.listener('active');
-  app.todayClock.listener?.('active');
+  app.todoClock.listener?.('active');
   app.render(); carousel();
   assert.equal(scrolls.at(-1).x, 0, 'tab re-entry and foreground return keep the card');
   assert.equal(scrolls.length, initialScrolls, 'returning to the tab leaves horizontal browsing where it was');
@@ -2415,15 +2650,19 @@ test('today keeps the initial lesson until an ordinary refresh, then uses the ca
   cards.props.onLayout({ nativeEvent: { layout: { width: 700 } } });
   cards = carousel(); cards.props.onContentSizeChange();
   assert.equal(cards.props.contentContainerStyle.paddingHorizontal, 200, 'the selected card also centers in a wide viewport');
-  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T11:50:00+08:00');
+  const callsBeforeEnd = f.calls.length;
+  app.todoClock.now = Date.parse('2026-11-16T11:50:00+08:00');
+  app.todoClock.listener?.('active');
+  app.render();
+  assert.ok(carousel(), 'the last lesson remains after it ends');
+  assert.equal(scrolls.at(-1).x, 312);
+  assert.equal(f.calls.length, callsBeforeEnd, 'the end of the day does not query school services');
   app.pullToRefresh('profile');
   assert.equal(f.learning.getSnapshot().refreshing, true);
   assert.equal(await f.learning.refresh(), true);
   app.render();
-  const courseBlock = app.find(app.today(), props => props?.resource === 'jw' && props?.emptyTitle);
-  const empty = app.find(courseBlock.type(courseBlock.props), props => props?.title === '今天没有课程');
-  assert.ok(empty, 'refresh after the last lesson displays the empty card');
-  assert.equal(carousel(), undefined);
+  assert.ok(carousel(), 'refresh after the last lesson retains the last card');
+  assert.equal(scrolls.at(-1).x, 312);
   const todayHistoryPath = '/api/course/3/student/42/rollcalls';
   assert.deepEqual(f.calls.slice(requests).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, todayHistoryPath, ...ordinaryPaths, todayHistoryPath].sort());
 });
@@ -2434,7 +2673,7 @@ test('closing a successful attendance updates the school course selection and hi
   const rows = [row, { ...row, WID: 'next', KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150' }];
   const f = await boundFixture(learningFixture({ schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows }, scheduleAt: monday }));
   const app = pages(f);
-  app.todoClock.now = app.todayClock.now = monday;
+  app.todoClock.now = monday;
   f.handler = async url => url === rollcallsUrl ? response(url, { rollcalls: [{ rollcall_id: 81, course_id: 3, course_title: '测试签到', is_number: true }] }) : undefined;
   await f.learning.restore(); assert.equal(await f.learning.refresh(), true);
   const context = app.render();
@@ -2447,32 +2686,32 @@ test('closing a successful attendance updates the school course selection and hi
   assert.ok(app.attendanceEntry('测试签到'));
   f.schoolDevice.answerNumber = async () => ({ result: 'success', message: '学校已确认' });
   assert.equal((await context.submitNumber('81', '0007')).result, 'success');
-  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-16T09:45:00+08:00');
-  assert.strictEqual(app.render().homeRefreshAt, context.homeRefreshAt);
+  app.todoClock.now = Date.parse('2026-11-16T09:45:00+08:00');
+  assert.strictEqual(app.render().todayDate, context.todayDate);
   f.handler = async url => url.includes('/api/course/3/student/42/rollcalls') ? response(url, { rollcalls: [{ rollcall_id: 81, rollcall_time: '2026-11-16T09:15:00+08:00', title: '本人签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true }] }) : undefined;
   const requestCount = f.calls.length;
   app.render().dispatch({ type: 'attendance-dismissed', ids: ['81'] });
   assert.equal(f.learning.getSnapshot().refreshing, true);
   assert.equal(await f.learning.refresh(), true);
   const refreshed = app.render();
-  assert.equal(refreshed.homeRefreshAt.getTime(), app.todoClock.now);
+  assert.equal(refreshed.todayDate.getTime(), app.todoClock.now);
   assert.equal(app.today().props.title, '11月16日 · 星期一');
   const cards = React.Children.toArray(carousel().props.children);
   assert.equal(scrolls.at(-1).x, 312);
-  assert.deepEqual(cards.map(card => card.props.children.props.attended), [true, false]);
+  assert.deepEqual(cards.map(card => card.props.children.props.attendance), ['signed', 'not-started']);
   assert.equal(app.attendanceEntry('测试签到'), undefined);
   refreshed.dispatch({ type: 'attendance-dismissed', ids: ['81'] }); await tick();
-  assert.strictEqual(app.render().homeRefreshAt, refreshed.homeRefreshAt);
+  assert.strictEqual(app.render().todayDate, refreshed.todayDate);
   assert.deepEqual(f.calls.slice(requestCount).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, '/api/course/3/student/42/rollcalls'].sort());
 });
 
-test('today reuses its timetable across rollcall changes and keeps the course card across weeks until refresh', async () => {
+test('today reuses its timetable and changes school date only on refresh', async () => {
   const monday = Date.parse('2026-11-16T09:30:00+08:00');
   const row = { WID: 'monday', BJDM: '001-A', KCMC: '周一课程', JASMC: '教室', JSXM: '张老师', XQ: 1, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   const learning = learningFixture({ todosAt: monday,
     schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows: [row] }, scheduleAt: monday });
   const f = await boundFixture(learning), app = pages(f);
-  app.todoClock.now = app.todayClock.now = monday;
+  app.todoClock.now = monday;
   f.handler = async url => url.includes('/api/course/3/student/42/rollcalls') ? response(url, { rollcalls: [{ rollcall_id: 81, rollcall_time: '2026-11-16T09:15:00+08:00', title: '本人签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true }] }) : undefined;
   app.render(); app.runStartupEffects(); await tick(); await f.learning.refresh(); app.render();
   const timetable = app.render().timetable;
@@ -2492,45 +2731,114 @@ test('today reuses its timetable across rollcall changes and keeps the course ca
   assert.equal(app.derivations.timetable, builds, 'a rollcall-only update does not rebuild the timetable');
   const requests = f.calls.length;
 
-  app.todoClock.now = app.todayClock.now = Date.parse('2026-11-24T09:00:00+08:00');
-  app.todoClock.listener('active');
-  assert.equal(app.render().timetable.currentWeek, 9);
+  app.todoClock.now = Date.parse('2026-11-24T09:00:00+08:00');
+  app.todoClock.listener?.('active');
+  assert.strictEqual(app.render().timetable, timetable);
   const resumed = app.today();
-  assert.equal(resumed.props.title, '11月24日 · 星期二');
-  const courseCard = app.find(carousel(resumed), props => props?.label === '查看周一课程课程详情');
-  assert.ok(courseCard);
-  assert.equal(courseCard.props.children.props.attended, false);
-  carousel(resumed).props.onContentSizeChange(400, 218);
-  courseCard.props.onPress();
-  assert.equal(app.navigations.at(-1)[1].params.week, 8);
-  assert.deepEqual(scrolls, [], 'the date change does not recenter the carousel');
+  assert.equal(resumed.props.title, '11月16日 · 星期一');
+  assert.ok(carousel(resumed), 'foreground return does not change the displayed day');
   assert.equal(f.calls.length, requests);
+  app.refreshButton('today').props.onPress();
   assert.equal(await f.learning.refresh(), true);
-  app.render();
-  assert.equal(carousel(app.today()), undefined);
+  assert.equal(app.render().timetable.currentWeek, 9);
+  const refreshed = app.today();
+  assert.equal(refreshed.props.title, '11月24日 · 星期二');
+  assert.equal(carousel(refreshed), undefined);
+  assert.ok(app.find(refreshed, props => props?.title === '今天没有课程'));
 });
 
-test('today title updates at school midnight without waiting for device midnight', () => {
+test('today selects the next day lessons once and preserves the carousel between refreshes', async () => {
+  const monday = Date.parse('2026-11-16T09:30:00+08:00');
+  const row = { WID: 'monday', BJDM: '001-A', KCMC: '周一课程', JASMC: '教室', JSXM: '张老师', XQ: 1, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  const rows = [row, { ...row, WID: 'tuesday', KCMC: '周二课程', XQ: 2 }, { ...row, WID: 'tuesday-next', KCMC: '周二第二节', XQ: 2, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150' }];
+  const f = await boundFixture(learningFixture({ schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows }, scheduleAt: monday }));
+  const app = pages(f);
+  app.todoClock.now = monday;
+  app.render(); app.runStartupEffects(); await tick(); await f.learning.refresh(); app.render();
+  const carousel = () => app.find(app.today(), props => props?.horizontal);
+  const scrolls = [];
+  carousel().props.ref.current = { scrollTo: value => scrolls.push(value) };
+  const requests = f.calls.length;
+  app.todoClock.now = Date.parse('2026-11-17T09:00:00+08:00');
+  app.todoClock.listener?.('active'); app.render();
+  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  assert.equal(f.calls.length, requests);
+  app.refreshButton('today').props.onPress();
+  assert.equal(await f.learning.refresh(), true);
+  app.render();
+  assert.equal(app.today().props.title, '11月17日 · 星期二');
+  const cards = React.Children.toArray(carousel().props.children);
+  assert.deepEqual(cards.map(card => card.props.children.props.session.day), [1, 1]);
+  assert.equal(scrolls.at(-1).x, 0);
+  scrolls.length = 0;
+  const refreshedRequests = f.calls.length;
+  app.todoClock.now = Date.parse('2026-11-17T10:30:00+08:00');
+  app.todoClock.listener?.('active'); app.render(); carousel();
+  assert.deepEqual(scrolls, [], 'same-day resume preserves the selection');
+  assert.equal(f.calls.length, refreshedRequests);
+});
+
+test('untimed pending activities belong to their confirmed school read date', async () => {
+  const monday = Date.parse('2026-11-16T09:30:00+08:00');
+  const tuesday = Date.parse('2026-11-17T09:00:00+08:00');
+  const row = { WID: 'monday', BJDM: '001-A', KCMC: '同一课程', JASMC: '教室', JSXM: '张老师', XQ: 1, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  const rows = [row, { ...row, WID: 'tuesday', XQ: 2 }];
+  for (const usePolling of [false, true]) {
+    const schedule = { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows };
+    const f = await boundFixture(learningFixture({ todosAt: monday, schedule, scheduleAt: monday }));
+    let polling = false;
+    f.learning = createLearning(f.schoolDevice, () => f.learningNow(), () => polling);
+    const app = pages(f);
+    app.todoClock.now = monday;
+    const pending = { rollcall_id: 81, course_id: 3, course_title: '测试签到', is_number: true };
+    f.handler = async url => url === rollcallsUrl ? response(url, { rollcalls: [pending] }) : undefined;
+    await f.learning.restore(); assert.equal(await f.learning.refresh(), true);
+    app.render(); app.runStartupEffects(); await tick(); await f.learning.refresh(); app.render();
+    const status = () => app.find(app.today(), props => props?.session?.courseId === '3').props.attendance;
+    assert.equal(status(), 'not-signed');
+    assert.equal(f.learning.getSnapshot().rollcallsAt, monday);
+    app.todoClock.now = tuesday;
+    app.todoClock.listener?.('active'); app.render();
+    assert.equal(app.today().props.title, '11月16日 · 星期一');
+    assert.equal(status(), 'not-signed');
+    const before = f.calls.length;
+    polling = usePolling;
+    assert.equal(await f.learning.refresh(), true); app.render();
+    if (usePolling) {
+      assert.equal(status(), 'not-started', 'a batch reusing old activities cannot make them current');
+      assert.equal(f.learning.getSnapshot().rollcallsAt, monday);
+      assert.ok(!f.calls.slice(before).some(call => call.url === rollcallsUrl));
+      await f.learning.refreshPendingRollcalls(recoveryAccount, new AbortController().signal, () => true); app.render();
+    }
+    assert.equal(status(), 'not-signed');
+    assert.equal(f.learning.getSnapshot().rollcallsAt, tuesday);
+    const reopened = createLearning(f.schoolDevice, () => tuesday);
+    await reopened.restore();
+    assert.equal(reopened.getSnapshot().rollcallsAt, tuesday);
+  }
+});
+
+test('today title does not schedule a midnight update or change on foreground return', () => {
   const app = pages(fixture());
   app.todoClock.now = Date.parse('2026-11-15T23:59:59+08:00');
   app.render();
   const cleanups = app.runStartupEffects();
   assert.equal(app.today().props.title, '11月15日 · 星期日');
-  assert.equal(app.todoClock.timer.delay, 1000);
+  assert.equal(app.todoClock.timer, null);
   app.todoClock.now += 1000;
-  app.todoClock.timer.callback();
+  app.todoClock.listener?.('active');
   app.render();
-  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  assert.equal(app.today().props.title, '11月15日 · 星期日');
   cleanups.forEach(cleanup => { if (typeof cleanup === 'function') cleanup(); });
 });
 
-test('shared todo dates update at midnight and resume; missing deadlines leave no placeholder or separator', async () => {
+test('shared todo dates change only with the ordinary refresh; missing deadlines leave no placeholder or separator', async () => {
   const items = [
     { ...todo, id: 1, end_time: '2026-11-17T10:00:00Z' },
     { ...todo, id: 2, end_time: '2026-11-18T00:05:00Z' },
     { ...todo, id: 3, end_time: null },
   ];
-  const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture({ todos: items }))]]));
+  const f = await boundFixture(learningFixture({ todos: items }));
   await f.learning.restore();
   f.handler = async url => url.includes('/todos') ? response(url, { todo_list: items }) : undefined;
   const app = pages(f);
@@ -2552,16 +2860,17 @@ test('shared todo dates update at midnight and resume; missing deadlines leave n
   }
   const cleanups = app.runStartupEffects();
   await f.learning.refresh();
+  app.render();
   const requests = f.calls.length;
-  assert.equal(app.todoClock.timer.delay, 1000);
   app.todoClock.now = Date.parse('2026-11-16T00:00:00+08:00');
-  app.todoClock.timer.callback();
-  assert.deepEqual(app.render().todos.map(item => item.deadline), ['明天 18:00', '后天 08:05', null]);
-  assert.equal(app.todoClock.timer.delay, 86_400_000);
+  assert.deepEqual(app.render().todos.map(item => item.deadline), ['后天 18:00', '11月18日 08:05', null]);
   app.todoClock.now = Date.parse('2026-11-17T09:00:00+08:00');
-  app.todoClock.listener('active');
-  assert.deepEqual(app.render().todos.map(item => item.deadline), ['今天 18:00', '明天 08:05', null]);
+  app.todoClock.listener?.('active');
+  assert.deepEqual(app.render().todos.map(item => item.deadline), ['后天 18:00', '11月18日 08:05', null]);
   assert.equal(f.calls.length, requests, 'date changes never query school services');
+  app.refreshButton('today').props.onPress();
+  assert.equal(await f.learning.refresh(), true);
+  assert.deepEqual(app.render().todos.map(item => item.deadline), ['今天 18:00', '明天 08:05', null]);
   assert.deepEqual(f.learning.getSnapshot().todos, items, 'display changes leave raw dates and order intact');
   cleanups.forEach(cleanup => { if (typeof cleanup === 'function') cleanup(); });
   assert.equal(app.todoClock.timer, null);

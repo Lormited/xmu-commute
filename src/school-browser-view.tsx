@@ -44,9 +44,9 @@ function LoginPage({ request }: { request: BrowserRequest }) {
       }}
     />;
 }
-export function SchoolBrowserHost() {
+export function SchoolBrowserHost({ loginProgress = null }: { loginProgress?: string | null } = {}) {
   const request = useSyncExternalStore(schoolBrowser.subscribe, schoolBrowser.getSnapshot, schoolBrowser.getSnapshot);
-  return request ? <Modal visible animationType="none" onRequestClose={() => schoolBrowser.cancel()}>
-    {request.kind === 'pending' ? <LoginProgress /> : <LoginPage key={request.url} request={request} />}
+  return request || loginProgress ? <Modal visible animationType="none" onRequestClose={() => schoolBrowser.cancel()}>
+    {!request || request.kind === 'pending' ? <LoginProgress label={loginProgress ?? undefined} /> : <LoginPage key={request.url} request={request} />}
   </Modal> : null;
 }

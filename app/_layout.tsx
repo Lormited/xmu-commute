@@ -55,7 +55,7 @@ function Navigation() {
 }
 function AppContent() {
   const { real, data } = useDemo();
-  return <VersionUpdateProvider automatic={real && data.ready ? data.autoCheckUpdates : undefined}><Navigation /><SchoolBrowserHost /><AttendanceNotificationBridge /></VersionUpdateProvider>;
+  return <VersionUpdateProvider automatic={real && data.ready ? data.autoCheckUpdates : undefined}><Navigation /><SchoolBrowserHost loginProgress={real ? data.loginProgress : null} /><AttendanceNotificationBridge /></VersionUpdateProvider>;
 }
 export default function Layout() {
   const [fontsReady, fontError] = useFonts(Ionicons.font);

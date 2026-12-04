@@ -4,6 +4,7 @@ import { router, useRootNavigationState } from 'expo-router';
 import type { NotificationResponse } from 'expo-notifications';
 import { useDemo } from './demo-context';
 import { schoolLearning } from './school-reminder-device';
+import { logRuntime } from './runtime-logger';
 
 export function AttendanceNotificationBridge() {
   const { data: { ready } } = useDemo();
@@ -14,6 +15,8 @@ export function AttendanceNotificationBridge() {
     let subscription: { remove(): void } | undefined;
     void import('expo-notifications').then(api => {
       if (!active) return;
+      // Current attendance reminders are posted directly by the native job.
+      void api.cancelAllScheduledNotificationsAsync().catch(error => { void logRuntime('notification', 'failed', error); });
       const seen = new Set<string>();
       function handle(response: NotificationResponse | null) {
         if (!active || response?.actionIdentifier !== api.DEFAULT_ACTION_IDENTIFIER) return;

@@ -17,6 +17,22 @@ const validStudentNumber = (value: unknown): value is string => typeof value ===
 const cache = () => new File(Paths.document, 'school-learning.json');
 const temporary = () => new File(Paths.document, 'school-learning.tmp');
 const logoutMarker = () => new File(Paths.document, 'school-logout');
+function clearAccountReminderFiles(id: number) {
+  for (const suffix of ['tmp', 'json']) {
+    const file = new File(Paths.document, `school-reminders-${id}.${suffix}`);
+    if (file.exists) file.delete();
+  }
+}
+function clearUnownedReminderFiles(accounts: Account[] = []) {
+  const owners = new Set(accounts.map(account => account.lntId));
+  let failed = false;
+  for (const file of Paths.document.list()) {
+    const match = /^school-reminders(?:-([1-9]\d*))?\.(?:json|tmp)$/.exec(file.name);
+    if (!(file instanceof File) || !match || owners.has(Number(match[1]))) continue;
+    try { file.delete(); } catch { failed = true; }
+  }
+  if (failed) throw fail('CLEANUP_FAILED');
+}
 const requestTimeout = 30000;
 const academicProfileUrl = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/initXsxx.do?XH=';
 const endpoints = {
@@ -62,7 +78,7 @@ function boundSession(version: number, account?: Account) {
   if (account) assertLntAccount(account, active.account);
   return active;
 }
-function request(url: string, version: number, init: RequestInit = {}, jar?: CookieJar, signal?: AbortSignal, binary = false) {
+function request(url: string, version: number, init: RequestInit = {}, jar?: CookieJar, signal?: AbortSignal, binary = false, readOnly = false) {
   check(version, signal);
   const target = schoolHttpUrl(url);
   const controller = new AbortController();
@@ -70,30 +86,37 @@ function request(url: string, version: number, init: RequestInit = {}, jar?: Coo
   signal?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, requestTimeout);
   const started = Date.now();
-  const task = (async () => {
-    try {
-      const { fetch } = await import('expo/fetch');
-      check(version, signal);
-      const headers = new Headers(init.headers);
-      const cookie = jar?.getCookieStringSync(target.href);
-      if (cookie) headers.set('Cookie', cookie);
-      const response = await fetch(target.href, { ...init, headers, credentials: 'omit', redirect: 'manual', signal: controller.signal });
-      const bytes = binary && response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : undefined;
-      const text = bytes ? '' : await response.text();
-      check(version, signal);
-      if (controller.signal.aborted) throw fail('TIMEOUT');
-      if (schoolHttpUrl(response.url).href !== target.href) throw fail('INVALID_RESPONSE');
-      return { text, bytes, contentType: response.headers.get('content-type') ?? '', httpStatus: response.status,
-        location: response.headers.get('location'), headers: response._rawHeaders } satisfies SchoolResponse;
-    } catch (error) {
-      check(version, signal);
-      if ((error as { code?: string } | null)?.code === 'INVALID_RESPONSE') throw error;
-      throw fail(controller.signal.aborted ? 'TIMEOUT' : 'NETWORK');
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-    }
+  let httpStatus: number | undefined;
+  let stopWaiting: (() => void) | undefined;
+  const interrupted = readOnly ? new Promise<never>((_, reject) => {
+    stopWaiting = () => reject(fail('TIMEOUT'));
+    controller.signal.addEventListener('abort', stopWaiting, { once: true });
+  }) : null;
+  const transport = (async () => {
+    const { fetch } = await import('expo/fetch');
+    check(version, controller.signal);
+    const headers = new Headers(init.headers);
+    const cookie = jar?.getCookieStringSync(target.href);
+    if (cookie) headers.set('Cookie', cookie);
+    const response = await fetch(target.href, { ...init, headers, credentials: 'omit', redirect: 'manual', signal: controller.signal });
+    httpStatus = response.status;
+    if (readOnly) check(version, controller.signal);
+    const bytes = binary && response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : undefined;
+    const text = bytes ? '' : await response.text();
+    check(version, controller.signal);
+    if (schoolHttpUrl(response.url).href !== target.href) throw fail('INVALID_RESPONSE');
+    return { text, bytes, contentType: response.headers.get('content-type') ?? '', httpStatus: response.status,
+      location: response.headers.get('location'), headers: response._rawHeaders } satisfies SchoolResponse;
   })();
+  const task = (interrupted ? Promise.race([transport, interrupted]) : transport).catch(error => {
+    check(version, signal);
+    if ((error as { code?: string } | null)?.code === 'INVALID_RESPONSE') throw error;
+    throw fail(controller.signal.aborted ? 'TIMEOUT' : 'NETWORK', httpStatus);
+  }).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    if (stopWaiting) controller.signal.removeEventListener('abort', stopWaiting);
+  });
   requests.set(controller, task);
   if (init.method === 'PUT') writes.add(task);
   const finished = () => { requests.delete(controller); writes.delete(task); };
@@ -113,8 +136,7 @@ function isLoginRedirect(url: string, response: SchoolResponse) {
 }
 function schoolResult(url: string, response: SchoolResponse, write = false) {
   const { httpStatus } = response;
-  if (httpStatus === 401 || isLoginRedirect(url, response) || (redirects.has(httpStatus) && new URL(url).hostname === 'jw.xmu.edu.cn')
-    || httpStatus === 403 && new URL(url).hostname === 'jw.xmu.edu.cn') throw fail('AUTH_REQUIRED', httpStatus);
+  if (httpStatus === 401 || isLoginRedirect(url, response)) throw fail('AUTH_REQUIRED', httpStatus);
   if (httpStatus !== 200 && (!write || redirects.has(httpStatus))) throw fail('HTTP_ERROR', httpStatus);
   return response;
 }
@@ -126,6 +148,7 @@ async function persistSession(session: BoundSession, version: number,
       const previous = cache.accounts.find(entry => entry.account.lntId === account.lntId);
       if (!login && (!previous || cache.selectedId !== account.lntId)) throw fail('AUTH_REQUIRED');
       if (previous) assertLntAccount(previous.account, account);
+      else if (login) clearAccountReminderFiles(account.lntId);
       const entry = { account, learning: previous?.learning ? { ...previous.learning, account } : null, session: { account, cookies: jar.serializeSync() } };
       return { ...cache, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
     }, version, signal, beforeCommit);
@@ -230,7 +253,7 @@ async function query(url: string, version: number, init: RequestInit, account?: 
   const pending = recovering;
   if (pending) await waitForRecovery(pending.result, version, signal);
   const session = boundSession(version, account);
-  const response = await request(url, version, init, session.jar, signal, binary);
+  const response = await request(url, version, init, session.jar, signal, binary, true);
   check(version, signal);
   const lnt = new URL(url).origin === lntOrigin;
   const expired = response.httpStatus === 401 || isLoginRedirect(url, response);
@@ -241,8 +264,7 @@ async function query(url: string, version: number, init: RequestInit, account?: 
     return query(url, version, init, account, false, signal, binary);
   }
   schoolResult(url, response);
-  if (lnt && response.contentType.includes('html')) throw fail('INVALID_RESPONSE');
-  if (binary && (!response.bytes || response.contentType.includes('json'))) throw fail('INVALID_RESPONSE');
+  if (binary && (!response.bytes || response.contentType.includes('json') || response.contentType.includes('html'))) throw fail('INVALID_RESPONSE');
   const data = binary ? response.bytes : jsonResponse(response);
   if (session.recovery) await waitForRecovery(session.recovery, version, signal);
   if (active === session && !session.recovery && setSchoolCookies(session.jar, url, response.headers)) {
@@ -299,7 +321,7 @@ async function read(action: Parameters<SchoolDevice['read']>[0], params?: Parame
   } : { headers: { Accept: 'application/json' } }, account, true, signal);
 }
 function jsonResponse(response: { contentType: string; text: string }): unknown {
-  if (!response.contentType.includes('json')) throw fail(response.contentType.includes('html') ? 'AUTH_REQUIRED' : 'INVALID_RESPONSE');
+  if (!response.contentType.includes('json')) throw fail('INVALID_RESPONSE');
   try { return JSON.parse(response.text); } catch { throw fail('INVALID_RESPONSE'); }
 }
 async function authenticate(version: number) {
@@ -374,8 +396,6 @@ async function authenticate(version: number) {
       ...(Number.isSafeInteger(nativeCode) ? { nativeCode } : {}) };
     if (code !== 'CANCELLED') console.warn('[school-login]', diagnostic);
     throw Object.assign(Error(code), { ...diagnostic, loginStage: stage });
-  } finally {
-    schoolBrowser.close();
   }
 }
 type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null };
@@ -441,8 +461,8 @@ function persistCache(update: (previous: LocalCache) => LocalCache, version: num
 function stopSession() {
   generation++;
   recovering?.abort();
-  schoolBrowser.close();
   for (const controller of requests.keys()) controller.abort();
+  return schoolBrowser.close();
 }
 function clear(): Promise<void> {
   if (clearing) return clearing;
@@ -452,9 +472,9 @@ function clear(): Promise<void> {
   sessionFailure = 'AUTH_REQUIRED';
   const recovery = recovering;
   recovery?.abort();
-  schoolBrowser.close();
+  const browserClosed = schoolBrowser.close();
   for (const controller of requests.keys()) controller.abort();
-  const pending = [...requests.values(), authenticating, recovery?.drain, persistence];
+  const pending = [...requests.values(), authenticating, recovery?.drain, persistence, browserClosed];
   clearing = (async () => {
     const marker = logoutMarker();
     // An interrupted logout must never restore the previous account on the next launch.
@@ -463,6 +483,7 @@ function clear(): Promise<void> {
     const results = await Promise.allSettled([
       (async () => {
         for (const file of [cache(), temporary()]) if (file.exists) file.delete();
+        clearUnownedReminderFiles();
       })(),
       // shortcut: Site storage and HTTP auth data are not covered; revisit library support if full erasure is required.
       import('@preeternal/react-native-cookie-manager').then(({ default: cookies }) => cookies.clearAllStores()),
@@ -503,9 +524,15 @@ export const schoolDevice: SchoolDevice = {
     const version = generation;
     await persistence;
     const data = await readCache();
+    check(version);
+    let reminderCleanupFailed = false;
+    try { clearUnownedReminderFiles(data.accounts.map(entry => entry.account)); }
+    catch (error) {
+      reminderCleanupFailed = true;
+      void logRuntime('cache-clear', 'failed', error);
+    }
     const entry = selectedEntry(data);
     const session = entry?.session;
-    check(version);
     if (!restored && !authenticating) {
       if (session) {
         try { active = { account: session.account, jar: schoolJarFrom(session.cookies) }; }
@@ -513,7 +540,7 @@ export const schoolDevice: SchoolDevice = {
       }
       restored = true;
     }
-    return { learning: entry?.learning ?? null, account: active?.account ?? null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings };
+    return { learning: entry?.learning ?? null, account: active?.account ?? null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
   },
   async save(learning) {
     await persistCache(previous => {
@@ -530,9 +557,11 @@ export const schoolDevice: SchoolDevice = {
     return saved.settings;
   },
   async select(id) {
-    stopSession();
+    const browserClosed = stopSession();
     const version = generation;
-    await Promise.allSettled([recovering?.drain, persistence, ...requests.values()]);
+    await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
+    const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
+    if (!await cookies.clearAllStores()) throw fail('COOKIE_STORAGE');
     await persistCache(previous => {
       if (!previous.accounts.some(entry => entry.account.lntId === id)) throw fail('AUTH_REQUIRED');
       return { ...previous, selectedId: id };
@@ -541,16 +570,14 @@ export const schoolDevice: SchoolDevice = {
     return schoolDevice.load();
   },
   async remove(id) {
-    const current = (await readCache()).selectedId === id;
-    if (current) {
-      stopSession();
-      await Promise.allSettled([recovering?.drain, persistence, ...requests.values()]);
-      const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
-      if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
-    }
-    await persistCache(previous => ({ ...previous, selectedId: previous.selectedId === id ? null : previous.selectedId,
+    if ((await readCache()).selectedId !== id) throw fail('AUTH_REQUIRED');
+    const browserClosed = stopSession();
+    await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
+    const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
+    if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
+    await persistCache(previous => ({ ...previous, selectedId: null,
       accounts: previous.accounts.filter(entry => entry.account.lntId !== id) }), generation);
-    if (current) { active = null; restored = false; sessionFailure = 'AUTH_REQUIRED'; }
+    active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
     return schoolDevice.load();
   },
   clear: () => trackRuntime('cache-clear', clear), read,
@@ -574,12 +601,13 @@ export const schoolDevice: SchoolDevice = {
       const recovery = recovering;
       if (recovery?.signal.aborted) throw fail('SESSION_DRAINING');
       const version = ++generation;
+      const browserReady = schoolBrowser.prepare();
       recovery?.abort();
       for (const controller of requests.keys()) controller.abort();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          Promise.allSettled([recovery?.drain, persistence, ...requests.values()]),
+          Promise.allSettled([browserReady, recovery?.drain, persistence, ...requests.values()]),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(fail('SESSION_DRAINING')), requestTimeout); }),
         ]);
       } finally { clearTimeout(timer); }
@@ -587,7 +615,7 @@ export const schoolDevice: SchoolDevice = {
       const binding = await authenticate(version);
       check(version);
       return binding;
-    }).finally(() => { authenticating = null; });
+    }).finally(() => { schoolBrowser.close(); authenticating = null; });
     return authenticating;
   },
 };

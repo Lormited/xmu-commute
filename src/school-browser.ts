@@ -17,24 +17,22 @@ export function createSchoolBrowser(onCancel?: () => void) {
   let request: BrowserState | null = null;
   let result: { resolve(value: string): void; reject(error: Error): void } | null = null;
   let mounted: BrowserRequest | null = null;
-  let afterUnmount: (() => void) | null = null;
+  let unmounted: Promise<void> | null = null;
   let committing = false;
   const listeners = new Set<() => void>();
   const error = (code: string) => Object.assign(Error(code), { code });
   function finish(expected: BrowserState, value = '', code?: string, detail?: BrowserFailure) {
     if (request !== expected) return;
     const pending = result;
-    // Keep the modal open while each completed WebView is disposed and API work continues.
     request = code ? null : { kind: 'pending' }; result = null;
     const settle = () => { if (code) pending?.reject(Object.assign(error(code), detail)); else pending?.resolve(value); };
-    const waitForUnmount = mounted === expected;
-    if (waitForUnmount) afterUnmount = settle;
+    const waitForUnmount = mounted === expected ? unmounted : null;
     listeners.forEach(listener => listener());
-    if (!waitForUnmount) settle();
+    if (waitForUnmount) void waitForUnmount.then(settle); else settle();
   }
   function start(page: BrowserRequest) {
     const { url, kind } = page;
-    if (committing || (request && request.kind !== 'pending') || afterUnmount) return Promise.reject(error('BUSY'));
+    if (committing || (request && request.kind !== 'pending') || mounted) return Promise.reject(error('BUSY'));
     if (!schoolUrl(url)) return Promise.reject(error('UNTRUSTED_LINK'));
     if (kind === 'authorize') {
       const auth = new URL(url);
@@ -49,19 +47,27 @@ export function createSchoolBrowser(onCancel?: () => void) {
   }
   function close() {
     committing = false;
+    const waiting = unmounted;
     if (request) finish(request, '', 'CANCELLED');
+    return waiting ?? Promise.resolve();
   }
   return {
     getSnapshot: () => request,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    prepare() {
+      const waiting = close();
+      request = { kind: 'pending' };
+      listeners.forEach(listener => listener());
+      return waiting;
+    },
     attach(expected: BrowserRequest) {
+      if (request !== expected) return () => {};
       mounted = expected;
+      let resolve!: () => void;
+      unmounted = new Promise<void>(done => { resolve = done; });
       return () => {
-        if (mounted !== expected) return;
-        mounted = null;
-        const settle = afterUnmount;
-        afterUnmount = null;
-        if (settle) settle();
+        if (mounted === expected) { mounted = null; unmounted = null; }
+        resolve();
       };
     },
     authenticate: (url: string) => start({ url, kind: 'authorize' }),

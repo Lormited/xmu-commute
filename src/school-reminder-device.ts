@@ -22,7 +22,7 @@ const channelId = 'school-attendance';
 const pollInterval = 60_000;
 const job = Platform.OS === 'android' ? requireOptionalNativeModule<NativeJob>('SchoolReminderJob') : null;
 export const schoolRemindersAvailable = !!job;
-export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, clearSchoolReminders);
+export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders);
 const file = (id: number) => new File(Paths.document, `school-reminders-${id}.json`);
 const temporaryFile = (id: number) => new File(Paths.document, `school-reminders-${id}.tmp`);
 const notifications = () => import('expo-notifications');
@@ -124,14 +124,13 @@ export async function setSchoolReminders(enabled: boolean) {
   return true;
 }
 
-export function clearSchoolReminders(id: number) {
+export function stopSchoolReminders(id: number) {
   if (schoolLearning.getSnapshot().account?.lntId === id) {
     running?.stop();
     void job?.cancel().catch(error => { void logRuntime('background-job-work', 'failed', error); });
   }
   return serialize(async () => {
     await dismissAttendanceNotices(accountId => accountId === id);
-    for (const saved of [file(id), temporaryFile(id)]) if (saved.exists) saved.delete();
   });
 }
 

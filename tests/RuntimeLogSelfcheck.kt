@@ -13,9 +13,14 @@ fun main() {
     RuntimeLog.append(directory, "background-job", "start")
     val first = RuntimeLog.read(directory)
     check(first.lines().filter { it.isNotEmpty() }.size == 2)
+    check(first.lineSequence().filter { it.isNotEmpty() }.all { "+08:00" in it })
     check("private-" !in first && "\"durationMs\":31" in first && "\"httpStatus\":503" in first)
     val exported = RuntimeLog.export(directory, cache)
     check(exported.extension == "txt" && exported.readText() == first)
+    val legacy = "{\"time\":\"2026-12-02T08:03:32.788Z\",\"operation\":\"refresh\",\"result\":\"failed\"}\n"
+    File(directory, "runtime-logs.txt").appendText(legacy)
+    check("2026-12-02T16:03:32.788+08:00" in RuntimeLog.read(directory))
+    check(RuntimeLog.export(directory, cache).readText() == RuntimeLog.read(directory))
     RuntimeLog.append(directory, "cache-clear", "failed", code = "CLEANUP_FAILED")
     RuntimeLog.append(directory, "background-job-work", "failed", code = "INVALID_HISTORY")
     check("\"code\":\"CLEANUP_FAILED\"" in RuntimeLog.read(directory))
@@ -27,6 +32,13 @@ fun main() {
     val knownFailures = RuntimeLog.read(directory)
     codes.forEach { check("\"code\":\"$it\"" in knownFailures) }
     check("INVALID_PRIVATE_DATA" !in knownFailures)
+    RuntimeLog.append(directory, "school-request", "success")
+    RuntimeLog.append(directory, "school-request", "failed", 123, 403, "HTTP_ERROR")
+    RuntimeLog.append(directory, "school-request", "cancelled", code = "CANCELLED")
+    val requestLogs = RuntimeLog.read(directory)
+    check("\"operation\":\"school-request\",\"result\":\"success\"" in requestLogs)
+    check("\"operation\":\"school-request\",\"result\":\"failed\",\"durationMs\":123,\"httpStatus\":403,\"code\":\"HTTP_ERROR\"" in requestLogs)
+    check("\"operation\":\"school-request\",\"result\":\"cancelled\",\"code\":\"CANCELLED\"" in requestLogs)
 
     RuntimeLog.append(directory, "school-request", "success", 1, 200)
     val currentLine = RuntimeLog.read(directory).trimEnd().lineSequence().last() + "\n"

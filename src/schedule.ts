@@ -3,7 +3,8 @@ import type { LearningSnapshot, SchoolDevice } from './learning.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
   const time = schoolClock(now).toISOString().slice(11, 16);
-  return sessions.findIndex(session => sessionTime(session).slice(-5) > time);
+  const index = sessions.findIndex(session => sessionTime(session).slice(-5) > time);
+  return index === -1 ? sessions.length - 1 : index;
 }
 
 export function schoolWeekday(date: Date) {
