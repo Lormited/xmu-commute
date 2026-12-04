@@ -201,7 +201,7 @@ function coursesFrom(value: unknown, term: SchoolTerm): SchoolCourse[] {
   if (new Set(list.map(item => item.id)).size !== list.length) throw Error('INVALID_COURSES');
   return list.filter(item => item.semester_id === term.id);
 }
-function historyFrom(value: unknown, course: SchoolCourse): SchoolHistory[] {
+function historyFrom(value: unknown, course: SchoolCourse, day?: string): SchoolHistory[] {
   const list = (value as { rollcalls?: unknown } | null)?.rollcalls;
   if ((value as { success?: unknown } | null)?.success === false || !Array.isArray(list) || !list.every(item => item && Number.isSafeInteger(item.rollcall_id)
     && (item.student_rollcall_id == null || Number.isSafeInteger(item.student_rollcall_id))
@@ -210,7 +210,8 @@ function historyFrom(value: unknown, course: SchoolCourse): SchoolHistory[] {
     && (item.student_status_detail == null || typeof item.student_status_detail === 'string')
     && (item.is_number === undefined || typeof item.is_number === 'boolean') && (item.is_radar === undefined || typeof item.is_radar === 'boolean')
     && (item.type === undefined || typeof item.type === 'string'))) throw Error('INVALID_HISTORY');
-  return list.map(item => ({ ...item, course_id: course.id, course_name: course.name, student_status_detail: item.student_status_detail ?? null }));
+  const selected = day === undefined ? list : list.filter(item => historyDate(new Date(item.rollcall_time)) === day);
+  return selected.map(item => ({ ...item, course_id: course.id, course_name: course.name, student_status_detail: item.student_status_detail ?? null }));
 }
 const sortHistory = (items: SchoolHistory[]) => items.sort((a, b) => Date.parse(b.rollcall_time) - Date.parse(a.rollcall_time));
 const remainingRollcalls = (rollcalls: Rollcall[], attendance: CompletedAttendance) =>
@@ -393,14 +394,14 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     })().finally(() => { if (restoring === attempt) restoring = null; });
     return restoring = attempt;
   }
-  async function readHistory(courses: SchoolCourse[], account: Account): Promise<SchoolHistory[]> {
+  async function readHistory(courses: SchoolCourse[], account: Account, day?: string): Promise<SchoolHistory[]> {
     const studentId = account.lntId;
-    const responses = await Promise.allSettled(courses.map(async course => historyFrom(await device.read('history', { courseId: course.id, studentId }, account), course)));
+    const responses = await Promise.allSettled(courses.map(async course => historyFrom(await device.read('history', { courseId: course.id, studentId }, account), course, day)));
     const failures = responses.filter(result => result.status === 'rejected');
     const authFailure = failures.find(({ reason }) => loginRetryMessage(reason));
     const failure = authFailure ?? failures[0];
     if (failure) throw failure.reason;
-    return sortHistory(responses.flatMap(result => result.status === 'fulfilled' ? result.value : []));
+    return responses.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   }
   function update(login: boolean): Promise<boolean> {
     if (changingAccount) return Promise.resolve(false);
@@ -501,11 +502,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const historyIds = new Set(historyCourses.map(course => course.id));
         progress('正在读取历史签到');
         failure = '历史签到读取失败，已保留原数据';
-        const fetched = await readHistory(historyCourses, account);
-        const history = fullBatch ? fetched : sortHistory([
+        const fetched = await readHistory(historyCourses, account, fullBatch ? undefined : day);
+        const history = sortHistory(fullBatch ? fetched : [
           ...(keepHistory ? state.history.filter(item => courses.some(course => course.id === item.course_id)
-            && (!historyIds.has(item.course_id) || historyView(item).date !== day)) : []),
-          ...fetched.filter(item => historyView(item).date === day),
+            && (!historyIds.has(item.course_id) || historyDate(new Date(item.rollcall_time)) !== day)) : []),
+          ...fetched,
         ]);
         if (!current(version)) return false;
         const updatedAt = now();
@@ -607,7 +608,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const task = (async () => {
       let failure = '历史签到读取失败，已保留原数据';
       try {
-        const history = await readHistory(courses, account);
+        const history = sortHistory(await readHistory(courses, account));
         if (!current(version)) return false;
         const historyAt = now();
         failure = '历史签到保存失败，已保留原数据';

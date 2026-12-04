@@ -46,6 +46,73 @@ test('ordinary refresh reads each scheduled course once and replaces only its cu
   assert.strictEqual(learning.getSnapshot().history, snapshot.history);
   assert.match(learning.getSnapshot().message, /历史签到读取失败/);
 });
+test('ordinary history refresh constructs only Beijing-day records and sorts the merged collection once', async t => {
+  const now = Date.parse('2026-11-10T12:00:00+08:00');
+  const distinctCourse = { ...otherCourse, course_code: '002-A' };
+  const row = { ...scheduleRow, KSSJ: '08:00', JSSJ: '08:45' };
+  const history = [
+    { ...record, course_id: 3, course_name: course.name },
+    { ...record, course_id: 3, course_name: course.name, rollcall_id: 20, rollcall_time: '2026-11-10T08:08:00+08:00' },
+  ];
+  const f = fixture(JSON.stringify({ ...saved, courses: [course, distinctCourse], history, historyAt: 1000,
+    schedule: { jwTermCode: '20261', name: '秋季', currentWeek: 8, weeks: [8], weekAt: now,
+      rows: [row, { ...row, WID: 'row-2', BJDM: '002-A' }] }, scheduleAt: now }));
+  const { read, save } = f.device;
+  let constructed = 0, writes = 0;
+  const tracked = (rollcall_id, rollcall_time) => ({
+    ...record, rollcall_id, rollcall_time,
+    get rollcall_status() { constructed++; return 'closed'; },
+  });
+  const responses = new Map([
+    [3, [tracked(31, '2026-11-09T15:59:00Z'), tracked(32, '2026-11-10T02:15:00Z'), tracked(33, '2026-11-09T16:00:00Z')]],
+    [4, [tracked(41, '2026-11-08T09:00:00+08:00'), tracked(42, '2026-11-10T10:15:00+08:00')]],
+  ]);
+  f.device.read = async (action, params) => {
+    if (action === 'courses') return { courses: [course, distinctCourse] };
+    if (action === 'history') {
+      f.calls.push([action, params]);
+      return { rollcalls: responses.get(params.courseId) };
+    }
+    return read(action, params);
+  };
+  f.device.save = async value => { writes++; return save(value); };
+  const learning = createLearning(f.device, () => now);
+  await learning.restore();
+  const sorted = [], sort = Array.prototype.sort;
+  Array.prototype.sort = function (compare) {
+    if (this[0]?.rollcall_time) sorted.push(this.length);
+    return sort.call(this, compare);
+  };
+  let ordinaryWork, fullWork;
+  try {
+    assert.equal(await learning.refresh(), true);
+    assert.deepEqual(f.calls.filter(([action]) => action === 'history'), [['history', { courseId: 3, studentId: 42 }], ['history', { courseId: 4, studentId: 42 }]]);
+    assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [32, 42, 33, 11]);
+    assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
+    assert.equal(writes, 1);
+    ordinaryWork = { constructed, sorted: [...sorted] };
+
+    const previous = f.stored(), before = learning.getSnapshot();
+    responses.get(3)[0].status = 'unconfirmed';
+    assert.equal(await learning.refresh(), false);
+    assert.equal(f.stored(), previous);
+    assert.strictEqual(learning.getSnapshot().history, before.history);
+    assert.equal(writes, 1);
+    responses.get(3)[0].status = 'on_call_fine';
+
+    constructed = 0; sorted.length = 0;
+    assert.equal(await learning.refreshHistory(), true);
+    assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [32, 42, 33, 31, 41]);
+    assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
+    assert.equal(writes, 2);
+    fullWork = { constructed, sorted: [...sorted] };
+  } finally { Array.prototype.sort = sort; }
+  t.diagnostic('ordinary history work: ' + JSON.stringify(ordinaryWork));
+  t.diagnostic('full history work: ' + JSON.stringify(fullWork));
+  assert.deepEqual(ordinaryWork, { constructed: 3, sorted: [4] });
+  assert.deepEqual(fullWork, { constructed: 5, sorted: [5] });
+});
+
 test('ordinary refresh and today selection share the Xiamen Monday and teaching week across timezones', async () => {
   const anchor = Date.parse('2026-11-09T19:00:00+08:00');
   const now = Date.parse('2026-11-16T09:40:00+08:00');
