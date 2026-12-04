@@ -1,0 +1,56 @@
+export type Exam = { id: string; course: string; date: string; time: string; room: string; startAt: number };
+
+export function examTermCode(name: string) {
+  const match = /^(\d{4})-(\d{4})第([123])学期$/.exec(name.trim());
+  if (!match || Number(match[2]) !== Number(match[1]) + 1) throw Error('INVALID_EXAM_TERM');
+  return match[1] + '-' + match[2] + '-' + match[3];
+}
+
+export function examsFrom(value: unknown, term: string, studentNumber: string): Exam[] {
+  const response = value as { code?: string; datas?: { cxxsksap?: { rows?: unknown; totalSize?: number } } } | null;
+  const result = response?.datas?.cxxsksap;
+  if (response?.code !== '0' || !Array.isArray(result?.rows) || result.totalSize !== result.rows.length) throw Error('INVALID_EXAMS');
+  const exams: Exam[] = [];
+  for (const row of result.rows) {
+    if (!row || row.XH !== studentNumber || row.XNXQDM !== term || !['0', '1'].includes(row.SFAPSJ)) throw Error('INVALID_EXAMS');
+    if (row.SFAPSJ === '0') continue;
+    const { KSRWID: id, KCM: course, KSRQ: date, KSSJMS: time, JASMC: room } = row;
+    if ([id, course, date, time].some(text => typeof text !== 'string' || !text.trim()) || typeof room !== 'string') throw Error('INVALID_EXAMS');
+    const times = /^([01]\d|2[0-3]):([0-5]\d)\s*[-—–至]\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+    if (!times || !/^\d{4}-\d{2}-\d{2}$/.test(date) || times[1] + times[2] >= times[3] + times[4]) throw Error('INVALID_EXAMS');
+    const startAt = Date.parse(date + 'T' + times[1] + ':' + times[2] + ':00+08:00');
+    if (!Number.isFinite(startAt) || new Date(startAt + 28800000).toISOString().slice(0, 10) !== date) throw Error('INVALID_EXAMS');
+    exams.push({ id, course, date, time, room, startAt });
+  }
+  if (new Set(exams.map(exam => exam.id)).size !== exams.length) throw Error('INVALID_EXAMS');
+  return exams.sort((a, b) => a.startAt - b.startAt);
+}
+export const examOffsets = [15, 30, 60, 1440] as const;
+export type ExamOffset = typeof examOffsets[number];
+export const defaultExamOffsets: ExamOffset[] = [60, 1440];
+
+export function examReminderPlan(accountId: number | null, exams: Exam[], offsets: ExamOffset[], now: number) {
+  if (!accountId) return [];
+  return exams.flatMap(exam => offsets.map(offset => ({
+    identifier: 'school-exam:' + accountId + ':' + exam.id + ':' + offset,
+    accountId, exam, offset, at: exam.startAt - offset * 60000,
+  }))).filter(item => item.at > now).sort((a, b) => a.at - b.at);
+}
+
+export type ExamCache = { term: string; rows: Exam[] };
+export async function reconcileExamSchedules(plan: ReturnType<typeof examReminderPlan>,
+  existing: { identifier: string; at: number; revision?: string }[],
+  cancel: (identifier: string) => Promise<unknown>, schedule: (item: ReturnType<typeof examReminderPlan>[number]) => Promise<unknown>) {
+  const remaining = new Map(plan.map(item => [item.identifier, item]));
+  for (const item of existing) {
+    if (!item.identifier.startsWith('school-exam:')) continue;
+    const desired = remaining.get(item.identifier);
+    if (desired && desired.at === item.at && item.revision === examRevision(desired.exam)) remaining.delete(item.identifier);
+    else await cancel(item.identifier);
+  }
+  for (const item of remaining.values()) await schedule(item);
+}
+
+export function examRevision(exam: Exam) {
+  return JSON.stringify([exam.course, exam.date, exam.time, exam.room]);
+}

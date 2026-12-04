@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode } from 'react';
-import { AccessibilityInfo, Platform } from 'react-native';
+import { AccessibilityInfo, AppState, Platform } from 'react-native';
 import { demoReducer, initialState, type DemoEvent, type DemoState } from './demo-state';
 import { TERM, courseFor, historyDate, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
 import { createLearning, todoView, type LearningSnapshot } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders } from './school-reminder-device';
+import { syncExamReminders } from './exam-notifications';
 import { schoolScheduleView } from './schedule';
 
-type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshing: boolean; syncResult: 'success' | 'offline' | null; reducedMotion: boolean;
+type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; reducedMotion: boolean;
   timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; login: () => Promise<boolean>; logout: () => Promise<boolean>;
   schoolRemindersAvailable: boolean; changeSchoolReminders: (enabled: boolean) => Promise<boolean>;
   setSettings: ReturnType<typeof createLearning>['setSettings']; selectAccount: ReturnType<typeof createLearning>['selectAccount'];
@@ -22,6 +23,12 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     if (!real || !schoolRemindersAvailable || !data.ready) return;
     void syncSchoolReminders().catch(() => {});
   }, [real, data.ready, data.account?.lntId, data.authenticated, data.loggingIn, data.schedule]);
+  useEffect(() => {
+    if (!real || !data.ready) return;
+    void syncExamReminders();
+    const subscription = AppState.addEventListener('change', status => { if (status === 'active') void syncExamReminders(); });
+    return () => subscription.remove();
+  }, [real, data.ready, data.account?.lntId, data.loggingIn, data.exams, data.examOffsets]);
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
   }
@@ -113,7 +120,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     return learning.selectAccount(id);
   }
   const todos = useMemo(() => real ? data.todos.map(item => todoView(item, now)) : todoFixtures(preview.longText), [real, data.todos, preview.longText, now]);
-  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshing: real ? data.refreshing : refreshing,
+  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: real ? data.refreshing : refreshing,
     syncResult: real && data.message ? 'offline' : syncResult, reducedMotion, timetable, real, data, todayDate: now, todos, login, logout,
     schoolRemindersAvailable, changeSchoolReminders, setSettings: learning.setSettings, selectAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;

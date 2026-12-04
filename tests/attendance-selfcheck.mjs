@@ -103,6 +103,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (name === './schedule') return schedule;
       if (name === './learning') return { historyView, todoView };
       if (name === './school-reminder-device') return { schoolLearning: learning ?? createLearning({}), schoolRemindersAvailable: false };
+      if (name === './exam-notifications') return { syncExamReminders: async () => true };
       return require(name);
     }
   });
@@ -315,7 +316,7 @@ async function notificationScreen(app, learning, id) {
     if (name === './school-reminder-device') return { schoolLearning: learning };
     if (name === './runtime-logger') return { logRuntime: () => {} };
     if (name === 'expo-notifications') return { DEFAULT_ACTION_IDENTIFIER: 'default',
-      cancelAllScheduledNotificationsAsync: async () => {},
+      getAllScheduledNotificationsAsync: async () => [], cancelAllScheduledNotificationsAsync: async () => {},
       addNotificationResponseReceivedListener: listener => { click = listener; return { remove() {} }; },
       getLastNotificationResponse: () => null, clearLastNotificationResponse: () => {} };
     return require(name);

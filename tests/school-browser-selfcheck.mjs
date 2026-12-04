@@ -8,6 +8,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import React from 'react';
 import { CookieJar } from 'tough-cookie';
 import ts from 'typescript';
+import * as examsModule from '../src/exams.ts';
 import * as learningModule from '../src/learning.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 import * as demoData from '../src/demo-data.ts';
@@ -162,7 +163,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
       digestStringAsync: async (_algorithm, text) => createHash('sha256').update(text).digest('base64'),
       CryptoDigestAlgorithm: { SHA256: 'SHA-256' }, CryptoEncoding: { BASE64: 'base64' } },
     './school-browser': browserModule,
-    './learning': learningModule,
+    './learning': learningModule, './exams.ts': examsModule, './exam-notifications': { syncExamReminders: async () => true },
     './school-cookies': loadModule('../src/school-cookies.ts', { './school-browser.ts': browserModule }),
     './attendance.ts': attendanceModule,
     './location-attendance.ts': locationModule,
@@ -922,7 +923,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(f.calls.map(call => call.url), [
     ...loginRequests, lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses',
     'https://jw.xmu.edu.cn' + timetablePaths[0], 'https://jw.xmu.edu.cn' + timetablePaths[1] + '?XNXQDM=20261',
-    'https://jw.xmu.edu.cn' + timetablePaths[2], lntRoot + 'api/course/3/student/42/rollcalls?page=1&page_size=100',
+    'https://jw.xmu.edu.cn' + timetablePaths[2], lntRoot + 'api/course/3/student/42/rollcalls?page=1&page_size=100', lntRoot + 'api/semesters',
   ]);
   assert.equal(f.schoolBrowser.getSnapshot(), null);
   assert.equal(requestCookie(f.calls.find(call => call.url.endsWith('queryXspkjg.do'))), 'JSESSIONID=web-jw');
@@ -983,7 +984,7 @@ test('an invalid JW term response fails the first timetable update after authori
   assert.equal(await login, true);
   assert.equal(f.learning.getSnapshot().authenticated, true);
   assert.match(f.learning.getSnapshot().message, /教务课表更新失败/);
-  assert.equal(f.calls.at(-1).url, termsUrl);
+  assert.deepEqual(f.calls.slice(-2).map(call => call.url), [termsUrl, lntRoot + 'api/semesters']);
   assert.deepEqual(f.cacheMoves, [cacheName]);
   assert.equal(selectedEntry(f).learning, null);
 });
@@ -1586,7 +1587,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
       if (!previous || deps.some((value, position) => !Object.is(value, previous[position]))) effects.push(effect);
       providerEffects[index] = deps;
     } }, 'react-native': native, './demo-state': demoState, './demo-data': demoData,
-    './schedule': schedule, './learning': learningViews, './school-device': f,
+    './schedule': schedule, './learning': learningViews, './school-device': f, './exam-notifications': { syncExamReminders: async () => true },
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null,
       stopSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
       setSchoolReminders: remindersEnabled?.set },
@@ -2879,4 +2880,34 @@ test('shared todo dates change only with the ordinary refresh; missing deadlines
   preview.render(); preview.runStartupEffects();
   assert.equal(preview.todoClock.timer, null, 'static previews do not start a date clock');
   assert.equal(preview.todoClock.listener, null);
+});
+
+test('exam read requires the official authorized exam app and preserves read-only failure', async () => {
+  const f = await boundFixture(learningFixture());
+  const entry = 'https://jw.xmu.edu.cn/appShow?appId=4768574631264620';
+  const landing = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/index.do';
+  const examUrl = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
+  const term = '2026-2027-1';
+  const row = { KSRWID: 'test', XH: profile.user_no, XNXQDM: term, SFAPSJ: '1', KCM: '测试考试', KSRQ: '2027-01-05', KSSJMS: '08:00-10:00', JASMC: '测试房间' };
+  let denied = false;
+  f.handler = async (url, options) => {
+    if (url === lntRoot + 'api/semesters') return response(url, { semesters: [{ id: 9, name: '2026-2027第1学期', is_active: true }] });
+    if (url === entry) return denied ? response(url, '', 403, 'text/html') : redirect(url, landing);
+    if (url === landing) return response(url, '<html>考试安排</html>', 200, 'text/html');
+    if (url === examUrl) {
+      assert.equal(options.method, 'POST');
+      assert.equal(new URLSearchParams(options.body).get('XNXQDM'), term);
+      return response(url, { code: '0', datas: { cxxsksap: { rows: [row], totalSize: 1 } } });
+    }
+  };
+  await f.learning.restore();
+  assert.equal(await f.learning.refreshExams(), true);
+  assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry, landing, examUrl]);
+  assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
+  denied = true;
+  f.calls.length = 0;
+  assert.equal(await f.learning.refreshExams(), false);
+  assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry]);
+  assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
+  assert.match(f.learning.getSnapshot().examMessage, /403/);
 });

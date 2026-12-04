@@ -815,7 +815,8 @@ test('cold and warm taps wait for readiness and accept only the current account 
   let last = cold, listener, cleanup, cleared = 0, removed = 0, cancelledSchedules = 0, ready = false, key;
   const routes = [];
   const api = { DEFAULT_ACTION_IDENTIFIER: 'default',
-    cancelAllScheduledNotificationsAsync: async () => { cancelledSchedules++; },
+    getAllScheduledNotificationsAsync: async () => [{ identifier: 'school-attendance:41:legacy' }, { identifier: 'school-exam:41:1:60' }],
+    cancelScheduledNotificationAsync: async id => { assert.equal(id, 'school-attendance:41:legacy'); cancelledSchedules++; },
     addNotificationResponseReceivedListener(callback) { listener = callback; return { remove() { removed++; } }; },
     getLastNotificationResponse: () => last,
     clearLastNotificationResponse: () => { last = null; cleared++; },

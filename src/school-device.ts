@@ -9,6 +9,7 @@ import { numberReceipt } from './attendance.ts';
 import { isPosition } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
 import './runtime-logs';
+import { examTermCode, examsFrom, type ExamCache } from './exams.ts';
 import { logRuntime, trackRuntime } from './runtime-logger';
 
 const fail = (code: string, httpStatus?: number) => Object.assign(Error(code), { code, httpStatus });
@@ -149,7 +150,7 @@ async function persistSession(session: BoundSession, version: number,
       if (!login && (!previous || cache.selectedId !== account.lntId)) throw fail('AUTH_REQUIRED');
       if (previous) assertLntAccount(previous.account, account);
       else if (login) clearAccountReminderFiles(account.lntId);
-      const entry = { account, learning: previous?.learning ? { ...previous.learning, account } : null, session: { account, cookies: jar.serializeSync() } };
+      const entry = { account, exams: previous?.exams, learning: previous?.learning ? { ...previous.learning, account } : null, session: { account, cookies: jar.serializeSync() } };
       return { ...cache, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
     }, version, signal, beforeCommit);
     return saved;
@@ -384,7 +385,7 @@ async function authenticate(version: number) {
     active = session;
     restored = true;
     sessionFailure = 'AUTH_REQUIRED';
-    return { account, learning: selectedEntry(saved)?.learning ?? null, accounts: saved.accounts.map(entry => entry.account), settings: saved.settings };
+    return { account, exams: selectedEntry(saved)?.exams ?? null, learning: selectedEntry(saved)?.learning ?? null, accounts: saved.accounts.map(entry => entry.account), settings: saved.settings };
   } catch (cause) {
     const { code: rawCode, httpStatus, nativeCode } = (cause as { code?: string; httpStatus?: number; nativeCode?: number }) ?? {};
     // Only known codes and numeric statuses may leave the authentication boundary.
@@ -398,7 +399,7 @@ async function authenticate(version: number) {
     throw Object.assign(Error(code), { ...diagnostic, loginStage: stage });
   }
 }
-type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null };
+type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null; exams?: ExamCache | null };
 type LocalCache = { version: 4; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[] };
 const emptyCache = (): LocalCache => ({ version: 4, selectedId: null, settings: defaultSettings(), accounts: [] });
 const selectedEntry = (data: LocalCache) => data.accounts.find(entry => entry.account.lntId === data.selectedId);
@@ -423,15 +424,15 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   }
   if (data?.version !== 4 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
   const accounts: CachedAccount[] = data.accounts.map((entry: CachedAccount) => {
-    const { account, learning, session } = entry;
+    const { account, learning, session, exams } = entry;
     if (!validId(account?.lntId) || !validStudentNumber(account.studentNumber) || typeof account.name !== 'string'
       || (learning !== null && learning?.version !== 1)) throw fail('INVALID_CACHE');
     const owner = learningAccount(learning);
     if (owner) assertLntAccount(account, owner);
     try {
       if (session) assertLntAccount(account, session.account);
-      return { account, learning, session };
-    } catch { return { account, learning, session: null }; }
+      return { account, learning, session, exams };
+    } catch { return { account, learning, session: null, exams }; }
   });
   if (new Set(accounts.map(entry => entry.account.lntId)).size !== accounts.length
     || (data.selectedId !== null && !accounts.some(entry => entry.account.lntId === data.selectedId))) throw fail('INVALID_CACHE');
@@ -540,7 +541,55 @@ export const schoolDevice: SchoolDevice = {
       }
       restored = true;
     }
-    return { learning: entry?.learning ?? null, account: active?.account ?? null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
+    return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: active?.account ?? null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
+  },
+  async readExams(account) {
+    const version = generation;
+    boundSession(version, account);
+    const response = await query(endpoints.lntTerms, version, { headers: { Accept: 'application/json' } }, account) as { semesters?: { is_active?: boolean; name?: string }[] };
+    const activeTerms = response?.semesters?.filter(term => term.is_active === true);
+    if (activeTerms?.length !== 1 || typeof activeTerms[0].name !== 'string') throw fail('INVALID_LNT_TERM');
+    const term = examTermCode(activeTerms[0].name);
+    const session = boundSession(version, account);
+    const examOrigin = 'https://jw.xmu.edu.cn';
+    const examRoot = '/jwapp/sys/studentWdksapApp/';
+    const entryUrl = examOrigin + '/appShow?appId=4768574631264620';
+    let url = entryUrl;
+    let entered = false;
+    let changed = false;
+    for (let hop = 0; hop < 10; hop++) {
+      const response = await request(url, version, { headers: { Accept: 'text/html' } }, session.jar, undefined, false, true);
+      if (active !== session) throw fail('CANCELLED');
+      changed = setSchoolCookies(session.jar, url, response.headers) || changed;
+      if (redirects.has(response.httpStatus)) {
+        if (!response.location) throw fail('HTTP_ERROR', response.httpStatus);
+        const next = schoolHttpUrl(new URL(response.location, url).href);
+        if (next.origin !== examOrigin && next.origin !== new URL(CAS_LOGIN).origin) throw fail('UNTRUSTED_LINK');
+        url = next.href;
+        continue;
+      }
+      schoolResult(url, response);
+      const target = new URL(url);
+      if (target.origin !== examOrigin || !target.pathname.startsWith(examRoot) || !response.contentType.includes('html')) throw fail('AUTH_REQUIRED');
+      entered = true;
+      break;
+    }
+    if (!entered) throw fail('AUTH_REQUIRED');
+    if (changed) await persistSession(session, version);
+    if (active !== session) throw fail('CANCELLED');
+    const result = await query(examOrigin + examRoot + 'modules/wdksap/cxxsksap.do', version, {
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ XNXQDM: term }).toString(),
+    }, account);
+    return { term, rows: examsFrom(result, term, account.studentNumber) };
+  },
+  async saveExams(account, exams) {
+    await persistCache(previous => {
+      const entry = selectedEntry(previous);
+      if (!entry) throw fail('AUTH_REQUIRED');
+      assertLntAccount(entry.account, account);
+      return { ...previous, accounts: previous.accounts.map(item => item === entry ? { ...item, exams } : item) };
+    }, generation);
   },
   async save(learning) {
     await persistCache(previous => {

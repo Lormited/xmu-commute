@@ -28,6 +28,7 @@ export default function Profile() {
     </Glass>
     <View style={{ marginHorizontal: 24, marginTop: 28 }}><RowGroup>
       {real && <SettingRow haptic icon="people-outline" title="账号切换" onPress={() => router.push('/accounts')} />}
+      {real && <SettingRow haptic icon="calendar-outline" title="考试安排" onPress={() => router.push('/exams')} />}
       <SettingRow haptic icon="time-outline" title="历史签到" onPress={() => router.push('/history')} />
       <SettingRow haptic icon="settings-outline" title="设置" onPress={() => router.push('/settings')} />
       <SettingRow haptic icon="flask-outline" title="调试设置" last={logoutTarget === null} onPress={() => router.push('/lab')} />
