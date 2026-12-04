@@ -71,3 +71,47 @@ test('reconciliation cancels changed and foreign-account schedules without affec
   ], async id => calls.push(['cancel', id]), async item => calls.push(['schedule', item.identifier]));
   assert.deepEqual(calls, [['cancel', 'school-exam:41:1:60'], ['cancel', 'school-exam:42:1:60'], ['schedule', 'school-exam:42:1:60']]);
 });
+
+test('account switch waits for an in-flight exam reminder and removes it before selection', async () => {
+  const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
+  const target = { ...account, lntId: 42 };
+  const settings = defaultSettings();
+  const exams = { term: '2026-2027-1', rows: [{ id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') }] };
+  const accounts = [account, target];
+  const snapshot = (selected, cache) => ({ account: selected, selected, accounts, settings, learning: null, exams: cache });
+  let release, selected = false;
+  const scheduled = new Set();
+  const pending = new Promise(resolve => { release = () => { scheduled.add('school-exam:41:exam:60'); resolve(); }; });
+  const device = {
+    load: async () => snapshot(account, exams),
+    select: async () => { selected = true; assert.equal(scheduled.size, 0); return snapshot(target, null); },
+    read: async () => { throw Error('OFFLINE'); },
+  };
+  const learning = createLearning(device, Date.now, () => false, async () => {}, async () => {
+    await pending;
+    scheduled.clear();
+  });
+  await learning.restore();
+  const switching = learning.selectAccount(42);
+  await new Promise(resolve => setImmediate(resolve));
+  const selectedEarly = selected;
+  release();
+  assert.equal(await switching, true);
+  assert.equal(selectedEarly, false);
+  assert.equal(scheduled.size, 0);
+});
+
+test('rapid exam offset updates compose inside the settings write queue', async () => {
+  const settings = defaultSettings();
+  let saved = settings;
+  const learning = createLearning({
+    load: async () => ({ learning: null, account: null, selected: null, accounts: [], settings: saved }),
+    saveSettings: async patch => (saved = { ...saved, ...patch }),
+  });
+  await learning.restore();
+  await Promise.all([
+    learning.setSettings(current => ({ examOffsets: [...current.examOffsets, 15] })),
+    learning.setSettings(current => ({ examOffsets: [...current.examOffsets, 30] })),
+  ]);
+  assert.deepEqual(learning.getSnapshot().examOffsets, [60, 1440, 15, 30]);
+});

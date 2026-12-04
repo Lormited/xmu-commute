@@ -170,7 +170,7 @@ try {
     '@/demo-context': { useDemo: () => ({ real: true, data }) },
     '@/version-update-view': { VersionUpdateProvider: 'UpdateProvider' },
     '@/school-browser-view': { SchoolBrowserHost: 'BrowserHost' },
-    '@/attendance-notification-bridge': { AttendanceNotificationBridge: 'NotificationBridge' },
+    '@/notification-bridge': { NotificationBridge: 'NotificationBridge' },
   })[name] ?? {} });
   assert.equal(layout.AppContent().props.automatic, undefined);
   Object.assign(data, { ready: true, autoCheckUpdates: false });

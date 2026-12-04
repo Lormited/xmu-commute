@@ -188,7 +188,7 @@ function todosFrom(value: unknown): SchoolTodo[] {
     return item;
   }).sort((a, b) => (a.end_time ? Date.parse(a.end_time) : Infinity) - (b.end_time ? Date.parse(b.end_time) : Infinity));
 }
-function lntTermFrom(value: unknown): SchoolTerm {
+export function lntTermFrom(value: unknown): SchoolTerm {
   const response = value as { success?: unknown; semesters?: unknown } | null;
   const list = response?.semesters;
   if (response?.success === false || !Array.isArray(list) || !list.every(item => item && typeof item.is_active === 'boolean')) throw Error('INVALID_LNT_TERM');
@@ -269,7 +269,7 @@ function cacheFrom(value: unknown): SavedLearning | null {
 const reminderCleanupFailure = '已退出账号的提醒数据清理失败，请重试';
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
-export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}) {
+export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}, clearExamReminders = async () => {}) {
   const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, exams: null, examRefreshing: false, examMessage: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, message: null, needsLogin: false, metadataRestoreFailed: false, reminderCleanupFailed: false };
   let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
@@ -434,6 +434,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         await writing;
         if (!current(version)) return false;
         if (login) {
+          await clearExamReminders();
+          if (!current(version)) return false;
           const authentication = device.authenticate();
           progress('正在验证学校登录');
           const { account, learning, accounts, settings, exams = null } = await authentication;
@@ -679,10 +681,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     })().finally(() => { if (examOperation === task) examOperation = null; });
     return examOperation = task;
   }
-  async function setSettings(patch: Partial<GlobalSettings>): Promise<boolean> {
+  async function setSettings(change: Partial<GlobalSettings> | ((current: GlobalSettings) => Partial<GlobalSettings>)): Promise<boolean> {
     if (!await restore()) return false;
     const failure = '设置保存失败，请重试';
     const saved = writing.then(async () => {
+      const patch = typeof change === 'function' ? change(state) : change;
       const keys = Object.keys(patch) as (keyof GlobalSettings)[];
       const settings = keys.every(key => state[key] === patch[key]) ? null : await device.saveSettings(patch);
       const clearError = state.message === failure;
@@ -701,6 +704,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     publish({ refreshing: false, historyRefreshing: false, examRefreshing: false, loggingIn: true });
     try {
       await writing;
+      await clearExamReminders();
       if (remove) await stopReminders(id);
       const { account, selected, learning, accounts, settings, exams = null, reminderCleanupFailed = false } = await (remove ? device.remove(id) : device.select(id));
       attendanceNeedsSave = false;
@@ -794,6 +798,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (state.reminderCleanupFailed && !state.metadataRestoreFailed) return await restore(true) && !state.reminderCleanupFailed;
       if (!state.metadataRestoreFailed) return false;
       try {
+        await clearExamReminders();
         await device.clear();
         publish({ ...empty, ...defaultSettings(), accounts: [] });
         return true;

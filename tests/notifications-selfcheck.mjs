@@ -108,7 +108,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       getPermissionsAsync: () => fixture.getPermissions(), requestPermissionsAsync: async () => ({ granted: fixture.permission }),
       getPresentedNotificationsAsync: async () => presented.filter(notice => !dismissed.includes(notice.request.identifier)),
       dismissNotificationAsync: async identifier => { dismissed.push(identifier); } },
-    './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
+    './exam-notifications': { clearExamReminders: async () => {}, syncExamReminders: async () => true }, './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
     './runtime-logger': { logRuntime: createRuntimeLogger((...fields) => runtimeRecords.push(fields)) },
   }, { AbortController, Date: { now: () => now },
     setTimeout: (callback, ms) => { timers.set(callback, now + ms); return callback; }, clearTimeout: callback => timers.delete(callback) }));
@@ -821,21 +821,21 @@ test('cold and warm taps wait for readiness and accept only the current account 
     getLastNotificationResponse: () => last,
     clearLastNotificationResponse: () => { last = null; cleared++; },
   };
-  const bridge = load('../src/attendance-notification-bridge.tsx', {
+  const bridge = load('../src/notification-bridge.tsx', {
     react: { useEffect: effect => { cleanup = effect(); } }, 'react-native': { Platform: { OS: 'android' } },
     'expo-router': { router: { push: route => routes.push(route) }, useRootNavigationState: () => ({ key }) },
     'expo-notifications': api, './demo-context': { useDemo: () => ({ data: { ready } }) },
     './school-reminder-device': { schoolLearning: { getSnapshot: () => ({ authenticated: true, account: { lntId: 41 } }) } },
     './runtime-logger': { logRuntime: () => {} },
   });
-  bridge.AttendanceNotificationBridge(); await flush();
+  bridge.NotificationBridge(); await flush();
   assert.equal(listener, undefined);
   key = 'root';
-  bridge.AttendanceNotificationBridge(); await flush();
+  bridge.NotificationBridge(); await flush();
   assert.equal(listener, undefined);
   assert.equal(cancelledSchedules, 0);
   ready = true;
-  bridge.AttendanceNotificationBridge(); await flush();
+  bridge.NotificationBridge(); await flush();
   assert.equal(cancelledSchedules, 1);
   listener(structuredClone(cold)); await flush();
   assert.deepEqual(routes.map(route => route.params.id), ['81']);
@@ -860,3 +860,63 @@ test('cold and warm taps wait for readiness and accept only the current account 
   listener(makeResponse('after-cleanup', { source: 'school', rollcallId: '100' })); await flush();
   assert.equal(routes.length, 3);
 });
+
+for (const action of ['switch', 'logout', 'login']) {
+  test(`exam reminders drain an in-flight native schedule before ${action}`, async () => {
+    const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
+    const other = { ...account, lntId: 42 };
+    const settings = learning.defaultSettings();
+    const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
+    const pending = new Map();
+    const presented = new Set(['school-exam:41:old:60', 'school-attendance:41:old']);
+    let release, transitionStarted = false;
+    const api = {
+      AndroidImportance: { HIGH: 4, NONE: 0 },
+      AndroidNotificationVisibility: { PRIVATE: 0 },
+      SchedulableTriggerInputTypes: { DATE: 'date' },
+      setNotificationChannelAsync: async () => {},
+      getNotificationChannelAsync: async () => ({ importance: 4 }),
+      getPermissionsAsync: async () => ({ granted: true }),
+      getAllScheduledNotificationsAsync: async () => [...pending.values()],
+      scheduleNotificationAsync: item => new Promise(resolve => {
+        release = () => { pending.set(item.identifier, item); resolve(item.identifier); };
+      }),
+      cancelScheduledNotificationAsync: async id => { pending.delete(id); },
+      getPresentedNotificationsAsync: async () => [...presented].map(identifier => ({ request: { identifier, content: { data: { accountId: 41 } } } })),
+      dismissNotificationAsync: async id => { presented.delete(id); },
+    };
+    const examNotifications = load('../src/exam-notifications.ts', {
+      'react-native': { Platform: { OS: 'android' } },
+      'expo-notifications': api,
+      './exams': await import('../src/exams.ts'),
+      './runtime-logger': { logRuntime: () => {} },
+    }, { Date: { now: () => Date.parse('2027-01-01T08:00:00+08:00') } });
+    const state = (selected, exams = null) => ({ account: selected, selected, accounts: [account, other], settings, learning: null, exams });
+    const transition = async selected => {
+      transitionStarted = true;
+      assert.equal(pending.size, 0);
+      assert.deepEqual([...presented], ['school-attendance:41:old']);
+      return state(selected);
+    };
+    const store = learning.createLearning({
+      load: async () => state(account, { term: '2026-2027-1', rows: [exam] }),
+      select: () => transition(other),
+      remove: () => transition(null),
+      authenticate: () => transition(other),
+      read: async () => { throw Error('OFFLINE'); },
+    }, Date.now, () => false, async () => {}, examNotifications.clearExamReminders);
+    await store.restore();
+    const scheduling = examNotifications.syncExamReminders(store.getSnapshot);
+    await flush();
+    assert.equal(typeof release, 'function');
+    const changing = action === 'switch' ? store.selectAccount(42) : action === 'logout' ? store.logout() : store.login();
+    await flush();
+    const committedEarly = transitionStarted;
+    release();
+    await scheduling;
+    assert.equal(await changing, true);
+    assert.equal(committedEarly, false);
+    assert.equal(pending.size, 0);
+    assert.deepEqual([...presented], ['school-attendance:41:old']);
+  });
+}

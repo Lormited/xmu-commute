@@ -1,16 +1,35 @@
 import { Platform } from 'react-native';
 import { examReminderPlan, examRevision, reconcileExamSchedules } from './exams';
-import { schoolLearning } from './school-reminder-device';
+import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
 
 const channelId = 'school-exam';
-let pending = Promise.resolve(true);
+let pending = Promise.resolve();
 
-export function syncExamReminders(prompt = false) {
-  if (Platform.OS !== 'android') return Promise.resolve(false);
-  pending = pending.then(async () => {
+function serialize<T>(work: () => Promise<T>): Promise<T> {
+  const task = pending.then(work);
+  pending = task.then(() => {}, () => {});
+  return task;
+}
+
+export function clearExamReminders() {
+  if (Platform.OS !== 'android') return Promise.resolve();
+  return serialize(async () => {
     const api = await import('expo-notifications');
-    const snapshot = schoolLearning.getSnapshot();
+    for (const item of await api.getAllScheduledNotificationsAsync()) {
+      if (item.identifier.startsWith('school-exam:')) await api.cancelScheduledNotificationAsync(item.identifier);
+    }
+    for (const item of await api.getPresentedNotificationsAsync()) {
+      if (item.request.identifier.startsWith('school-exam:')) await api.dismissNotificationAsync(item.request.identifier);
+    }
+  });
+}
+
+export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
+  if (Platform.OS !== 'android') return Promise.resolve(false);
+  return serialize(async () => {
+    const api = await import('expo-notifications');
+    const snapshot = getSnapshot();
     if (!snapshot.ready || snapshot.metadataRestoreFailed) return false;
     const { account, exams, examOffsets, loggingIn } = snapshot;
     const accountId = loggingIn ? null : account?.lntId ?? null;
@@ -22,11 +41,11 @@ export function syncExamReminders(prompt = false) {
     let permission = await api.getPermissionsAsync();
     if (prompt && !permission.granted && examOffsets.length) permission = await api.requestPermissionsAsync();
     const channel = examOffsets.length ? await api.getNotificationChannelAsync(channelId) : null;
-    const permitted = permission.granted && channel?.importance !== api.AndroidImportance.NONE;
+    const permitted = permission.granted && !!channel && channel.importance !== api.AndroidImportance.NONE;
     await reconcileExamSchedules(plan, current.map(item => ({
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
     })), api.cancelScheduledNotificationAsync, async item => {
-      if (!permitted || item.at <= Date.now()) return;
+      if (!permitted || item.at <= Date.now() || getSnapshot().loggingIn || getSnapshot().account?.lntId !== item.accountId) return;
       await api.scheduleNotificationAsync({
         identifier: item.identifier,
         content: {
@@ -42,5 +61,4 @@ export function syncExamReminders(prompt = false) {
     }
     return !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });
-  return pending;
 }

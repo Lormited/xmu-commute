@@ -1588,7 +1588,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
       providerEffects[index] = deps;
     } }, 'react-native': native, './demo-state': demoState, './demo-data': demoData,
     './schedule': schedule, './learning': learningViews, './school-device': f, './exam-notifications': { syncExamReminders: async () => true },
-    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null,
+    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null, syncExamReminders: async () => true,
       stopSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
       setSchoolReminders: remindersEnabled?.set },
   }, { Date: TodoDate,
@@ -2910,4 +2910,24 @@ test('exam read requires the official authorized exam app and preserves read-onl
   assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry]);
   assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
   assert.match(f.learning.getSnapshot().examMessage, /403/);
+});
+
+test('malformed exam cache is dropped without disabling other local account data', async () => {
+  const before = JSON.parse(cacheEnvelope(learningFixture()));
+  const row = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
+  for (const [exams, valid] of [
+    [{ term: '2026-2027-1', rows: [row] }, true],
+    [{ term: '2026-2027-1', rows: [] }, true],
+    [{ term: '2026-2027-1', rows: [{ ...row, startAt: 1 }] }, false],
+    [{ term: '2026-2027-1', rows: [row, row] }, false],
+    [{ term: '2026-2027-1', rows: null }, false],
+  ]) {
+    before.accounts[0].exams = exams;
+    const f = fixture(new Map([[cacheName, JSON.stringify(before)]]));
+    const loaded = await f.schoolDevice.load();
+    assert.equal(loaded.selected.lntId, before.selectedId);
+    assert.ok(loaded.learning);
+    assert.deepEqual(JSON.parse(JSON.stringify(loaded.exams)), valid ? exams : null);
+    assert.deepEqual(f.calls, []);
+  }
 });

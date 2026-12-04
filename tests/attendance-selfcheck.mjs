@@ -22,7 +22,7 @@ const layoutSource = ts.transpileModule(readFileSync(new URL('../app/_layout.tsx
 const providerSource = ts.transpileModule(readFileSync(new URL('../src/demo-context.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const bridgeSource = ts.transpileModule(readFileSync(new URL('../src/attendance-notification-bridge.tsx', import.meta.url), 'utf8'), {
+const bridgeSource = ts.transpileModule(readFileSync(new URL('../src/notification-bridge.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
@@ -102,7 +102,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (name === './demo-data') return data;
       if (name === './schedule') return schedule;
       if (name === './learning') return { historyView, todoView };
-      if (name === './school-reminder-device') return { schoolLearning: learning ?? createLearning({}), schoolRemindersAvailable: false };
+      if (name === './school-reminder-device') return { schoolLearning: learning ?? createLearning({}), schoolRemindersAvailable: false, syncExamReminders: async () => true };
       if (name === './exam-notifications') return { syncExamReminders: async () => true };
       return require(name);
     }
@@ -153,7 +153,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (name === 'expo-router') return { Stack, useNavigationContainerRef: () => ({ getRootState: () => stackState }) };
       if (name === '@/demo-context') return { useDemo: () => ({ state: context?.state ?? state, reducedMotion: false, dispatch: event => context.dispatch(event) }) };
       if (name === '@/school-browser-view') return { SchoolBrowserHost: () => null };
-      if (name === '@/attendance-notification-bridge') return { AttendanceNotificationBridge: () => null };
+      if (name === '@/notification-bridge') return { NotificationBridge: () => null };
       if (name === '@/version-update-view') return { VersionUpdateProvider: ({ children }) => children };
       if (name === 'expo-font' || name === 'expo-status-bar' || name === '@expo/vector-icons' || name === 'react-native-safe-area-context' || name === 'react-native-gesture-handler') return {};
       return require(name);
@@ -321,7 +321,7 @@ async function notificationScreen(app, learning, id) {
       getLastNotificationResponse: () => null, clearLastNotificationResponse: () => {} };
     return require(name);
   } });
-  bridge.AttendanceNotificationBridge();
+  bridge.NotificationBridge();
   await app.flush();
   click({ actionIdentifier: 'default', notification: { request: { identifier: 'issued-notice', content: { data: { source: 'school', rollcallId: id, accountId: learning.getSnapshot().account.lntId } } } } });
   await app.flush();

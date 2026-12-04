@@ -6,7 +6,7 @@ import { useDemo } from './demo-context';
 import { schoolLearning } from './school-reminder-device';
 import { logRuntime } from './runtime-logger';
 
-export function AttendanceNotificationBridge() {
+export function NotificationBridge() {
   const { data: { ready } } = useDemo();
   const navigation = useRootNavigationState();
   useEffect(() => {

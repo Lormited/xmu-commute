@@ -1,8 +1,8 @@
-import { useCallback, useState } from 'react';
-import { Switch, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { AppState, Switch, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useDemo } from '@/demo-context';
-import { syncExamReminders } from '@/exam-notifications';
+import { syncExamReminders } from '@/school-reminder-device';
 import { examOffsets } from '@/exams';
 import { Button, Glass, Note, RowGroup, Screen, SettingRow, StateCard, s } from '@/ui';
 
@@ -15,6 +15,13 @@ export default function Exams() {
   useFocusEffect(useCallback(() => {
     if (data.ready && authenticated) void refreshExams();
   }, [data.ready, authenticated, account?.lntId, refreshExams]));
+  useEffect(() => {
+    if (!permissionMessage) return;
+    const subscription = AppState.addEventListener('change', status => {
+      if (status === 'active') void syncExamReminders().then(ok => setPermissionMessage(!ok));
+    });
+    return () => subscription.remove();
+  }, [permissionMessage]);
   return <Screen back title="考试安排">
     <View style={{ marginHorizontal: 24, gap: 16 }}>
       <Button secondary label="刷新考试安排" busy={examRefreshing} onPress={refreshExams} />
@@ -34,7 +41,7 @@ export default function Exams() {
       <RowGroup>{examOffsets.map((offset, index) => <SettingRow key={offset} icon="notifications-outline"
         title={labels[offset]} last={index === examOffsets.length - 1}
         trailing={<Switch accessibilityLabel={labels[offset]} value={data.examOffsets.includes(offset)}
-          onValueChange={enabled => void setSettings({ examOffsets: enabled ? [...data.examOffsets, offset] : data.examOffsets.filter(item => item !== offset) })} />} />)}</RowGroup>
+          onValueChange={enabled => void setSettings(current => ({ examOffsets: enabled ? [...new Set([...current.examOffsets, offset])] : current.examOffsets.filter(item => item !== offset) }))} />} />)}</RowGroup>
     </View>
   </Screen>;
 }

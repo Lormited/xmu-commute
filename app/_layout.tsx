@@ -7,7 +7,7 @@ import { useFonts } from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';
 import { DemoProvider, useDemo } from '@/demo-context';
 import { SchoolBrowserHost } from '@/school-browser-view';
-import { AttendanceNotificationBridge } from '@/attendance-notification-bridge';
+import { NotificationBridge } from '@/notification-bridge';
 import { VersionUpdateProvider } from '@/version-update-view';
 
 function Navigation() {
@@ -55,7 +55,7 @@ function Navigation() {
 }
 function AppContent() {
   const { real, data } = useDemo();
-  return <VersionUpdateProvider automatic={real && data.ready ? data.autoCheckUpdates : undefined}><Navigation /><SchoolBrowserHost loginProgress={real ? data.loginProgress : null} /><AttendanceNotificationBridge /></VersionUpdateProvider>;
+  return <VersionUpdateProvider automatic={real && data.ready ? data.autoCheckUpdates : undefined}><Navigation /><SchoolBrowserHost loginProgress={real ? data.loginProgress : null} /><NotificationBridge /></VersionUpdateProvider>;
 }
 export default function Layout() {
   const [fontsReady, fontError] = useFonts(Ionicons.font);

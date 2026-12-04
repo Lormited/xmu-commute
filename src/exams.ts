@@ -6,6 +6,15 @@ export function examTermCode(name: string) {
   return match[1] + '-' + match[2] + '-' + match[3];
 }
 
+function examFrom({ id, course, date, time, room }: Omit<Exam, 'startAt'>): Exam {
+  if ([id, course, date, time].some(text => typeof text !== 'string' || !text.trim()) || typeof room !== 'string') throw Error('INVALID_EXAMS');
+  const times = /^([01]\d|2[0-3]):([0-5]\d)\s*[-—–至]\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  if (!times || !/^\d{4}-\d{2}-\d{2}$/.test(date) || times[1] + times[2] >= times[3] + times[4]) throw Error('INVALID_EXAMS');
+  const startAt = Date.parse(date + 'T' + times[1] + ':' + times[2] + ':00+08:00');
+  if (!Number.isFinite(startAt) || new Date(startAt + 28800000).toISOString().slice(0, 10) !== date) throw Error('INVALID_EXAMS');
+  return { id, course, date, time, room, startAt };
+}
+
 export function examsFrom(value: unknown, term: string, studentNumber: string): Exam[] {
   const response = value as { code?: string; datas?: { cxxsksap?: { rows?: unknown; totalSize?: number } } } | null;
   const result = response?.datas?.cxxsksap;
@@ -15,12 +24,7 @@ export function examsFrom(value: unknown, term: string, studentNumber: string): 
     if (!row || row.XH !== studentNumber || row.XNXQDM !== term || !['0', '1'].includes(row.SFAPSJ)) throw Error('INVALID_EXAMS');
     if (row.SFAPSJ === '0') continue;
     const { KSRWID: id, KCM: course, KSRQ: date, KSSJMS: time, JASMC: room } = row;
-    if ([id, course, date, time].some(text => typeof text !== 'string' || !text.trim()) || typeof room !== 'string') throw Error('INVALID_EXAMS');
-    const times = /^([01]\d|2[0-3]):([0-5]\d)\s*[-—–至]\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
-    if (!times || !/^\d{4}-\d{2}-\d{2}$/.test(date) || times[1] + times[2] >= times[3] + times[4]) throw Error('INVALID_EXAMS');
-    const startAt = Date.parse(date + 'T' + times[1] + ':' + times[2] + ':00+08:00');
-    if (!Number.isFinite(startAt) || new Date(startAt + 28800000).toISOString().slice(0, 10) !== date) throw Error('INVALID_EXAMS');
-    exams.push({ id, course, date, time, room, startAt });
+    exams.push(examFrom({ id, course, date, time, room }));
   }
   if (new Set(exams.map(exam => exam.id)).size !== exams.length) throw Error('INVALID_EXAMS');
   return exams.sort((a, b) => a.startAt - b.startAt);
@@ -38,6 +42,22 @@ export function examReminderPlan(accountId: number | null, exams: Exam[], offset
 }
 
 export type ExamCache = { term: string; rows: Exam[] };
+
+export function examCacheFrom(value: unknown): ExamCache | null {
+  const cache = value as ExamCache | null;
+  if (!cache || typeof cache.term !== 'string' || !/^\d{4}-\d{4}-[123]$/.test(cache.term) || !Array.isArray(cache.rows)) return null;
+  try {
+    const [from, to, semester] = cache.term.split('-');
+    if (examTermCode(from + '-' + to + '第' + semester + '学期') !== cache.term) return null;
+    const rows = cache.rows.map(row => {
+      const parsed = examFrom(row);
+      if (parsed.startAt !== row.startAt) throw Error('INVALID_EXAMS');
+      return parsed;
+    });
+    if (new Set(rows.map(row => row.id)).size !== rows.length) return null;
+    return { term: cache.term, rows: rows.sort((a, b) => a.startAt - b.startAt) };
+  } catch { return null; }
+}
 export async function reconcileExamSchedules(plan: ReturnType<typeof examReminderPlan>,
   existing: { identifier: string; at: number; revision?: string }[],
   cancel: (identifier: string) => Promise<unknown>, schedule: (item: ReturnType<typeof examReminderPlan>[number]) => Promise<unknown>) {

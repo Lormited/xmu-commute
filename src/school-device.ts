@@ -2,14 +2,14 @@ import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
 import { CALLBACK, CAS_LOGIN, IDENTITY, LNT_HOME, createSchoolBrowser } from './school-browser';
-import { defaultSettings, settingsFrom, type GlobalSettings, type Account, type SchoolDevice } from './learning';
+import { defaultSettings, settingsFrom, lntTermFrom, type GlobalSettings, type Account, type SchoolDevice } from './learning';
 import { captureSchoolCookies, schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
 import type { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
 import { isPosition } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
 import './runtime-logs';
-import { examTermCode, examsFrom, type ExamCache } from './exams.ts';
+import { examTermCode, examsFrom, examCacheFrom, type ExamCache } from './exams.ts';
 import { logRuntime, trackRuntime } from './runtime-logger';
 
 const fail = (code: string, httpStatus?: number) => Object.assign(Error(code), { code, httpStatus });
@@ -424,7 +424,8 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   }
   if (data?.version !== 4 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
   const accounts: CachedAccount[] = data.accounts.map((entry: CachedAccount) => {
-    const { account, learning, session, exams } = entry;
+    const { account, learning, session } = entry;
+    const exams = entry.exams === undefined ? undefined : examCacheFrom(entry.exams);
     if (!validId(account?.lntId) || !validStudentNumber(account.studentNumber) || typeof account.name !== 'string'
       || (learning !== null && learning?.version !== 1)) throw fail('INVALID_CACHE');
     const owner = learningAccount(learning);
@@ -546,10 +547,8 @@ export const schoolDevice: SchoolDevice = {
   async readExams(account) {
     const version = generation;
     boundSession(version, account);
-    const response = await query(endpoints.lntTerms, version, { headers: { Accept: 'application/json' } }, account) as { semesters?: { is_active?: boolean; name?: string }[] };
-    const activeTerms = response?.semesters?.filter(term => term.is_active === true);
-    if (activeTerms?.length !== 1 || typeof activeTerms[0].name !== 'string') throw fail('INVALID_LNT_TERM');
-    const term = examTermCode(activeTerms[0].name);
+    const response = await query(endpoints.lntTerms, version, { headers: { Accept: 'application/json' } }, account);
+    const term = examTermCode(lntTermFrom(response).name);
     const session = boundSession(version, account);
     const examOrigin = 'https://jw.xmu.edu.cn';
     const examRoot = '/jwapp/sys/studentWdksapApp/';
