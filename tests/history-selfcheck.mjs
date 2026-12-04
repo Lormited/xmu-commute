@@ -334,7 +334,7 @@ test('session rejection during refresh keeps the saved batch and does not start 
   };
   assert.equal(await f.learning.refresh(), false);
   assert.equal(f.learning.getSnapshot().authenticated, false);
-  assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
   assert.equal(f.stored(), previous);
   assert.strictEqual(f.learning.getSnapshot().account, before.account);
   assert.strictEqual(f.learning.getSnapshot().courses, before.courses);
@@ -372,7 +372,7 @@ test('login history and save failures retain the batch only for the same account
       }
       assert.ok(f.calls.some(([action, params]) => action === 'history' && params.studentId === account.lntId));
       assert.equal(f.learning.getSnapshot().authenticated, failure !== 'expired');
-      assert.equal(f.learning.getSnapshot().needsLogin, failure === 'expired');
+      assert.deepEqual(f.learning.getSnapshot().account, account);
       assert.match(f.learning.getSnapshot().message, failure === 'expired' ? /登录失效/ : failure === 'save' ? /保存失败/ : /历史签到读取失败/);
       assert.doesNotMatch(f.learning.getSnapshot().message, /private response/);
     } finally { late.resolve(); await pending; }
@@ -481,7 +481,7 @@ test('history errors keep the last saved collection and authentication expiry st
   assert.match(f.learning.getSnapshot().historyMessage, /保存失败/);
   f.device.save = save; f.device.read = async () => { throw Object.assign(Error('private data'), { code: 'AUTH_REQUIRED' }); };
   assert.equal(await f.learning.refreshHistory(), false);
-  assert.equal(f.learning.getSnapshot().authenticated, false); assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.equal(f.learning.getSnapshot().authenticated, false); assert.ok(f.learning.getSnapshot().account);
   assert.equal(f.learning.getSnapshot().historyMessage, null);
   assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
   f.device.read = () => assert.fail('expired sessions must wait for explicit login');
@@ -508,7 +508,7 @@ test('history waits for parallel peers and gives a late login failure priority o
     assert.equal(await pending, false);
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, false);
-    assert.equal(after.needsLogin, true);
+    assert.strictEqual(after.account, before.account);
     assert.equal(after.historyMessage, null);
     assert.equal(after.message, '学校登录失效，请重新登录');
     assert.strictEqual(after.history, before.history);
@@ -755,7 +755,7 @@ test('submission authentication expiry cancels in-flight history and finishes it
       assert.equal((await f.learning.submitNumber('81', '0007')).result, 'failed');
       assert.equal(f.learning.getSnapshot().historyRefreshing, false);
       assert.equal(f.learning.getSnapshot().authenticated, false);
-      assert.equal(f.learning.getSnapshot().needsLogin, true);
+      assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
     } finally { gate.resolve(); }
     if (setting) assert.equal(await setting, true);
     assert.equal(await history, false);

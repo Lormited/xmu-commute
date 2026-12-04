@@ -50,7 +50,7 @@ export type LearningSnapshot = GlobalSettings & {
   rollcalls: Rollcall[]; rollcallsAt: number | null; attendance: CompletedAttendance; pendingAttendance: CompletedAttendance;
   history: SchoolHistory[]; historyAt: number | null; historyRefreshing: boolean; historyMessage: string | null;
   homeRefreshAt: Date | null;
-  authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; loginProgress: string | null; message: string | null; needsLogin: boolean; metadataRestoreFailed: boolean; reminderCleanupFailed: boolean;
+  authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; loginProgress: string | null; message: string | null; metadataRestoreFailed: boolean; reminderCleanupFailed: boolean;
 };
 export type SchoolDevice = {
   load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings; reminderCleanupFailed?: boolean }>;
@@ -266,7 +266,7 @@ const reminderCleanupFailure = '已退出账号的提醒数据清理失败，请
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
 export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}) {
-  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, message: null, needsLogin: false, metadataRestoreFailed: false, reminderCleanupFailed: false };
+  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, message: null, metadataRestoreFailed: false, reminderCleanupFailed: false };
   let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
   const publish = (patch: Partial<LearningSnapshot>) => {
@@ -293,7 +293,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       generation++;
       if (!state.loggingIn) operation = null;
       historyOperation = null;
-      publish({ authenticated: false, needsLogin: true, refreshing: false,
+      publish({ authenticated: false, refreshing: false,
         historyRefreshing: false, historyMessage: null, message });
     }
     return message;
@@ -383,7 +383,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         catch (error) { void logRuntime('cache-read', 'failed', error); message = '学校本机数据读取失败，请重试或退出清理'; }
         const cachedAccount = saved?.account ?? null;
         attendanceNeedsSave = false;
-        publish({ ...empty, ...saved, ...settings, accounts, account: account ?? selected ?? cachedAccount, ready: true, authenticated: !!account, needsLogin: !account && !!(selected ?? cachedAccount), reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null) });
+        publish({ ...empty, ...saved, ...settings, accounts, account: account ?? selected ?? cachedAccount, ready: true, authenticated: !!account, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null) });
         return true;
       } catch {
         if (current(version)) {
@@ -537,7 +537,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           const retry = authorized ? handleSessionFailure(error, loginIdentity) : loginRetryMessage(error);
           if (!authorized || !retry) {
             const loginFailure = loginStage && Object.hasOwn(loginFailures, loginStage) ? loginFailures[loginStage] : undefined;
-            publish({ ...(!authorized && !state.authenticated ? { needsLogin: true } : {}),
+            publish({
               message: code === 'CANCELLED' ? '已取消学校登录' : loginFailure ?? retry ?? failure });
           }
         }
@@ -662,7 +662,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       let message: string | null = null;
       try { saved = cacheFrom(learning); }
       catch (error) { void logRuntime('cache-read', 'failed', error); message = '学校本机数据读取失败，请重试或退出清理'; }
-      publish({ ...empty, ...saved, ...settings, accounts, account: selected, authenticated: !!account, needsLogin: !!selected && !account, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null),
+      publish({ ...empty, ...saved, ...settings, accounts, account: selected, authenticated: !!account, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null),
         homeRefreshAt: selected && !account ? new Date(now()) : null });
       if (remove && reminderCleanupFailed) {
         void logRuntime('account-switch', 'failed', Error('CLEANUP_FAILED'), Date.now() - started);

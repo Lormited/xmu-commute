@@ -338,7 +338,8 @@ test('a reminder renewal failure stops the Job without scheduling the next lesso
   const running = fixture.runSchoolReminderJob('job-1');
   await flush();
   assert.deepEqual(fixture.finished, [['job-1', null]]);
-  assert.equal(fixture.schoolLearning.getSnapshot().needsLogin, true);
+  assert.equal(fixture.schoolLearning.getSnapshot().authenticated, false);
+  assert.deepEqual(fixture.schoolLearning.getSnapshot().account, fixture.account);
   assert.deepEqual(fixture.notices, []);
   await running;
 });

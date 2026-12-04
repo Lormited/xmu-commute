@@ -129,7 +129,7 @@ test('attachment authentication errors invalidate only the originating account',
     f.device.read = async () => { throw Object.assign(Error('failure'), error); };
     await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
     assert.equal(f.learning.getSnapshot().authenticated, false);
-    assert.equal(f.learning.getSnapshot().needsLogin, true);
+    assert.deepEqual(f.learning.getSnapshot().account, boundAccount);
     assert.deepEqual(todoDetail(f.learning.getSnapshot(), key, '42').detail, detail);
   }
   const f = fixture(cached);
@@ -143,7 +143,7 @@ test('attachment authentication errors invalidate only the originating account',
   await pending;
   assert.equal(f.learning.getSnapshot().account.lntId, 99);
   assert.equal(f.learning.getSnapshot().authenticated, true);
-  assert.equal(f.learning.getSnapshot().needsLogin, false);
+  assert.equal(f.learning.getSnapshot().loggingIn, false);
 });
 test('login expiry across learning, homework, history and reminders keeps the same cached state', async () => {
   for (const source of ['todos', 'homework', 'history', 'rollcalls']) {
@@ -159,7 +159,7 @@ test('login expiry across learning, homework, history and reminders keeps the sa
     else assert.equal(await f.learning.refresh(), false);
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, false, source);
-    assert.equal(after.needsLogin, true, source);
+    assert.strictEqual(after.account, before.account, source);
     assert.equal(after.message, '学校登录失效，请重新登录', source);
     assert.equal(after.historyMessage, null, source);
     assert.equal(after.refreshing, false, source);
@@ -171,7 +171,7 @@ test('login expiry across learning, homework, history and reminders keeps the sa
     assert.equal(f.calls.length, requests);
     f.device.read = read;
     assert.equal(await f.learning.login(), true);
-    assert.equal(f.learning.getSnapshot().needsLogin, false);
+    assert.equal(f.learning.getSnapshot().authenticated, true);
   }
 });
 test('background authentication expiry invalidates a concurrent learning refresh without clearing its cache', async () => {
@@ -189,7 +189,7 @@ test('background authentication expiry invalidates a concurrent learning refresh
   gate.resolve();
   assert.equal(await pending, false);
   const after = f.learning.getSnapshot();
-  assert.equal(after.needsLogin, true);
+  assert.equal(after.authenticated, false);
   assert.equal(after.refreshing, false);
   assert.strictEqual(after.todos, before.todos);
   assert.strictEqual(after.schedule, before.schedule);
@@ -215,11 +215,11 @@ test('a save already in progress keeps the committed cache visible after another
     };
     try {
       assert.deepEqual(await f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), []);
-      assert.equal(f.learning.getSnapshot().needsLogin, true);
+      assert.equal(f.learning.getSnapshot().authenticated, false);
     } finally { gate.resolve(); }
     assert.equal(await pending, false);
     const snapshot = f.learning.getSnapshot();
-    assert.equal(snapshot.needsLogin, true);
+    assert.equal(snapshot.authenticated, false);
     const disk = await f.device.load();
     assert.deepEqual(snapshot.todos, disk.learning.todos);
     assert.deepEqual(snapshot.history, disk.learning.history);
@@ -415,7 +415,7 @@ test('invalid learning data preserves the independently restored accounts and gl
   assert.deepEqual(snapshot.account, boundAccount);
   assert.equal(snapshot.reminders, true);
   assert.equal(snapshot.showWeekends, true);
-  assert.equal(snapshot.needsLogin, true);
+  assert.equal(snapshot.authenticated, false);
   assert.equal(snapshot.todosAt, null);
   assert.match(snapshot.message, /读取失败/);
   assert.equal(await f.learning.setSettings({ reminders: false, courseStyle: 'list' }), true);
@@ -481,7 +481,7 @@ test('a current learning snapshot without a usable session requires manual login
   assert.deepEqual(restored.todos, [todo]);
   assert.equal(restored.todosAt, 1000);
   assert.equal(restored.authenticated, false);
-  assert.equal(restored.needsLogin, true);
+  assert.deepEqual(restored.account, boundAccount);
   assert.equal(await f.learning.refresh(), false);
   assert.equal(await f.learning.refreshHistory(), false);
   assert.deepEqual(f.calls, ['load']);
@@ -494,7 +494,7 @@ test('restore exposes the bound account and refresh fills its missing first batc
   assert.deepEqual(f.calls, ['load']);
   assert.deepEqual(restored.account, boundAccount);
   assert.equal(restored.authenticated, true);
-  assert.equal(restored.needsLogin, false);
+  assert.equal(restored.loggingIn, false);
   assert.deepEqual([restored.todosAt, restored.coursesAt, restored.scheduleAt, restored.historyAt], [null, null, null, null]);
   assert.equal(f.stored(), null);
   const read = f.device.read;
@@ -515,7 +515,7 @@ test('first business read or save failure keeps authentication and ordinary refr
     else f.device.read = async action => { if (action === failure) throw Error('NETWORK'); return read(action); };
     assert.equal(await f.learning.login(), true);
     assert.equal(f.learning.getSnapshot().authenticated, true);
-    assert.equal(f.learning.getSnapshot().needsLogin, false);
+    assert.equal(f.learning.getSnapshot().loggingIn, false);
     assert.deepEqual(f.learning.getSnapshot().account, boundAccount);
     assert.deepEqual(f.learning.getSnapshot().todos, []);
     assert.equal(f.stored(), null);
@@ -548,11 +548,13 @@ test('invalid school data and failed storage retain the last saved page', async 
   const f = fixture(previous); await f.learning.restore();
   f.device.read = async () => { throw Object.assign(Error('opaque'), { code: 'AUTH_REQUIRED' }); };
   assert.equal(await f.learning.refresh(), false);
-  assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.deepEqual(f.learning.getSnapshot().account, boundAccount);
   assert.equal(f.learning.getSnapshot().authenticated, false);
   f.device.authenticate = async () => { throw Object.assign(Error('opaque'), { code: 'CANCELLED' }); };
   assert.equal(await f.learning.login(), false);
-  assert.equal(f.learning.getSnapshot().needsLogin, true, 'cancelled reauthentication must keep the expired-session state');
+  assert.equal(f.learning.getSnapshot().authenticated, false, 'cancelled reauthentication must keep the expired-session state');
+  assert.deepEqual(f.learning.getSnapshot().account, boundAccount);
+  assert.equal(f.learning.getSnapshot().message, '已取消学校登录');
   f.device.read = async () => { assert.fail('an expired session needs explicit login'); };
   assert.equal(await f.learning.refresh(), false);
   assert.equal(f.calls.includes('authenticate'), false, 'expired sessions never silently reauthenticate');
@@ -891,7 +893,7 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     };
     assert.equal(await f.learning.login(), true);
     assert.equal(f.learning.getSnapshot().authenticated, true);
-    assert.equal(f.learning.getSnapshot().needsLogin, false);
+    assert.equal(f.learning.getSnapshot().loggingIn, false);
     assert.deepEqual(f.learning.getSnapshot().account, account);
     assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), keep ? ['jwSchedule'] : ['jwTerms', 'jwWeek', 'jwSchedule']);
     assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : null);
@@ -1168,7 +1170,7 @@ test('late submission cannot repopulate logout or a replacement account; session
   const f = await attendanceFixture();
   f.device.answerNumber = async () => { throw Object.assign(Error('private-token'), { code: 'AUTH_REQUIRED' }); };
   assert.match((await f.learning.submitNumber('81', '0206')).message, /重新登录/);
-  assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.deepEqual(f.learning.getSnapshot().account, boundAccount);
   assert.equal(f.learning.getSnapshot().authenticated, false);
   assert.equal(f.learning.getSnapshot().rollcalls.length, 3);
   assert.equal(await f.learning.refresh(), false);
@@ -1188,7 +1190,7 @@ test('reauthentication keeps a confirmed receipt for the same account; old reads
   expired.device.answerNumber = async () => { throw Object.assign(Error('opaque'), { code: 'AUTH_REQUIRED' }); };
   await expired.learning.submitNumber('81', '0206');
   gate.resolve(); assert.equal(await refresh, false);
-  assert.equal(expired.learning.getSnapshot().needsLogin, true);
+  assert.deepEqual(expired.learning.getSnapshot().account, boundAccount);
   assert.equal(expired.learning.getSnapshot().authenticated, false);
   assert.equal(expired.learning.getSnapshot().refreshing, false);
 });
@@ -1326,7 +1328,7 @@ test('timetable stays cached across terms and when the device rejects a session'
     assert.equal(f.stored(), saved);
     for (const key of ['account', 'term', 'courses', 'todos', 'rollcalls', 'schedule', 'scheduleAt']) assert.strictEqual(f.learning.getSnapshot()[key], before[key], key);
     if (rejected) {
-      assert.equal(f.learning.getSnapshot().needsLogin, true);
+      assert.equal(f.learning.getSnapshot().authenticated, false);
       assert.deepEqual(f.calls, ['load', 'todos']);
       continue;
     }
