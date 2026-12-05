@@ -601,6 +601,31 @@ test('concurrent LNT reads share recovery, keep valid successes and replay only 
 });
 
 
+test('a late rejection from a replaced session preserves the current session', async () => {
+  const f = await boundFixture(), retried = deferred(), late = deferred(), counts = new Map();
+  f.handler = async url => {
+    if (!url.includes('/student/')) return;
+    const courseId = Number(new URL(url).pathname.split('/')[3]);
+    const count = (counts.get(courseId) ?? 0) + 1;
+    counts.set(courseId, count);
+    if (count === 1) return response(url, {}, 401);
+    if (courseId === 3) {
+      retried.resolve();
+      await late.promise;
+      return response(url, {}, 401);
+    }
+    return response(url, { rollcalls: [] });
+  };
+  const stale = assert.rejects(f.schoolDevice.read('history', { courseId: 3, studentId: 42 }, recoveryAccount), { code: 'CANCELLED' });
+  await retried.promise;
+  try {
+    await f.schoolDevice.read('history', { courseId: 4, studentId: 42 }, recoveryAccount);
+  } finally { late.resolve(); }
+  await stale;
+  assert.deepEqual((await f.schoolDevice.load()).account, recoveryAccount);
+  await f.schoolDevice.read('todos', undefined, recoveryAccount);
+});
+
 test('refresh homework and semester expiry share one renewal before courses and batch save', async () => {
   const f = await boundFixture(learningFixture()), renewal = deferred(), counts = new Map();
   await f.learning.restore();

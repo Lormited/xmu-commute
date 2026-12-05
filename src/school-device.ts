@@ -261,7 +261,12 @@ async function query(url: string, version: number, init: RequestInit, account?: 
   const expired = response.httpStatus === 401 || isLoginRedirect(url, response);
   if (lnt && expired) {
     if (!canRetry || (pending && !pending.abandoned)) {
-      if (active === session) { active = null; sessionFailure = 'AUTH_REQUIRED'; }
+      if (active !== session) {
+        boundSession(version, account);
+        throw fail('CANCELLED');
+      }
+      active = null;
+      sessionFailure = 'AUTH_REQUIRED';
       throw Object.assign(fail('AUTH_REQUIRED', response.httpStatus), { needsLogin: true });
     }
     if (recovering?.abandoned) await waitForRecovery(recovering.result, version, signal);
