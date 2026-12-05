@@ -148,8 +148,8 @@ export function SettingRow({ icon, title, value, onPress, danger = false, traili
   const content = <><Icon name={icon} color={danger ? c.red : c.icon} /><Text style={s.settingLabel}>{title}</Text>{value && <Text style={s.settingValue} numberOfLines={1}>{value}</Text>}{trailing ?? (onPress && <Icon name="chevron-forward" size={15} color="#b9b2c1" />)}{variant === 'group' && !last && <View style={s.insetRule} />}</>;
   return onPress ? <Tap haptic={haptic} disabled={disabled} label={title} onPress={onPress} style={[s.settingRow, rowStyle]}>{content}</Tap> : <View style={[s.settingRow, rowStyle]}>{content}</View>;
 }
-export function Choice({ title, description, selected, onPress }: { title: string; description?: string; selected: boolean; onPress: () => void }) {
-  return <Tap onPress={onPress} role="radio" label={title} accessibilityState={{ checked: selected }} style={[s.choice, selected && { backgroundColor: '#ece3f1', borderColor: '#d6c8df' }]}><View style={{ flex: 1, gap: 5 }}><Text style={s.todoTitle}>{title}</Text>{description && <Text style={s.small}>{description}</Text>}</View><Icon name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={selected ? c.accent : '#b6a8bf'} /></Tap>;
+export function Choice({ title, description, selected, onPress, multiple = false }: { title: string; description?: string; selected: boolean; onPress: () => void; multiple?: boolean }) {
+  return <Tap onPress={onPress} role={multiple ? 'checkbox' : 'radio'} label={title} accessibilityState={{ checked: selected }} style={[s.choice, selected && { backgroundColor: '#ece3f1', borderColor: '#d6c8df' }]}><View style={{ flex: 1, gap: 5 }}><Text style={s.todoTitle}>{title}</Text>{description && <Text style={s.small}>{description}</Text>}</View><Icon name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={selected ? c.accent : '#b6a8bf'} /></Tap>;
 }
 export function Segments({ labels, index, onChange }: { labels: readonly string[]; index: number; onChange: (index: number) => void }) {
   return <View style={{ flexDirection: 'row', padding: 5, borderRadius: 22, backgroundColor: 'rgba(224,211,231,.65)', gap: 5 }}>

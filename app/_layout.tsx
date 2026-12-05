@@ -42,6 +42,10 @@ function Navigation() {
         presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
         animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
       }} />
+      <Stack.Screen name="exam-reminder-settings" options={{
+        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
+        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
+      }} />
       <Stack.Screen name="conflict-styles" options={{
         presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
         animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,

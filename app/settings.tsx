@@ -20,11 +20,12 @@ export default function Settings() {
   }
   return <DetailScreen title="设置">
     <RowGroup>
-      <SettingRow icon="notifications-outline" title="签到提醒" last trailing={<Switch disabled={real && (!schoolRemindersAvailable || changingReminder || data.loggingIn)} accessibilityLabel={real ? '签到提醒' : '签到提醒（模拟开关）'} value={state.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
+      <SettingRow icon="notifications-outline" title="签到提醒" trailing={<Switch disabled={real && (!schoolRemindersAvailable || changingReminder || data.loggingIn)} accessibilityLabel={real ? '签到提醒' : '签到提醒（模拟开关）'} value={state.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
         if (real) void toggleReminder(enabled);
         else if (enabled && state.notificationPermission !== 'granted') setAsking(true);
         else dispatch({ type: 'reminders', enabled });
       })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+      <SettingRow haptic icon="calendar-outline" title="考试提醒" value={data.examOffsets.length ? `已选 ${data.examOffsets.length} 项` : '关闭'} last onPress={() => router.push('/exam-reminder-settings')} />
     </RowGroup>
     {real && reminderError && <Note tone="warning">提醒设置未能更新。请检查系统通知权限后重试。</Note>}
     {asking && <View style={s.detailBox}><Text style={s.rowLabel}>允许提醒？</Text><Text style={s.body}>模拟权限，不开启真实通知。</Text><Button label="允许（演示）" onPress={() => { dispatch({ type: 'permission', value: 'granted' }); setAsking(false); }} /><Button secondary label="暂不允许" onPress={() => { dispatch({ type: 'permission', value: 'denied' }); setAsking(false); }} /></View>}
