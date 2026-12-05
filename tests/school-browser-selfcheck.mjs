@@ -707,10 +707,11 @@ test('a timed-out attendance PUT stays in flight until the transport settles', a
 });
 
 test('failed renewal or an expired retry keeps the confirmed learning batch', async () => {
-  for (const failure of ['interactive', 'write', 'move', 'expired todos', 'expired history']) {
+  for (const failure of ['interactive', 'write', 'move', 'expired todos', 'expired history', 'expired exams']) {
     const history = failure === 'expired history';
+    const exams = failure === 'expired exams';
     const cache = learningFixture({ historyAt: 1000 });
-    const target = history ? '/student/42/' : '/todos';
+    const target = history ? '/student/42/' : exams ? '/api/semesters' : '/todos';
     const f = await boundFixture(cache);
     await f.learning.restore();
     const raw = f.files.get(cacheName), before = f.learning.getSnapshot();
@@ -722,7 +723,8 @@ test('failed renewal or an expired retry keeps the confirmed learning batch', as
       if (url === lntRoot) return redirect(url, failure === 'interactive' ? casLogin : '/user/index', [['Set-Cookie', 'lnt_session=renewed; Path=/; Secure']]);
       if (url === casLogin) return response(url, '<html>login</html>', 200, 'text/html');
     };
-    assert.equal(await (history ? f.learning.refreshHistory() : f.learning.refresh()), false, failure);
+    const refreshed = history ? f.learning.refreshHistory() : exams ? f.learning.refreshExams() : f.learning.refresh();
+    assert.equal(await refreshed, false, failure);
     assert.equal(f.learning.getSnapshot().authenticated, false);
     assert.strictEqual(f.learning.getSnapshot().todos, before.todos);
     assert.strictEqual(f.learning.getSnapshot().account, before.account);
