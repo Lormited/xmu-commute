@@ -44,7 +44,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   const syncResult = history ? (message ? 'offline' : null) : demo.syncResult;
   const enabled = Boolean(tab || resource) && state.loggedIn;
   const signingIn = real && data.loggingIn;
-  const loginRequired = real && !!data.account && data.needsLogin && !signingIn;
+  const loginRequired = real && !!data.account && !data.authenticated && !signingIn;
   const pull = useSharedValue(0);
   const rotation = useSharedValue(0);
   const result = useSharedValue(0);

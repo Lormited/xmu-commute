@@ -139,7 +139,7 @@ export default function Attendance() {
           <AttendanceMark success={phase === 'success'} />
           <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? real ? message || receiptTitle : '签到成功（模拟）' : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
         </View> : phase === 'ended' ? <View style={a.result}><Icon name="time-outline" size={34} /><Text style={s.rowLabel}>{message || receiptTitle}</Text></View>
-        : real && data.account && data.needsLogin ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
+        : real && data.account && !data.authenticated ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
         : phase === 'failed' ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text accessibilityRole="alert" style={[s.rowLabel, { textAlign: 'center' }]}>{message || (method === 'number' && code !== DEMO_CODE ? '签到码不正确' : '签到失败，请重试')}</Text><Button secondary label={eligible ? '重新签到' : '返回'} onPress={eligible ? resetInput : close} /></View>
         : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>签到不可用，请刷新后重试</Text><Button secondary label="返回" onPress={close} /></View>
         : method === 'number' ? <>

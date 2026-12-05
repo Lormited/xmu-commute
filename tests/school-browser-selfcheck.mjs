@@ -230,7 +230,8 @@ test('current learning data loads without an authenticated school session or net
   assert.equal(loaded.account, null);
   await f.learning.restore();
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
-  assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.equal(f.learning.getSnapshot().authenticated, false);
+  assert.ok(f.learning.getSnapshot().account);
   assert.equal(await f.learning.refresh(), false);
   assert.deepEqual(f.calls, []);
 });
@@ -257,7 +258,8 @@ test('a current learning cache keeps its data and gains a durable session on man
   const files = new Map([[cacheName, cacheEnvelope(learning)]]);
   const f = fixture(files);
   await f.learning.restore();
-  assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.equal(f.learning.getSnapshot().authenticated, false);
+  assert.ok(f.learning.getSnapshot().account);
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
   const login = f.schoolDevice.authenticate();
   await authorize(f); await initialize(f);
@@ -446,7 +448,7 @@ test('the device rejects wrong-account reads, submissions and saves, and never r
   const reopened = fixture(new Map([[cacheName, cacheEnvelope(learning, savedSession(f))]]));
   await reopened.learning.restore();
   assert.deepEqual(reopened.learning.getSnapshot().account, other);
-  assert.equal(reopened.learning.getSnapshot().needsLogin, true);
+  assert.equal(reopened.learning.getSnapshot().authenticated, false);
   assert.equal(await reopened.learning.refresh(), false);
   assert.deepEqual(reopened.calls, []);
 });
@@ -586,6 +588,32 @@ test('concurrent LNT reads share recovery, keep valid successes and replay only 
   assert.equal(CookieJar.deserializeSync(savedSession(f).cookies).getCookieStringSync(lntRoot), 'lnt_session=web-lnt');
 });
 
+
+test('refresh homework and semester expiry share one renewal before courses and batch save', async () => {
+  const f = await boundFixture(learningFixture()), renewal = deferred(), counts = new Map();
+  await f.learning.restore();
+  f.handler = async url => {
+    if (url === lntRoot) await renewal.promise;
+    if (!url.endsWith('/api/activities/7') && !url.endsWith('/api/semesters')) return;
+    const count = (counts.get(url) ?? 0) + 1;
+    counts.set(url, count);
+    if (count === 1) return response(url, {}, 401);
+    if (url.endsWith('/api/activities/7')) return response(url, { ...todo, data: { description: '正文' }, uploads: [] });
+  };
+  const refreshing = f.learning.refresh();
+  await tick();
+  try {
+    assert.deepEqual([...counts.values()], [1, 1]);
+    assert.equal(f.calls.filter(call => call.url === lntRoot).length, 1);
+    assert.deepEqual(f.cacheMoves, []);
+  } finally { renewal.resolve(); }
+  assert.equal(await refreshing, true);
+  assert.deepEqual([...counts.values()], [2, 2]);
+  assert.equal(f.calls.filter(call => call.url === lntRoot).length, 1);
+  assert.deepEqual(f.cacheMoves, [cacheName, cacheName]);
+  assert.equal(f.learning.getSnapshot().todos[0].detail.description, '正文');
+});
+
 test('each attendance PUT waits for durable recovery and an expired write is never replayed', async () => {
   const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: 0, speed: 0 };
   for (const submit of [
@@ -683,7 +711,7 @@ test('failed renewal or an expired retry keeps the confirmed learning batch', as
       if (url === casLogin) return response(url, '<html>login</html>', 200, 'text/html');
     };
     assert.equal(await (history ? f.learning.refreshHistory() : f.learning.refresh()), false, failure);
-    assert.equal(f.learning.getSnapshot().needsLogin, true);
+    assert.equal(f.learning.getSnapshot().authenticated, false);
     assert.strictEqual(f.learning.getSnapshot().todos, before.todos);
     assert.strictEqual(f.learning.getSnapshot().account, before.account);
     assert.strictEqual(f.learning.getSnapshot().history, before.history);
@@ -921,7 +949,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(f.cacheMoves, [cacheName, cacheName]);
   assert.deepEqual(authorized.requests, loginRequests);
   assert.deepEqual(f.calls.map(call => call.url), [
-    ...loginRequests, lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses',
+    ...loginRequests, lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', lntRoot + 'api/semesters', lntRoot + 'api/my-courses', rollcallsUrl,
     'https://jw.xmu.edu.cn' + timetablePaths[0], 'https://jw.xmu.edu.cn' + timetablePaths[1] + '?XNXQDM=20261',
     'https://jw.xmu.edu.cn' + timetablePaths[2], lntRoot + 'api/course/3/student/42/rollcalls?page=1&page_size=100', lntRoot + 'api/semesters',
   ]);
@@ -951,7 +979,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(reopened.learning.getSnapshot().todos, [todo]);
   assert.equal(reopened.learning.getSnapshot().authenticated, true);
   assert.equal(await reopened.learning.refresh(), true);
-  assert.deepEqual(reopened.calls.map(call => call.url), [lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', rollcallsUrl, lntRoot + 'api/semesters', lntRoot + 'api/my-courses']);
+  assert.deepEqual(reopened.calls.map(call => call.url), [lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/activities/7', lntRoot + 'api/semesters', lntRoot + 'api/my-courses', rollcallsUrl]);
   assert.equal(await f.learning.logout(), true);
   assert.deepEqual(envelope(f).accounts, []);
   assert.deepEqual(f.cookieCalls, ['clearAllStores', 'clearAllStores']);
@@ -999,7 +1027,7 @@ test('an expired academic session requires unified login while denied or unavail
     assert.equal(await login, !requiresLogin);
     const snapshot = f.learning.getSnapshot();
     assert.equal(snapshot.authenticated, !requiresLogin);
-    assert.equal(snapshot.needsLogin, requiresLogin);
+    assert.deepEqual({ ...snapshot.account }, recoveryAccount);
     assert.deepEqual(snapshot.todos, []);
     assert.equal(snapshot.loggingIn, false);
     assert.equal(selectedEntry(f).learning, null);
@@ -1051,7 +1079,7 @@ test('manual login verifies the JW session own student number and only saves sco
     assert.equal(f.learning.getSnapshot().authenticated, true);
     assert.equal(f.calls.filter(call => call.url === academicProfileUrl).length, 1);
     if (!valid) {
-      assert.equal(f.learning.getSnapshot().needsLogin, false);
+      assert.equal(f.learning.getSnapshot().loggingIn, false);
       assert.deepEqual(JSON.parse(JSON.stringify(f.learning.getSnapshot().account)), recoveryAccount);
       assert.deepEqual(f.cacheMoves, []);
       assert.equal(f.files.get(cacheName), previous);
@@ -1194,7 +1222,7 @@ test('authentication, cookie snapshot or cache storage failure preserves cached 
     assert.equal(await login, false);
     const failed = app.render();
     assert.equal(failed.data.authenticated, false);
-    assert.equal(failed.data.needsLogin, true);
+    assert.equal(failed.data.account?.lntId ?? null, cached ? recoveryAccount.lntId : null);
     assert.equal(failed.state.loggedIn, cached, 'cached content stays visible without granting a new session');
     assert.deepEqual(failed.data.todos, cached ? [todo] : []);
     assert.equal(f.files.get('school-learning.json'), cached ? saved : undefined);
@@ -1727,7 +1755,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     conflicts: (session, week) => { Object.assign(params, { session, week }); return conflictsPage.default(); },
     render() { cursor = 0; effectIndex = 0; context = provider.DemoProvider({ children: null }).props.value; return context; },
     loginButton(page) {
-      if (context.real && context.data.account && context.data.needsLogin) {
+      if (context.real && context.data.account) {
         const name = page === 'lnt' ? 'learning' : page === 'jw' ? 'schedule' : page;
         const notice = find(screen(name), (_, node) => node.type === ui.SchoolLoginNotice);
         return notice?.type(notice.props);
@@ -1979,7 +2007,7 @@ test('every login button opens the WebView directly; cancellation stays on the c
     await authorize(f); await initialize(f); assert.equal(await login, true);
     const failed = app.render();
     assert.equal(failed.state.loggedIn, true, 'authentication is visible before the first saved business batch');
-    assert.deepEqual({ ...failed.data.account }, recoveryAccount); assert.equal(failed.data.needsLogin, false);
+    assert.deepEqual({ ...failed.data.account }, recoveryAccount); assert.equal(failed.data.authenticated, true);
     assert.equal(app.loginButton('profile'), undefined);
     assert.equal(f.schoolBrowser.getSnapshot(), null);
     const refresh = app.refreshButton(); assert.ok(refresh); assert.equal(refresh.props.disabled, false);
@@ -2275,17 +2303,19 @@ test('learning tabs use independent school collections, preserve switching, and 
     assert.doesNotMatch(JSON.stringify(app.courseDetail('3')), /001-A|学校课程/);
   }
 });
-test('timetable requests send the current term and own student number without a week filter', async () => {
+test('timetable requests require the bound account and send only the term', async () => {
   const f = await boundFixture();
-  await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: 'invalid', studentNumber: '001234' }), { code: 'INVALID_TERM' });
-  await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: '20261', studentNumber: '009999' }), { code: 'AUTH_REQUIRED' });
-  await f.schoolDevice.read('jwSchedule', { jwTermCode: '20261', studentNumber: '001234' });
+  await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: 'invalid' }, recoveryAccount), { code: 'INVALID_TERM' });
+  for (const account of [undefined, { ...recoveryAccount, studentNumber: '009999' }, { ...recoveryAccount, lntId: 99 }]) {
+    await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: '20261' }, account), { code: 'AUTH_REQUIRED' });
+    assert.equal(f.calls.length, 0);
+  }
+  await f.schoolDevice.read('jwSchedule', { jwTermCode: '20261' }, recoveryAccount);
   const request = f.calls.at(-1);
   assert.ok(request.url.endsWith('/queryXspkjg.do'));
   assert.equal(request.options.method, 'POST');
   assert.equal(new Headers(request.options.headers).get('Content-Type'), 'application/x-www-form-urlencoded');
-  assert.equal(request.options.body, 'XNXQDM=20261&XH=001234');
-  assert.equal(new URLSearchParams(request.options.body).has('ZC'), false);
+  assert.equal(request.options.body, 'XNXQDM=20261');
   assert.equal(f.calls.length, 1);
 });
 
@@ -2537,7 +2567,7 @@ test('failed reminder renewal shows the homepage status and profile login withou
   };
   await f.learning.refreshPendingRollcalls(before.account, new AbortController().signal, () => true);
   const { data } = app.render();
-  assert.equal(data.needsLogin, true);
+  assert.strictEqual(data.account, before.account);
   assert.equal(data.authenticated, false);
   assert.strictEqual(data.todos, before.todos);
   assert.equal(f.files.get(cacheName), cached);
@@ -2553,6 +2583,12 @@ test('failed reminder renewal shows the homepage status and profile login withou
   app.render();
   const notice = app.loginButton('profile');
   assert.match(React.Children.toArray(notice.props.children).join(''), /学校登录失效，请重新登录.*已保留本机缓存.*设置保存失败/);
+  const login = notice.props.onPress(); await tick();
+  app.render();
+  for (const page of ['today', 'profile', 'lnt', 'jw']) assert.equal(app.loginButton(page), undefined);
+  f.schoolBrowser.cancel(); assert.equal(await login, false);
+  app.render();
+  assert.match(React.Children.toArray(app.loginButton('profile').props.children).join(''), /已取消学校登录/);
 });
 
 

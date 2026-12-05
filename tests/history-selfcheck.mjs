@@ -46,6 +46,73 @@ test('ordinary refresh reads each scheduled course once and replaces only its cu
   assert.strictEqual(learning.getSnapshot().history, snapshot.history);
   assert.match(learning.getSnapshot().message, /历史签到读取失败/);
 });
+test('ordinary history refresh constructs only Beijing-day records and sorts the merged collection once', async t => {
+  const now = Date.parse('2026-11-10T12:00:00+08:00');
+  const distinctCourse = { ...otherCourse, course_code: '002-A' };
+  const row = { ...scheduleRow, KSSJ: '08:00', JSSJ: '08:45' };
+  const history = [
+    { ...record, course_id: 3, course_name: course.name },
+    { ...record, course_id: 3, course_name: course.name, rollcall_id: 20, rollcall_time: '2026-11-10T08:08:00+08:00' },
+  ];
+  const f = fixture(JSON.stringify({ ...saved, courses: [course, distinctCourse], history, historyAt: 1000,
+    schedule: { jwTermCode: '20261', name: '秋季', currentWeek: 8, weeks: [8], weekAt: now,
+      rows: [row, { ...row, WID: 'row-2', BJDM: '002-A' }] }, scheduleAt: now }));
+  const { read, save } = f.device;
+  let constructed = 0, writes = 0;
+  const tracked = (rollcall_id, rollcall_time) => ({
+    ...record, rollcall_id, rollcall_time,
+    get rollcall_status() { constructed++; return 'closed'; },
+  });
+  const responses = new Map([
+    [3, [tracked(31, '2026-11-09T15:59:00Z'), tracked(32, '2026-11-10T02:15:00Z'), tracked(33, '2026-11-09T16:00:00Z')]],
+    [4, [tracked(41, '2026-11-08T09:00:00+08:00'), tracked(42, '2026-11-10T10:15:00+08:00')]],
+  ]);
+  f.device.read = async (action, params) => {
+    if (action === 'courses') return { courses: [course, distinctCourse] };
+    if (action === 'history') {
+      f.calls.push([action, params]);
+      return { rollcalls: responses.get(params.courseId) };
+    }
+    return read(action, params);
+  };
+  f.device.save = async value => { writes++; return save(value); };
+  const learning = createLearning(f.device, () => now);
+  await learning.restore();
+  const sorted = [], sort = Array.prototype.sort;
+  Array.prototype.sort = function (compare) {
+    if (this[0]?.rollcall_time) sorted.push(this.length);
+    return sort.call(this, compare);
+  };
+  let ordinaryWork, fullWork;
+  try {
+    assert.equal(await learning.refresh(), true);
+    assert.deepEqual(f.calls.filter(([action]) => action === 'history'), [['history', { courseId: 3, studentId: 42 }], ['history', { courseId: 4, studentId: 42 }]]);
+    assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [32, 42, 33, 11]);
+    assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
+    assert.equal(writes, 1);
+    ordinaryWork = { constructed, sorted: [...sorted] };
+
+    const previous = f.stored(), before = learning.getSnapshot();
+    responses.get(3)[0].status = 'unconfirmed';
+    assert.equal(await learning.refresh(), false);
+    assert.equal(f.stored(), previous);
+    assert.strictEqual(learning.getSnapshot().history, before.history);
+    assert.equal(writes, 1);
+    responses.get(3)[0].status = 'on_call_fine';
+
+    constructed = 0; sorted.length = 0;
+    assert.equal(await learning.refreshHistory(), true);
+    assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [32, 42, 33, 31, 41]);
+    assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
+    assert.equal(writes, 2);
+    fullWork = { constructed, sorted: [...sorted] };
+  } finally { Array.prototype.sort = sort; }
+  t.diagnostic('ordinary history work: ' + JSON.stringify(ordinaryWork));
+  t.diagnostic('full history work: ' + JSON.stringify(fullWork));
+  assert.deepEqual(ordinaryWork, { constructed: 3, sorted: [4] });
+  assert.deepEqual(fullWork, { constructed: 5, sorted: [5] });
+});
+
 test('ordinary refresh and today selection share the Xiamen Monday and teaching week across timezones', async () => {
   const anchor = Date.parse('2026-11-09T19:00:00+08:00');
   const now = Date.parse('2026-11-16T09:40:00+08:00');
@@ -267,7 +334,7 @@ test('session rejection during refresh keeps the saved batch and does not start 
   };
   assert.equal(await f.learning.refresh(), false);
   assert.equal(f.learning.getSnapshot().authenticated, false);
-  assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
   assert.equal(f.stored(), previous);
   assert.strictEqual(f.learning.getSnapshot().account, before.account);
   assert.strictEqual(f.learning.getSnapshot().courses, before.courses);
@@ -305,7 +372,7 @@ test('login history and save failures retain the batch only for the same account
       }
       assert.ok(f.calls.some(([action, params]) => action === 'history' && params.studentId === account.lntId));
       assert.equal(f.learning.getSnapshot().authenticated, failure !== 'expired');
-      assert.equal(f.learning.getSnapshot().needsLogin, failure === 'expired');
+      assert.deepEqual(f.learning.getSnapshot().account, account);
       assert.match(f.learning.getSnapshot().message, failure === 'expired' ? /登录失效/ : failure === 'save' ? /保存失败/ : /历史签到读取失败/);
       assert.doesNotMatch(f.learning.getSnapshot().message, /private response/);
     } finally { late.resolve(); await pending; }
@@ -414,7 +481,7 @@ test('history errors keep the last saved collection and authentication expiry st
   assert.match(f.learning.getSnapshot().historyMessage, /保存失败/);
   f.device.save = save; f.device.read = async () => { throw Object.assign(Error('private data'), { code: 'AUTH_REQUIRED' }); };
   assert.equal(await f.learning.refreshHistory(), false);
-  assert.equal(f.learning.getSnapshot().authenticated, false); assert.equal(f.learning.getSnapshot().needsLogin, true);
+  assert.equal(f.learning.getSnapshot().authenticated, false); assert.ok(f.learning.getSnapshot().account);
   assert.equal(f.learning.getSnapshot().historyMessage, null);
   assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
   f.device.read = () => assert.fail('expired sessions must wait for explicit login');
@@ -441,7 +508,7 @@ test('history waits for parallel peers and gives a late login failure priority o
     assert.equal(await pending, false);
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, false);
-    assert.equal(after.needsLogin, true);
+    assert.strictEqual(after.account, before.account);
     assert.equal(after.historyMessage, null);
     assert.equal(after.message, '学校登录失效，请重新登录');
     assert.strictEqual(after.history, before.history);
@@ -529,7 +596,7 @@ test('ordinary and history refresh preserve both collections in either order and
     const before = f.learning.getSnapshot(); f.calls.length = 0;
     const first = f.learning[order[0]](), second = f.learning[order[1]]();
     assert.equal(await first, true); assert.equal(await second, true);
-    const ordinary = ['todos', 'rollcalls', 'lntTerms', 'courses'], history = ['history', 'history'];
+    const ordinary = ['todos', 'lntTerms', 'courses', 'rollcalls'], history = ['history', 'history'];
     assert.deepEqual(f.calls.map(([action]) => action), order[0] === 'refreshHistory' ? [...history, ...ordinary] : [...ordinary, ...history]);
     const stored = JSON.parse(f.stored()); assert.equal(stored.history.length, 2);
     assert.deepEqual(stored.schedule, before.schedule); assert.equal(stored.scheduleAt, before.scheduleAt);
@@ -609,7 +676,7 @@ test('both ordinary/history orders preserve all collections, accepted receipts a
     const before = f.learning.getSnapshot(); f.calls.length = 0;
     const first = f.learning[order[0]](), second = f.learning[order[1]]();
     assert.equal(await first, true); assert.equal(await second, true);
-    const ordinary = ['todos', 'rollcalls', 'lntTerms', 'courses', ...(enabled ? ['jwSchedule'] : [])];
+    const ordinary = ['todos', 'lntTerms', 'courses', 'rollcalls', ...(enabled ? ['jwSchedule'] : [])];
     const history = ['history', 'history'];
     assert.deepEqual(f.calls.map(([action]) => action), order[0] === 'refreshHistory' ? [...history, ...ordinary] : [...ordinary, ...history]);
     const stored = JSON.parse(f.stored());
@@ -653,7 +720,7 @@ test('every failed ordinary request or save keeps the complete combined cache an
     const setup = await combinedFixture(enabled);
     await setup.learning.submitNumber('81', '0007'); await tick();
     const saved = setup.stored();
-    for (const failure of ['todos', 'rollcalls', 'lntTerms', 'courses', ...(enabled ? ['jwSchedule'] : []), 'save']) {
+    for (const failure of ['todos', 'lntTerms', 'courses', 'rollcalls', ...(enabled ? ['jwSchedule'] : []), 'save']) {
       const f = fixture(saved); await f.learning.restore();
       const before = f.learning.getSnapshot(), seen = [], read = f.device.read;
       f.learning.subscribe(() => seen.push(f.learning.getSnapshot()));
@@ -688,7 +755,7 @@ test('submission authentication expiry cancels in-flight history and finishes it
       assert.equal((await f.learning.submitNumber('81', '0007')).result, 'failed');
       assert.equal(f.learning.getSnapshot().historyRefreshing, false);
       assert.equal(f.learning.getSnapshot().authenticated, false);
-      assert.equal(f.learning.getSnapshot().needsLogin, true);
+      assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
     } finally { gate.resolve(); }
     if (setting) assert.equal(await setting, true);
     assert.equal(await history, false);
