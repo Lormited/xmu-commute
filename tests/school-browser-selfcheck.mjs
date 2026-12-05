@@ -479,6 +479,18 @@ test('overlapping learning and cookie writes preserve the latest data and sessio
   }
 });
 
+test('a failed bound-session save reports a shared login failure and preserves the cache', async () => {
+  const f = await boundFixture(learningFixture());
+  const before = f.files.get(cacheName);
+  f.failMove = true;
+  f.handler = async url => response(url, { todo_list: [todo] }, 200, 'application/json', [
+    ['Set-Cookie', 'lnt_session=rotated-lnt; Path=/; Secure'],
+  ]);
+  await assert.rejects(f.schoolDevice.read('todos'), { code: 'COOKIE_STORAGE', needsLogin: true });
+  assert.equal(f.files.get(cacheName), before);
+  assert.equal(f.files.has('school-learning.tmp'), false);
+});
+
 test('LNT courses use the selected semester and collect every page before returning', async () => {
   const f = await boundFixture();
   f.handler = async (url, options) => {

@@ -264,7 +264,11 @@ test('exam session failure invalidates a concurrent learning refresh and retains
   const f = fixture(), gate = deferred();
   const exams = { term: '2026-2027-1', rows: [{ id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') }] };
   let failure = null, savedExams = null;
-  f.device.readExams = async () => { if (failure) throw failure; return exams; };
+  f.device.readExams = async () => {
+    f.calls.push('readExams');
+    if (failure) throw failure;
+    return exams;
+  };
   f.device.saveExams = async (_account, value) => { savedExams = value; };
   assert.equal(await f.learning.login(), true);
   const before = f.learning.getSnapshot(), raw = f.stored(), read = f.device.read;
@@ -300,9 +304,10 @@ test('exam session failure invalidates a concurrent learning refresh and retains
   assert.equal(f.calls.length, calls);
 });
 test('login returns the final shared session status after exam refresh', async () => {
-  for (const needsLogin of [false, true]) {
+  for (const failure of [{ code: 'AUTH_REQUIRED' }, { code: 'AUTH_REQUIRED', needsLogin: true }, { code: 'COOKIE_STORAGE', needsLogin: true }]) {
+    const needsLogin = !!failure.needsLogin;
     const f = fixture();
-    f.device.readExams = async () => { throw Object.assign(Error('exam failure'), { code: 'AUTH_REQUIRED', needsLogin }); };
+    f.device.readExams = async () => { throw Object.assign(Error('exam failure'), failure); };
     f.device.saveExams = async () => { assert.fail('failed exam reads cannot save'); };
     assert.equal(await f.learning.login(), !needsLogin);
     const snapshot = f.learning.getSnapshot();

@@ -159,7 +159,7 @@ async function persistSession(session: BoundSession, version: number,
     check(version, signal);
     if ((error as { code?: string } | null)?.code === 'AUTH_REQUIRED') throw error;
     if (!login) { active = null; sessionFailure = 'COOKIE_STORAGE'; }
-    throw fail('COOKIE_STORAGE');
+    throw Object.assign(fail('COOKIE_STORAGE'), { needsLogin: !login });
   }
 }
 function profileAccount(value: unknown): Account {
