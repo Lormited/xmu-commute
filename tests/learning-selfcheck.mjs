@@ -922,7 +922,7 @@ test('ordinary refresh keeps the cached timetable and late timetable reads canno
   const original = f.learning.getSnapshot().schedule;
   f.calls.length = 0;
   assert.equal(await f.learning.refresh(), true);
-  assert.equal(f.calls.includes('jwSchedule'), false);
+  assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), []);
   assert.deepEqual(f.learning.getSnapshot().schedule, original);
   const pending = fixture(previous), gate = deferred(), read = pending.device.read;
   await pending.learning.restore();
@@ -969,9 +969,9 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     f.loginAs(account);
     let failedAction = 'jwSchedule';
     const scheduleCalls = [];
-    f.device.read = async (action, params) => {
+    f.device.read = async (action, params, owner) => {
       f.calls.push(action);
-      if (action === 'jwSchedule') scheduleCalls.push([action, params]);
+      if (action.startsWith('jw')) scheduleCalls.push([action, params, owner]);
       if (action === failedAction) throw Error('NETWORK');
       return action === 'todos' ? { todo_list: [nextTodo] }
         : action === 'courses' ? { courses: [nextCourse] }
@@ -981,7 +981,9 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     assert.equal(f.learning.getSnapshot().authenticated, true);
     assert.equal(f.learning.getSnapshot().loggingIn, false);
     assert.deepEqual(f.learning.getSnapshot().account, account);
-    assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), keep ? ['jwSchedule'] : ['jwTerms', 'jwWeek', 'jwSchedule']);
+    const expectedScheduleCalls = [...(keep ? [] : [['jwTerms', undefined, account], ['jwWeek', { jwTermCode: '20261' }, account]]),
+      ['jwSchedule', { jwTermCode: '20261' }, account]];
+    assert.deepEqual(scheduleCalls, expectedScheduleCalls);
     assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : null);
     for (const [key, blank] of Object.entries({ todos: [], courses: [], rollcalls: [], history: [], attendance: {}, schedule: null, term: null, refreshSchedule: true })) {
       assert.deepEqual(f.learning.getSnapshot()[key], keep ? oldBatch[key] : blank, key);
@@ -990,7 +992,7 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : null);
     failedAction = null; scheduleCalls.length = 0; f.calls.length = 0;
     assert.equal(await f.learning.refresh(), true);
-    assert.deepEqual(scheduleCalls, [['jwSchedule', { jwTermCode: '20261', studentNumber: account.studentNumber }]]);
+    assert.deepEqual(scheduleCalls, expectedScheduleCalls);
     assert.deepEqual(f.calls, ['todos', 'homework', 'lntTerms', 'courses', 'rollcalls', ...(keep ? [] : ['jwTerms', 'jwWeek']), 'jwSchedule', ...(keep ? [] : ['history']), 'save']);
     const snapshot = f.learning.getSnapshot(), savedB = JSON.parse(f.stored());
     assert.deepEqual(snapshot.account, account);
@@ -1387,8 +1389,7 @@ test('disabled ordinary refresh reads the core batch without timetable requests 
     assert.equal(await enabled.learning.setSettings({ refreshSchedule: false }), true);
     enabled.calls.length = 0;
     assert.equal(await enabled.learning.refresh(), true);
-    assert.equal(enabled.calls.includes('jwSchedule'), false);
-    assert.equal(enabled.calls.includes('jwPeriods'), false);
+    assert.deepEqual(enabled.calls.filter(action => action.startsWith('jw')), []);
   }
 });
 

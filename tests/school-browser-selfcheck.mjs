@@ -2302,17 +2302,19 @@ test('learning tabs use independent school collections, preserve switching, and 
     assert.doesNotMatch(JSON.stringify(app.courseDetail('3')), /001-A|学校课程/);
   }
 });
-test('timetable requests send the current term and own student number without a week filter', async () => {
+test('timetable requests require the bound account and send only the term', async () => {
   const f = await boundFixture();
-  await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: 'invalid', studentNumber: '001234' }), { code: 'INVALID_TERM' });
-  await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: '20261', studentNumber: '009999' }), { code: 'AUTH_REQUIRED' });
-  await f.schoolDevice.read('jwSchedule', { jwTermCode: '20261', studentNumber: '001234' });
+  await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: 'invalid' }, recoveryAccount), { code: 'INVALID_TERM' });
+  for (const account of [undefined, { ...recoveryAccount, studentNumber: '009999' }, { ...recoveryAccount, lntId: 99 }]) {
+    await assert.rejects(f.schoolDevice.read('jwSchedule', { jwTermCode: '20261' }, account), { code: 'AUTH_REQUIRED' });
+    assert.equal(f.calls.length, 0);
+  }
+  await f.schoolDevice.read('jwSchedule', { jwTermCode: '20261' }, recoveryAccount);
   const request = f.calls.at(-1);
   assert.ok(request.url.endsWith('/queryXspkjg.do'));
   assert.equal(request.options.method, 'POST');
   assert.equal(new Headers(request.options.headers).get('Content-Type'), 'application/x-www-form-urlencoded');
-  assert.equal(request.options.body, 'XNXQDM=20261&XH=001234');
-  assert.equal(new URLSearchParams(request.options.body).has('ZC'), false);
+  assert.equal(request.options.body, 'XNXQDM=20261');
   assert.equal(f.calls.length, 1);
 });
 

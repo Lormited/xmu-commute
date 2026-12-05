@@ -65,23 +65,24 @@ test('schedule needs only arrangement rows, keeps late sections, and validates t
 });
 
 test('daily schedule requests reuse the calendar anchor until the calculated week leaves its range', async () => {
-  const calls = [], device = { read: async (action, params) => {
-    calls.push([action, params]);
+  const account = { lntId: 42, studentNumber: '001234', name: '测试同学' };
+  const calls = [], device = { read: async (action, params, owner) => {
+    calls.push([action, params, owner]);
     return action === 'jwTerms' ? { datas: { kfdxnxqcx: { rows: [{ DM: '20261', MC: term.name }] } } }
       : action === 'jwWeek' ? { success: true, currentZc: 8, zcList: term.weeks.map(ZC => ({ ZC })) }
       : { success: true, pkjgList: [] };
   } };
   const cached = { ...term, weekAt: at, rows: [] };
-  const next = await scheduleModule.readSchedule(device, '001234', () => at + 604800000, cached);
-  assert.deepEqual(calls.map(([action]) => action), ['jwSchedule']);
+  const next = await scheduleModule.readSchedule(device, account, () => at + 604800000, cached);
+  assert.deepEqual(calls, [['jwSchedule', { jwTermCode: '20261' }, account]]);
   assert.equal(next.weekAt, at);
   assert.equal(next.currentWeek, 8);
   assert.equal(scheduleModule.schoolScheduleView({ courses, schedule: next }, new Date(at + 604800000)).currentWeek, 9);
   assert.deepEqual(next.weeks, term.weeks, 'empty arrangements retain teaching weeks without lessons');
   for (const calendar of [null, { ...cached, weekAt: at - 20 * 604800000 }]) {
     calls.length = 0;
-    const refreshed = await scheduleModule.readSchedule(device, '001234', () => at, calendar);
-    assert.deepEqual(calls.map(([action]) => action), ['jwTerms', 'jwWeek', 'jwSchedule']);
+    const refreshed = await scheduleModule.readSchedule(device, account, () => at, calendar);
+    assert.deepEqual(calls, [['jwTerms', undefined, account], ['jwWeek', { jwTermCode: '20261' }, account], ['jwSchedule', { jwTermCode: '20261' }, account]]);
     assert.equal(refreshed.weekAt, at);
   }
 });

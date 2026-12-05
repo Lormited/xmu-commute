@@ -310,14 +310,14 @@ async function read(action: Parameters<SchoolDevice['read']>[0], params?: Parame
   if (action === 'history' && (!Number.isSafeInteger(params?.courseId) || params!.courseId! <= 0
     || !Number.isSafeInteger(params?.studentId) || params!.studentId! <= 0)) throw fail('INVALID_HISTORY_QUERY');
   if (action === 'history' && params!.studentId !== boundSession(version, account).account.lntId) throw fail('AUTH_REQUIRED');
-  if (timetable && params?.studentNumber !== boundSession(version, account).account.studentNumber) throw fail('AUTH_REQUIRED');
+  if (timetable && !account) throw fail('AUTH_REQUIRED');
   const url = action === 'history'
     ? `https://lnt.xmu.edu.cn/api/course/${params!.courseId}/student/${params!.studentId}/rollcalls?page=1&page_size=100`
     : action === 'jwWeek'
     ? 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/getZcxx.do?' + new URLSearchParams({ XNXQDM: params!.jwTermCode! }) : timetable ? 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/queryXspkjg.do' : endpoints[action as keyof typeof endpoints];
   return query(url, version, timetable ? {
     method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ XNXQDM: params!.jwTermCode!, XH: params?.studentNumber ?? '' }).toString(),
+    body: new URLSearchParams({ XNXQDM: params!.jwTermCode! }).toString(),
   } : { headers: { Accept: 'application/json' } }, account, true, signal);
 }
 function jsonResponse(response: { contentType: string; text: string }): unknown {

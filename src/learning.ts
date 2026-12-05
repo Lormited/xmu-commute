@@ -60,7 +60,7 @@ export type SchoolDevice = {
   save(learning: SavedLearning): Promise<void>;
   clear(): Promise<void>;
   authenticate(): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings }>;
-  read(action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms' | 'jwWeek' | 'courses' | 'history' | 'jwSchedule' | 'homework' | 'homeworkUpload', params?: { semesterId?: number; jwTermCode?: string; courseId?: number; studentId?: number; studentNumber?: string; activityId?: number; referenceId?: number }, account?: Account, signal?: AbortSignal): Promise<unknown>;
+  read(action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms' | 'jwWeek' | 'courses' | 'history' | 'jwSchedule' | 'homework' | 'homeworkUpload', params?: { semesterId?: number; jwTermCode?: string; courseId?: number; studentId?: number; activityId?: number; referenceId?: number }, account?: Account, signal?: AbortSignal): Promise<unknown>;
   answerNumber(rollcallId: string, numberCode: string, account: Account): Promise<AttendanceReceipt>;
   submitLocation(rollcallId: string, position: Position, account: Account): Promise<AttendanceReceipt>;
   submitQr(rollcallId: string, data: unknown, account: Account): Promise<AttendanceReceipt>;
@@ -497,7 +497,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (!current(version)) return false;
         progress('正在读取教务数据');
         failure = '教务课表更新失败，已保留原数据';
-        const schedule = includeSchedule ? await readSchedule(device, account.studentNumber, now, state.schedule, account) : state.schedule;
+        const schedule = includeSchedule ? await readSchedule(device, account, now, state.schedule) : state.schedule;
         if (!current(version)) return false;
         const keepHistory = state.term?.id === term.id;
         const date = refreshAt;

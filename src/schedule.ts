@@ -1,5 +1,5 @@
 import { courses as courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
-import type { LearningSnapshot, SchoolDevice } from './learning.ts';
+import type { Account, LearningSnapshot, SchoolDevice } from './learning.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
   const time = schoolClock(now).toISOString().slice(11, 16);
@@ -62,17 +62,17 @@ function weeksFrom(value: unknown): Pick<SchoolSchedule, 'currentWeek' | 'weeks'
   if (weeks.some(week => week < 1)) throw Error('INVALID_WEEKS');
   return { currentWeek: response.currentZc == null || response.currentZc === '' ? 0 : weekNumber(response.currentZc), weeks };
 }
-export async function readSchedule(device: SchoolDevice, studentNumber: string, now = Date.now, cached: SchoolSchedule | null = null, account?: import('./learning.ts').Account): Promise<SchoolSchedule> {
+export async function readSchedule(device: SchoolDevice, account: Account, now = Date.now, cached: SchoolSchedule | null = null): Promise<SchoolSchedule> {
   const elapsedWeeks = cached ? weeksSince(schoolClock(new Date(now())), monday(schoolClock(new Date(cached.weekAt)))) : 0;
   if (cached && cached.weeks.includes(cached.currentWeek + elapsedWeeks)) {
-    const rows = await device.read('jwSchedule', { jwTermCode: cached.jwTermCode, studentNumber }, account);
+    const rows = await device.read('jwSchedule', { jwTermCode: cached.jwTermCode }, account);
     return { ...cached, rows: scheduleRowsFrom(rows) };
   }
   for (const candidate of termsFrom(await device.read('jwTerms', undefined, account))) {
     const week = weeksFrom(await device.read('jwWeek', { jwTermCode: candidate.jwTermCode }, account));
     if (!week.weeks.includes(week.currentWeek)) continue;
     const weekAt = now();
-    const rows = await device.read('jwSchedule', { jwTermCode: candidate.jwTermCode, studentNumber }, account);
+    const rows = await device.read('jwSchedule', { jwTermCode: candidate.jwTermCode }, account);
     return { ...candidate, ...week, weekAt, rows: scheduleRowsFrom(rows) };
   }
   throw Error('NO_CURRENT_TERM');
