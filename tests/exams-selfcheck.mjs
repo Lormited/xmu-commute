@@ -10,12 +10,14 @@ test('exam term follows active academic term beyond teaching weeks', () => {
 
 test('scheduled exam rows preserve the school date and time; valid empty differs from failure', () => {
   const term = '2026-2027-1';
-  const row = { KSRWID: '1', XH: 'synthetic', XNXQDM: term, SFAPSJ: '1', KCM: '合成考试', KSRQ: '2027-01-05', KSSJMS: '08:00-10:00', JASMC: '教学楼', ZWH: '10' };
+  const row = { KSRWID: '1', XH: 'synthetic', XNXQDM: term, SFAPSJ: '1', KCM: '合成考试', KSRQ: '2027-01-05', KSSJMS: '2027-01-05 08:00-10:00(星期二)', JASMC: '教学楼', ZWH: '10' };
   const response = rows => ({ code: '0', datas: { cxxsksap: { rows, totalSize: rows.length } } });
   assert.deepEqual(examsFrom(response([row]), term, 'synthetic'), [{ id: '1', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '教学楼', startAt: Date.parse('2027-01-05T08:00:00+08:00') }]);
+  assert.equal(examsFrom(response([{ ...row, KSSJMS: '08:00-10:00' }]), term, 'synthetic')[0].time, '08:00-10:00');
   assert.deepEqual(examsFrom(response([]), term, 'synthetic'), []);
   assert.throws(() => examsFrom(response([{ ...row, XH: 'different' }]), term, 'synthetic'));
   assert.throws(() => examsFrom(response([{ ...row, KSRQ: '2027-02-31' }]), term, 'synthetic'));
+  assert.throws(() => examsFrom(response([{ ...row, KSSJMS: '2027-01-05 10:00-08:00(星期二)' }]), term, 'synthetic'));
   assert.throws(() => examsFrom({ code: '403' }, term, 'synthetic'));
 });
 import { defaultExamOffsets, examReminderPlan } from '../src/exams.ts';

@@ -552,7 +552,7 @@ export const schoolDevice: SchoolDevice = {
     const session = boundSession(version, account);
     const examOrigin = 'https://jw.xmu.edu.cn';
     const examRoot = '/jwapp/sys/studentWdksapApp/';
-    const entryUrl = examOrigin + '/appShow?appId=4768574631264620';
+    const entryUrl = examOrigin + examRoot + '*default/index.do';
     let url = entryUrl;
     let entered = false;
     let changed = false;
@@ -562,14 +562,12 @@ export const schoolDevice: SchoolDevice = {
       changed = setSchoolCookies(session.jar, url, response.headers) || changed;
       if (redirects.has(response.httpStatus)) {
         if (!response.location) throw fail('HTTP_ERROR', response.httpStatus);
-        const next = schoolHttpUrl(new URL(response.location, url).href);
-        if (next.origin !== examOrigin && next.origin !== new URL(CAS_LOGIN).origin) throw fail('UNTRUSTED_LINK');
-        url = next.href;
+        url = schoolHttpUrl(new URL(response.location, url).href).href;
         continue;
       }
       schoolResult(url, response);
       const target = new URL(url);
-      if (target.origin !== examOrigin || !target.pathname.startsWith(examRoot) || !response.contentType.includes('html')) throw fail('AUTH_REQUIRED');
+      if (target.origin !== examOrigin || !response.contentType.includes('html')) throw fail('AUTH_REQUIRED');
       entered = true;
       break;
     }

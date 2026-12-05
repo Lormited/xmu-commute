@@ -8,11 +8,11 @@ export function examTermCode(name: string) {
 
 function examFrom({ id, course, date, time, room }: Omit<Exam, 'startAt'>): Exam {
   if ([id, course, date, time].some(text => typeof text !== 'string' || !text.trim()) || typeof room !== 'string') throw Error('INVALID_EXAMS');
-  const times = /^([01]\d|2[0-3]):([0-5]\d)\s*[-—–至]\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  const times = /^(?:\d{4}-\d{2}-\d{2}\s+)?([01]\d|2[0-3]):([0-5]\d)\s*[-—–至]\s*([01]\d|2[0-3]):([0-5]\d)(?:\s*[（(][^）)]*[）)])?$/.exec(time.trim());
   if (!times || !/^\d{4}-\d{2}-\d{2}$/.test(date) || times[1] + times[2] >= times[3] + times[4]) throw Error('INVALID_EXAMS');
   const startAt = Date.parse(date + 'T' + times[1] + ':' + times[2] + ':00+08:00');
   if (!Number.isFinite(startAt) || new Date(startAt + 28800000).toISOString().slice(0, 10) !== date) throw Error('INVALID_EXAMS');
-  return { id, course, date, time, room, startAt };
+  return { id, course, date, time: times[1] + ':' + times[2] + '-' + times[3] + ':' + times[4], room, startAt };
 }
 
 export function examsFrom(value: unknown, term: string, studentNumber: string): Exam[] {
