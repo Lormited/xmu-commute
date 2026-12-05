@@ -51,7 +51,7 @@ let mustClear = false;
 type BoundSession = { account: Account; jar: CookieJar; recovery?: Promise<void> };
 type CachedLearning = { version: 1; account?: Account };
 type CachedSession = { account: Account; cookies: unknown };
-type SchoolResponse = { httpStatus: number; contentType: string; text: string; bytes?: Uint8Array; location: string | null; headers: readonly (readonly [string, string])[] };
+type SchoolResponse = { url: string; httpStatus: number; contentType: string; text: string; bytes?: Uint8Array; location: string | null; headers: readonly (readonly [string, string])[] };
 const lntOrigin = new URL(LNT_HOME).origin;
 const renewalHosts = new Set(['lnt.xmu.edu.cn', 'ids.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'c-mobile.xmu.edu.cn']);
 const redirects = new Set([301, 302, 303, 307, 308]);
@@ -79,7 +79,7 @@ function boundSession(version: number, account?: Account) {
   if (account) assertLntAccount(account, active.account);
   return active;
 }
-function request(url: string, version: number, init: RequestInit = {}, jar?: CookieJar, signal?: AbortSignal, binary = false, readOnly = false) {
+function request(url: string, version: number, init: RequestInit = {}, jar?: CookieJar, signal?: AbortSignal, binary = false, readOnly = false, navigation = false) {
   check(version, signal);
   const target = schoolHttpUrl(url);
   const controller = new AbortController();
@@ -105,8 +105,9 @@ function request(url: string, version: number, init: RequestInit = {}, jar?: Coo
     const bytes = binary && response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : undefined;
     const text = bytes ? '' : await response.text();
     check(version, controller.signal);
-    if (schoolHttpUrl(response.url).href !== target.href) throw fail('INVALID_RESPONSE');
-    return { text, bytes, contentType: response.headers.get('content-type') ?? '', httpStatus: response.status,
+    const actual = schoolHttpUrl(response.url);
+    if (actual.href !== target.href && !navigation) throw fail('INVALID_RESPONSE');
+    return { url: actual.href, text, bytes, contentType: response.headers.get('content-type') ?? '', httpStatus: response.status,
       location: response.headers.get('location'), headers: response._rawHeaders } satisfies SchoolResponse;
   })();
   const task = (interrupted ? Promise.race([transport, interrupted]) : transport).catch(error => {
@@ -552,21 +553,21 @@ export const schoolDevice: SchoolDevice = {
     const session = boundSession(version, account);
     const examOrigin = 'https://jw.xmu.edu.cn';
     const examRoot = '/jwapp/sys/studentWdksapApp/';
-    const entryUrl = examOrigin + examRoot + '*default/index.do';
+    const entryUrl = examOrigin + '/appShow?appId=4768574631264620';
     let url = entryUrl;
     let entered = false;
     let changed = false;
     for (let hop = 0; hop < 10; hop++) {
-      const response = await request(url, version, { headers: { Accept: 'text/html' } }, session.jar, undefined, false, true);
+      const response = await request(url, version, { headers: { Accept: 'text/html' } }, session.jar, undefined, false, true, true);
       if (active !== session) throw fail('CANCELLED');
-      changed = setSchoolCookies(session.jar, url, response.headers) || changed;
+      changed = setSchoolCookies(session.jar, response.url, response.headers) || changed;
       if (redirects.has(response.httpStatus)) {
         if (!response.location) throw fail('HTTP_ERROR', response.httpStatus);
-        url = schoolHttpUrl(new URL(response.location, url).href).href;
+        url = schoolHttpUrl(new URL(response.location, response.url).href).href;
         continue;
       }
-      schoolResult(url, response);
-      const target = new URL(url);
+      schoolResult(response.url, response);
+      const target = new URL(response.url);
       if (target.origin !== examOrigin || !response.contentType.includes('html')) throw fail('AUTH_REQUIRED');
       entered = true;
       break;

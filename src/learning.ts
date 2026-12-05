@@ -670,7 +670,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       } catch (error) {
         if (valid()) {
           const { code, httpStatus } = (error as { code?: string; httpStatus?: number }) ?? {};
-          const reason = httpStatus ? 'HTTP ' + httpStatus : loginRetryMessage(error) ?? (code === 'TIMEOUT' ? '连接超时' : '查询或保存失败');
+          const reason = loginRetryMessage(error) ?? (httpStatus ? 'HTTP ' + httpStatus : code === 'TIMEOUT' ? '连接超时' : '查询或保存失败');
           publish({ examMessage: '考试安排更新失败（' + reason + '），已保留原数据' });
         }
         void logRuntime('school-request', 'failed', error, Date.now() - started);

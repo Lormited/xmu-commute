@@ -2882,16 +2882,18 @@ test('shared todo dates change only with the ordinary refresh; missing deadlines
   assert.equal(preview.todoClock.listener, null);
 });
 
-test('exam read opens the official exam app directly and preserves read-only failure', async () => {
+test('exam read opens the official exam app entry and preserves read-only failure', async () => {
   const f = await boundFixture(learningFixture());
-  const entry = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/*default/index.do';
+  const entry = 'https://jw.xmu.edu.cn/appShow?appId=4768574631264620';
+  const landing = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/index.do';
   const examUrl = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
   const term = '2026-2027-1';
   const row = { KSRWID: 'test', XH: profile.user_no, XNXQDM: term, SFAPSJ: '1', KCM: '测试考试', KSRQ: '2027-01-05', KSSJMS: '2027-01-05 08:00-10:00(星期二)', JASMC: '测试房间' };
   let denied = false;
   f.handler = async (url, options) => {
     if (url === lntRoot + 'api/semesters') return response(url, { semesters: [{ id: 9, name: '2026-2027第1学期', is_active: true }] });
-    if (url === entry) return denied ? response(url, '', 403, 'text/html') : response(url, '<html>考试安排</html>', 200, 'text/html');
+    if (url === entry) return denied ? response(url, '', 403, 'text/html') : redirect(url, landing);
+    if (url === landing) return response(url, '<html>考试安排</html>', 200, 'text/html');
     if (url === examUrl) {
       assert.equal(options.method, 'POST');
       assert.equal(new URLSearchParams(options.body).get('XNXQDM'), term);
@@ -2900,7 +2902,7 @@ test('exam read opens the official exam app directly and preserves read-only fai
   };
   await f.learning.restore();
   assert.equal(await f.learning.refreshExams(), true);
-  assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry, examUrl]);
+  assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry, landing, examUrl]);
   assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
   denied = true;
   f.calls.length = 0;
@@ -2912,7 +2914,7 @@ test('exam read opens the official exam app directly and preserves read-only fai
 
 test('exam entry follows the school app redirect without requiring an exam-app landing path', async () => {
   const f = await boundFixture(learningFixture());
-  const entry = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/*default/index.do';
+  const entry = 'https://jw.xmu.edu.cn/appShow?appId=4768574631264620';
   const portal = 'https://jw.xmu.edu.cn/new/index.html';
   const examUrl = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
   const term = '2026-2027-1';
@@ -2932,9 +2934,30 @@ test('exam entry follows the school app redirect without requiring an exam-app l
   assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry, portal, examUrl]);
 });
 
+test('exam entry accepts the canonical response URL returned by native navigation', async () => {
+  const f = await boundFixture(learningFixture());
+  const entry = 'https://jw.xmu.edu.cn/appShow?appId=4768574631264620';
+  const canonical = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/index.do';
+  const examUrl = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
+  const term = '2026-2027-1';
+  const row = { KSRWID: 'test', XH: profile.user_no, XNXQDM: term, SFAPSJ: '1', KCM: '测试考试', KSRQ: '2027-01-05', KSSJMS: '2027-01-05 08:00-10:00(星期二)', JASMC: '测试房间' };
+  f.handler = async (url, options) => {
+    if (url === lntRoot + 'api/semesters') return response(url, { semesters: [{ id: 9, name: '2026-2027第1学期', is_active: true }] });
+    if (url === entry) return response(canonical, '<html>考试安排</html>', 200, 'text/html');
+    if (url === examUrl) {
+      assert.equal(options.method, 'POST');
+      assert.equal(new URLSearchParams(options.body).get('XNXQDM'), term);
+      return response(url, { code: '0', datas: { cxxsksap: { rows: [row], totalSize: 1 } } });
+    }
+  };
+  await f.learning.restore();
+  assert.equal(await f.learning.refreshExams(), true);
+  assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry, examUrl]);
+});
+
 test('exam entry that reaches the school login page stops before the exam query', async () => {
   const f = await boundFixture(learningFixture());
-  const entry = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/*default/index.do';
+  const entry = 'https://jw.xmu.edu.cn/appShow?appId=4768574631264620';
   const login = 'https://ids.xmu.edu.cn/authserver/login?service=exam';
   f.handler = async url => {
     if (url === lntRoot + 'api/semesters') return response(url, { semesters: [{ id: 9, name: '2026-2027第1学期', is_active: true }] });
