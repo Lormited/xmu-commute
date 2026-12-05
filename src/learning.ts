@@ -168,7 +168,7 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
   }
   return statuses;
 }
-type SchoolFailure = { code?: string; loginStage?: string; needsLogin?: boolean };
+type SchoolFailure = { code?: string; httpStatus?: number; loginStage?: string; needsLogin?: boolean };
 function loginRetryMessage(error: unknown) {
   const { code, needsLogin } = (error as SchoolFailure) ?? {};
   return code === 'COOKIE_STORAGE' ? '学校登录状态保存失败，请重新登录'
@@ -475,7 +475,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             return { ...todo, ...(detail ? { detail } : {}) } as SchoolTodo;
           }
         });
-        const curriculumRead = (async () => {
+        const termAndCoursesRead = (async () => {
           failure = 'LNT 当前学期读取失败，已保留原数据';
           const term = lntTermFrom(await device.read('lntTerms', undefined, account));
           if (!current(version)) return null;
@@ -483,12 +483,12 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           const courses = coursesFrom(await device.read('courses', { semesterId: term.id }, account), term);
           return { term, courses };
         })();
-        const [curriculum, ...details] = await Promise.allSettled([curriculumRead, ...detailReads]);
+        const [termAndCourses, ...details] = await Promise.allSettled([termAndCoursesRead, ...detailReads]);
         if (!current(version)) return false;
-        const failed = readFailure([curriculum, ...details]);
+        const failed = readFailure([termAndCourses, ...details]);
         if (failed) throw failed.reason;
-        if (curriculum.status !== 'fulfilled' || !curriculum.value) return false;
-        const { term, courses } = curriculum.value;
+        if (termAndCourses.status !== 'fulfilled' || !termAndCourses.value) return false;
+        const { term, courses } = termAndCourses.value;
         const todos = details.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
         progress('正在读取进行中的签到');
         failure = 'LNT 进行中签到更新失败，已保留原数据';
@@ -568,8 +568,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       }
     })().then(async saved => {
       const success = saved && (!login || (identity === loginIdentity && state.authenticated));
-      if (login && success) await refreshExams();
-      return success;
+      if (!login || !success) return success;
+      await refreshExams();
+      return identity === loginIdentity && state.authenticated;
     });
     void active.task.then(saved => logRuntime('refresh', saved && !diagnosticError ? 'success' : 'failed', diagnosticError, Date.now() - started));
     operation = active;
@@ -680,8 +681,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         return success;
       } catch (error) {
         if (valid()) {
-          const { code, httpStatus } = (error as { code?: string; httpStatus?: number }) ?? {};
-          const reason = loginRetryMessage(error) ?? (httpStatus ? 'HTTP ' + httpStatus : code === 'TIMEOUT' ? '连接超时' : '查询或保存失败');
+          const { code, httpStatus, needsLogin } = (error as SchoolFailure) ?? {};
+          const retry = needsLogin ? handleSessionFailure(error, owner) : loginRetryMessage(error);
+          const reason = retry ?? (httpStatus ? 'HTTP ' + httpStatus : code === 'TIMEOUT' ? '连接超时' : '查询或保存失败');
           publish({ examMessage: '考试安排更新失败（' + reason + '），已保留原数据' });
         }
         void logRuntime('school-request', 'failed', error, Date.now() - started);

@@ -260,6 +260,60 @@ test('login expiry across learning, homework, history and reminders keeps the sa
     assert.equal(f.learning.getSnapshot().authenticated, true);
   }
 });
+test('exam session failure invalidates a concurrent learning refresh and retains both caches', async () => {
+  const f = fixture(), gate = deferred();
+  const exams = { term: '2026-2027-1', rows: [{ id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') }] };
+  let failure = null, savedExams = null;
+  f.device.readExams = async () => { if (failure) throw failure; return exams; };
+  f.device.saveExams = async (_account, value) => { savedExams = value; };
+  assert.equal(await f.learning.login(), true);
+  const before = f.learning.getSnapshot(), raw = f.stored(), read = f.device.read;
+  failure = Object.assign(Error('exam unavailable'), { code: 'AUTH_REQUIRED' });
+  assert.equal(await f.learning.refreshExams(), false);
+  assert.equal(f.learning.getSnapshot().authenticated, true);
+  assert.strictEqual(f.learning.getSnapshot().exams, before.exams);
+
+  f.device.read = async action => {
+    if (action === 'todos') await gate.promise;
+    return read(action);
+  };
+  const pending = f.learning.refresh();
+  await tick();
+  try {
+    failure = Object.assign(Error('session expired'), { needsLogin: true });
+    assert.equal(await f.learning.refreshExams(), false);
+    const after = f.learning.getSnapshot();
+    assert.equal(after.authenticated, false);
+    assert.equal(after.message, '学校登录失效，请重新登录');
+    assert.match(after.examMessage, /重新登录/);
+    assert.equal(after.refreshing, false);
+    assert.equal(after.examRefreshing, false);
+    for (const key of ['account', 'todos', 'courses', 'schedule', 'history', 'exams']) assert.strictEqual(after[key], before[key], key);
+  } finally { gate.resolve(); }
+  assert.equal(await pending, false);
+  assert.equal(f.stored(), raw);
+  assert.strictEqual(savedExams, exams);
+  const calls = f.calls.length;
+  assert.equal(await f.learning.refresh(), false);
+  assert.equal(await f.learning.refreshHistory(), false);
+  assert.equal(await f.learning.refreshExams(), false);
+  assert.equal(f.calls.length, calls);
+});
+test('login returns the final shared session status after exam refresh', async () => {
+  for (const needsLogin of [false, true]) {
+    const f = fixture();
+    f.device.readExams = async () => { throw Object.assign(Error('exam failure'), { code: 'AUTH_REQUIRED', needsLogin }); };
+    f.device.saveExams = async () => { assert.fail('failed exam reads cannot save'); };
+    assert.equal(await f.learning.login(), !needsLogin);
+    const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.authenticated, !needsLogin);
+    assert.equal(snapshot.loggingIn, false);
+    assert.equal(snapshot.examRefreshing, false);
+    assert.deepEqual(snapshot.account, boundAccount);
+    assert.notEqual(snapshot.todosAt, null);
+    assert.equal(JSON.parse(f.stored()).account.lntId, boundAccount.lntId);
+  }
+});
 test('background authentication expiry invalidates a concurrent learning refresh without clearing its cache', async () => {
   const f = fixture();
   assert.equal(await f.learning.login(), true);
