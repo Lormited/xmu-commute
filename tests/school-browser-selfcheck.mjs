@@ -730,6 +730,9 @@ test('failed renewal or an expired retry keeps the confirmed learning batch', as
     assert.strictEqual(f.learning.getSnapshot().account, before.account);
     assert.strictEqual(f.learning.getSnapshot().history, before.history);
     assert.equal(f.learning.getSnapshot().historyAt, before.historyAt);
+    const requests = f.calls.length;
+    await assert.rejects(f.schoolDevice.read('todos', undefined, recoveryAccount), { needsLogin: true });
+    assert.equal(f.calls.length, requests, 'invalidated sessions cannot start another read');
     if (replayed) {
       const loaded = await fixture(f.files).schoolDevice.load();
       assert.deepEqual(loaded.learning, cache);

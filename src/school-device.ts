@@ -260,7 +260,10 @@ async function query(url: string, version: number, init: RequestInit, account?: 
   const lnt = new URL(url).origin === lntOrigin;
   const expired = response.httpStatus === 401 || isLoginRedirect(url, response);
   if (lnt && expired) {
-    if (!canRetry || (pending && !pending.abandoned)) throw Object.assign(fail('AUTH_REQUIRED', response.httpStatus), { needsLogin: true });
+    if (!canRetry || (pending && !pending.abandoned)) {
+      if (active === session) { active = null; sessionFailure = 'AUTH_REQUIRED'; }
+      throw Object.assign(fail('AUTH_REQUIRED', response.httpStatus), { needsLogin: true });
+    }
     if (recovering?.abandoned) await waitForRecovery(recovering.result, version, signal);
     session.recovery ??= recoverLnt(session, version, url, response);
     await waitForRecovery(session.recovery, version, signal);
