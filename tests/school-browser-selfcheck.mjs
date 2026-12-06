@@ -318,11 +318,19 @@ test('two authorized accounts keep independent caches and sessions across switch
     if (url.endsWith('/profile')) return response(url, { id: second.lntId, user_no: second.studentNumber, name: second.name });
     if (url === academicProfileUrl) return response(url, { data: [{ XH: second.studentNumber }] });
     if (url.includes('/todos')) return response(url, { todo_list: [{ ...todo, title: '第二账号待办' }] });
+    if (url.includes('/course/3/student/43/rollcalls')) return response(url, { rollcalls: [
+      { rollcall_id: 11, rollcall_time: '2026-11-16T01:15:00Z', title: '课堂签到', student_status: 'on_leave', status: 'on_sick_leave' },
+      { rollcall_id: 12, rollcall_time: '2026-11-15T01:15:00Z', title: '课堂签到', student_status: 'on_call', status: 'on_call_leave_early' },
+    ] });
   };
   const login = f.learning.login(); await authorize(f); await initialize(f);
   assert.equal(await login, true);
   assert.deepEqual(Array.from(f.learning.getSnapshot().accounts, item => item.lntId).sort(), [42, 43]);
-  assert.equal(f.learning.getSnapshot().todos[0].title, '第二账号待办');
+  assert.equal(f.learning.getSnapshot().todos[0]?.title, '第二账号待办');
+  const history = f.learning.getSnapshot().history;
+  assert.deepEqual(Array.from(history, item => item.status), ['on_sick_leave', 'on_call_leave_early']);
+  assert.deepEqual(Array.from(history, item => demoData.historyLabel(historyView(item).status)), ['未知', '未知']);
+  assert.deepEqual(selectedEntry(f).learning.history.map(item => item.status), ['on_sick_leave', 'on_call_leave_early']);
   const saved = f.files.get(cacheName);
   const cancelled = f.learning.login(); await tick(); f.schoolBrowser.cancel();
   assert.equal(await cancelled, false);
@@ -346,6 +354,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.ok(f.runtimeRecords.some(([operation, result, duration, status, code]) => operation === 'account-switch' && result === 'success' && Number.isSafeInteger(duration) && status === null && code === null));
   assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /004343|001234|第二账号/);
   assert.equal(f.learning.getSnapshot().todos[0].title, todo.title);
+  assert.equal(f.learning.getSnapshot().history.length, 0);
   app.render();
   const home = app.today();
   assert.equal(home.props.title, '11月17日 · 星期二');
@@ -366,6 +375,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(reopened.learning.getSnapshot().account, null);
   assert.deepEqual(Array.from(reopened.learning.getSnapshot().accounts, item => item.lntId), [43]);
   assert.equal(await reopened.learning.selectAccount(43), true);
+  assert.deepEqual(Array.from(reopened.learning.getSnapshot().history, item => demoData.historyLabel(historyView(item).status)), ['未知', '未知']);
   assert.equal(await reopened.learning.logout(), true);
   const final = fixture(f.files); await final.learning.restore();
   assert.equal(final.learning.getSnapshot().accounts.length, 0);

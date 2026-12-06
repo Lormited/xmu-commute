@@ -42,7 +42,7 @@ export type SchoolCourse = {
 };
 export type SchoolHistory = {
   course_id: number; course_name: string; rollcall_id: number; student_rollcall_id?: number | null;
-  rollcall_time: string; title: string; student_status: string; status: 'on_call_fine' | 'on_call_arrive_late' | 'absent';
+  rollcall_time: string; title: string; student_status: string; status: string;
   student_status_detail: string | null; is_number?: boolean; is_radar?: boolean; type?: string;
 };
 export type LearningSnapshot = GlobalSettings & {
@@ -136,13 +136,21 @@ export function homeworkText(description: string) {
     });
   return decodeHTMLStrict(text).replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
+function historyStatus(status: string): HistoryItem['status'] {
+  switch (status) {
+    case 'on_call_fine': return 'success';
+    case 'on_call_arrive_late': return 'late';
+    case 'absent': return 'absent';
+    default: return 'unknown';
+  }
+}
 export function historyView(item: SchoolHistory): HistoryItem {
   const type = item.is_radar ? methodLabel.radar : item.is_number ? methodLabel.number : item.type === 'qr_rollcall' ? methodLabel.qr
     : item.type && item.type !== 'manual' ? item.type : '教师点名';
   const at = Date.parse(item.rollcall_time), time = schoolClock(new Date(at)).toISOString();
   return { id: item.course_id + ':' + item.rollcall_id, course: item.course_name, date: time.slice(0, 10),
     time: time.slice(11, 16), at,
-    type, status: item.status === 'absent' ? 'absent' : item.status === 'on_call_arrive_late' ? 'late' : 'success', detail: item.student_status_detail };
+    type, status: historyStatus(item.status), detail: item.student_status_detail };
 }
 export function todayAttendanceStatuses(sessions: Session[], history: SchoolHistory[], rollcalls: Rollcall[], date: Date, rollcallsAt: number | null) {
   const day = historyDate(date);
@@ -160,11 +168,15 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
   }
   for (const item of history) {
     const id = match(String(item.course_id), item.rollcall_time);
-    if (id && statuses.get(id) !== 'not-signed') statuses.set(id, item.status === 'absent' ? 'not-signed' : 'signed');
+    if (!id || statuses.get(id) === 'not-signed') continue;
+    const status = historyStatus(item.status);
+    if (status === 'absent') statuses.set(id, 'not-signed');
+    else if (status === 'unknown') statuses.set(id, 'unknown');
+    else if (!statuses.has(id)) statuses.set(id, 'signed');
   }
   for (const item of rollcalls) {
     const id = match(item.courseId, item.time, readToday);
-    if (id && !history.some(record => String(record.rollcall_id) === item.id && String(record.course_id) === item.courseId && record.status !== 'absent')) statuses.set(id, 'not-signed');
+    if (id && !history.some(record => String(record.rollcall_id) === item.id && String(record.course_id) === item.courseId && historyStatus(record.status) !== 'absent')) statuses.set(id, 'not-signed');
   }
   return statuses;
 }
@@ -215,7 +227,7 @@ function historyFrom(value: unknown, course: SchoolCourse, day?: string): School
   if ((value as { success?: unknown } | null)?.success === false || !Array.isArray(list) || !list.every(item => item && Number.isSafeInteger(item.rollcall_id)
     && (item.student_rollcall_id == null || Number.isSafeInteger(item.student_rollcall_id))
     && typeof item.rollcall_time === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(item.rollcall_time) && Number.isFinite(Date.parse(item.rollcall_time))
-    && typeof item.title === 'string' && typeof item.student_status === 'string' && ['on_call_fine', 'on_call_arrive_late', 'absent'].includes(item.status)
+    && typeof item.title === 'string' && typeof item.student_status === 'string' && typeof item.status === 'string'
     && (item.student_status_detail == null || typeof item.student_status_detail === 'string')
     && (item.is_number === undefined || typeof item.is_number === 'boolean') && (item.is_radar === undefined || typeof item.is_radar === 'boolean')
     && (item.type === undefined || typeof item.type === 'string'))) throw Error('INVALID_HISTORY');

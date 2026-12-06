@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { todayAttendanceStatuses, createLearning, defaultSettings, historyView } from '../src/learning.ts';
-import { historyLabel, visibleHistory } from '../src/demo-data.ts';
+import { historyLabel, todayAttendanceLabel, visibleHistory } from '../src/demo-data.ts';
 import { currentCourseIndex, schoolScheduleView, schoolWeekday } from '../src/schedule.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
@@ -67,6 +67,7 @@ test('ordinary history refresh constructs only Beijing-day records and sorts the
     [3, [tracked(31, '2026-11-09T15:59:00Z'), tracked(32, '2026-11-10T02:15:00Z'), tracked(33, '2026-11-09T16:00:00Z')]],
     [4, [tracked(41, '2026-11-08T09:00:00+08:00'), tracked(42, '2026-11-10T10:15:00+08:00')]],
   ]);
+  responses.get(3)[1].status = 'on_personal_leave';
   f.device.read = async (action, params) => {
     if (action === 'courses') return { courses: [course, distinctCourse] };
     if (action === 'history') {
@@ -88,12 +89,13 @@ test('ordinary history refresh constructs only Beijing-day records and sorts the
     assert.equal(await learning.refresh(), true);
     assert.deepEqual(f.calls.filter(([action]) => action === 'history'), [['history', { courseId: 3, studentId: 42 }], ['history', { courseId: 4, studentId: 42 }]]);
     assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [32, 42, 33, 11]);
+    assert.equal(historyLabel(historyView(learning.getSnapshot().history[0]).status), '未知');
     assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
     assert.equal(writes, 1);
     ordinaryWork = { constructed, sorted: [...sorted] };
 
     const previous = f.stored(), before = learning.getSnapshot();
-    responses.get(3)[0].status = 'unconfirmed';
+    responses.get(3)[0].status = 0;
     assert.equal(await learning.refresh(), false);
     assert.equal(f.stored(), previous);
     assert.strictEqual(learning.getSnapshot().history, before.history);
@@ -165,7 +167,18 @@ test('today card status matches a single course that day or a unique period for 
   assert.deepEqual(statuses(sessions, [absent]), [['morning', 'not-signed']]);
   assert.deepEqual(statuses(sessions, [late, absent, ...history]), [['morning', 'not-signed']]);
   assert.deepEqual(statuses(sessions, [...history, absent, late]), [['morning', 'not-signed']]);
+  const unknown = { ...history[0], status: 'on_sick_leave' };
+  assert.equal(historyLabel(historyView(unknown).status), '未知');
+  assert.equal(historyLabel(historyView({ ...unknown, status: 'future_status' }).status), '未知');
+  assert.equal(todayAttendanceLabel.unknown, '未知');
+  assert.deepEqual(statuses(sessions, [unknown]), [['morning', 'unknown']]);
+  assert.deepEqual(statuses(sessions, [late, unknown]), [['morning', 'unknown']]);
+  assert.deepEqual(statuses(sessions, [unknown, late]), [['morning', 'unknown']]);
+  assert.deepEqual(statuses(sessions, [unknown, absent]), [['morning', 'not-signed']]);
+  assert.deepEqual(statuses(sessions, [absent, unknown]), [['morning', 'not-signed']]);
   const active = { id: '11', courseId: '3', time: history[0].rollcall_time };
+  assert.deepEqual(statuses(sessions, [unknown], [active]), [['morning', 'unknown']]);
+  assert.deepEqual(statuses(sessions, [unknown], [{ ...active, id: '12' }]), [['morning', 'not-signed']]);
   assert.deepEqual(statuses(sessions, [], [active]), [['morning', 'not-signed']]);
   assert.deepEqual(statuses(sessions, history, [active]), [['morning', 'signed']]);
   assert.deepEqual(statuses(sessions, history, [{ ...active, id: '12' }]), [['morning', 'not-signed']]);
@@ -353,7 +366,7 @@ test('login history and save failures retain the batch only for the same account
       if (action === 'history' && params.courseId === 3 && failure !== 'save') await late.promise;
       if (action === 'history' && params.courseId === 4) {
         if (failure === 'read') throw Error('NETWORK');
-        if (failure === 'parse') return { rollcalls: [{ ...record, status: 'unconfirmed' }] };
+        if (failure === 'parse') return { rollcalls: [{ ...record, status: 0 }] };
         if (failure === 'expired') throw Object.assign(Error('private response'), { code: 'AUTH_REQUIRED' });
       }
       return read(action, params);
@@ -469,7 +482,7 @@ test('history errors keep the last saved collection and authentication expiry st
   const { read, save } = f.device;
   const invalid = [{}, { rollcalls: null }, { success: false, rollcalls: [] },
     { rollcalls: [{ ...record, rollcall_time: '2026-11-08T08:00:00' }] },
-    { rollcalls: [{ ...record, rollcall_id: '11' }] }, { rollcalls: [{ ...record, status: 'unconfirmed' }] }];
+    { rollcalls: [{ ...record, rollcall_id: '11' }] }, { rollcalls: [{ ...record, status: 0 }] }];
   for (const response of invalid) {
     f.device.read = async () => response;
     assert.equal(await f.learning.refreshHistory(), false);

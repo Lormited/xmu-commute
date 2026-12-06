@@ -119,7 +119,7 @@ export function codeResult(code: string, outcome: AttendanceResult): AttendanceR
   if (!/^\d{4}$/.test(code)) return 'incomplete';
   return code === DEMO_CODE ? outcome : 'failed';
 }
-export type HistoryItem = { id: string; course: string; date: string; time: string; type: string; status: 'success' | 'absent' | 'late'; detail?: string | null; at?: number };
+export type HistoryItem = { id: string; course: string; date: string; time: string; type: string; status: 'success' | 'absent' | 'late' | 'unknown'; detail?: string | null; at?: number };
 export const historyFixtures: HistoryItem[] = [
   { id: 'past-1', course: '高等数学', date: '2026-10-23', time: '10:10', type: '教师点名', status: 'success' },
   { id: 'past-2', course: '大学英语', date: '2026-10-22', time: '16:30', type: methodLabel.number, status: 'success' },
@@ -127,11 +127,11 @@ export const historyFixtures: HistoryItem[] = [
   { id: 'past-4', course: '高等数学', date: '2026-10-16', time: '10:10', type: '教师点名', status: 'absent' },
 ];
 export function historyLabel(status: HistoryItem['status']) {
-  return status === 'success' ? '已签到' : status === 'late' ? '迟到' : '缺勤';
+  return status === 'success' ? '已签到' : status === 'late' ? '迟到' : status === 'absent' ? '缺勤' : '未知';
 }
-export type TodayAttendance = 'signed' | 'not-signed' | 'not-started';
+export type TodayAttendance = 'signed' | 'not-signed' | 'not-started' | 'unknown';
 export const todayAttendanceLabel: Record<TodayAttendance, string> = {
-  signed: '已签到', 'not-signed': '未签到', 'not-started': '未发起签到',
+  signed: '已签到', 'not-signed': '未签到', 'not-started': '未发起签到', unknown: '未知',
 };
 export function schoolClock(date = new Date()) {
   return new Date(date.getTime() + 8 * 60 * 60 * 1000);
