@@ -42,7 +42,7 @@ test('exam refresh is independent, persists the selected account and retains cac
   const exam = { id: '1', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '教学楼', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
   let cached = null, fail = false;
   const device = {
-    load: async () => ({ learning: null, account, selected: account, accounts: [account], settings: defaultSettings(), exams: cached }),
+    load: async () => ({ learning: { version: 1, account, todos: [], todosAt: 1000, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], rollcallsAt: null, attendance: {} }, account, selected: account, accounts: [account], settings: defaultSettings(), exams: cached }),
     readExams: async owner => { assert.equal(owner.lntId, 42); if (fail) throw Error('NETWORK'); return { term: '2026-2027-1', rows: [exam] }; },
     saveExams: async (owner, value) => { assert.equal(owner.lntId, 42); cached = value; },
   };

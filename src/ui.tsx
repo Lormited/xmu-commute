@@ -108,7 +108,7 @@ export function Note({ children, tone = 'neutral', action, onPress }: { children
 export function SchoolLoginNotice() {
   const { data, login } = useDemo();
   const message = '学校登录失效，请重新登录';
-  const cached = data.todosAt !== null;
+  const cached = [data.todosAt, data.coursesAt, data.scheduleAt, data.historyAt, data.rollcallsAt, data.exams].some(value => value !== null);
   return <Note tone="warning" action="学校统一登录" onPress={login}>{message}。{cached ? '已保留本机缓存' : '暂无本机缓存'}{data.message && data.message !== message ? `。${data.message}` : ''}</Note>;
 }
 export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
@@ -116,6 +116,8 @@ export function ResourceBlock({ resource, children, emptyTitle, emptyDescription
   const status = real ? (resource === 'lnt' && data.todos.length) || (resource === 'courses' && data.courses.length) || (resource === 'jw' && data.schedule?.rows.length) || (resource === 'history' && data.history.length) ? 'ready' : resource === 'history' && data.historyRefreshing ? 'loading' : 'empty' : state.load;
   if (!state.loggedIn) return <StateCard icon="lock-closed-outline" title="登录后查看学习数据" action="学校统一登录" busy={real && data.loggingIn} onPress={async () => { const ok = await login(); if (real && ok) router.dismissTo('/'); return ok; }} />;
   if (status === 'loading') return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 18 }}><View style={s.inline}><ActivityIndicator color={c.accent} /><Text accessibilityLiveRegion="polite" style={s.body}>正在加载</Text></View>{[1, 0.75, 0.45].map((size, i) => <View key={i} style={{ height: 14, width: (size * 100 + '%') as '100%', borderRadius: 7, backgroundColor: '#e9e1ed' }} />)}{!real && <Button secondary label="完成加载演示" onPress={refresh} busy={refreshing} />}</Glass>;
+  const fetchedAt = resource === 'lnt' ? data.todosAt : resource === 'courses' ? data.coursesAt : resource === 'jw' ? data.scheduleAt : data.historyAt;
+  if (real && fetchedAt === null) return <StateCard icon="file-tray-outline" title="尚未获取数据" description="请刷新或重新登录后查看。" />;
   if (status === 'empty' && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
   return <>{children}</>;
 }

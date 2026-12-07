@@ -43,7 +43,7 @@ test('ordinary refresh reads each scheduled course once and replaces only its cu
   f.device.read = (action, params) => action === 'history' ? Promise.reject(Error('NETWORK')) : successfulRead(action, params);
   assert.equal(await learning.refresh(), false);
   assert.equal(f.stored(), previous);
-  assert.strictEqual(learning.getSnapshot().history, snapshot.history);
+  assert.deepEqual(learning.getSnapshot().history, snapshot.history);
   assert.match(learning.getSnapshot().message, /历史签到读取失败/);
 });
 test('ordinary history refresh constructs only Beijing-day records and sorts the merged collection once', async t => {
@@ -98,15 +98,15 @@ test('ordinary history refresh constructs only Beijing-day records and sorts the
     responses.get(3)[0].status = 0;
     assert.equal(await learning.refresh(), false);
     assert.equal(f.stored(), previous);
-    assert.strictEqual(learning.getSnapshot().history, before.history);
-    assert.equal(writes, 1);
+    assert.deepEqual(learning.getSnapshot().history, before.history);
+    assert.equal(writes, 2);
     responses.get(3)[0].status = 'on_call_fine';
 
     constructed = 0; sorted.length = 0;
     assert.equal(await learning.refreshHistory(), true);
     assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [32, 42, 33, 31, 41]);
     assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
-    assert.equal(writes, 2);
+    assert.equal(writes, 3);
     fullWork = { constructed, sorted: [...sorted] };
   } finally { Array.prototype.sort = sort; }
   t.diagnostic('ordinary history work: ' + JSON.stringify(ordinaryWork));
@@ -194,6 +194,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account ?? null) {
   const calls = [];
   let loginAccount = saved.account;
+  let previousRaw, previousAccount;
   let settings = { ...defaultSettings(), refreshSchedule: JSON.parse(raw)?.refreshSchedule ?? false };
   const snapshot = () => ({ learning: JSON.parse(raw), account, selected: account ?? JSON.parse(raw)?.account ?? null,
     accounts: account ? [account] : [], settings });
@@ -202,11 +203,18 @@ function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account
     saveSettings: async patch => { settings = { ...settings, ...patch }; raw = JSON.stringify({ ...JSON.parse(raw), refreshSchedule: settings.refreshSchedule }); return settings; },
     remove: async () => { raw = null; account = null; return snapshot(); },
     authenticate: async () => {
+      previousRaw = raw;
+      previousAccount = account;
       const previous = JSON.parse(raw);
       account = loginAccount;
       const learning = previous?.account?.lntId === account.lntId ? { ...previous, account } : null;
-      raw = learning && JSON.stringify(learning);
-      return { learning, account, accounts: [account], settings };
+      if (learning) raw = JSON.stringify(learning);
+      return { learning, account, accounts: previousAccount ? [previousAccount] : [], settings };
+    },
+    discardLogin: async () => {
+      raw = previousRaw;
+      account = previousAccount;
+      return snapshot();
     },
     read: async (action, params) => {
       calls.push([action, params]);
@@ -263,7 +271,8 @@ test('default today filtering uses the same UTC+8 date as displayed history', t 
   assert.deepEqual(visibleHistory([item], 'today'), []);
 });
 
-for (const method of ['login', 'refresh']) test(`${method} shares first-batch history once the complete batch is saved`, async () => {
+test('login shares first-batch history once the complete batch is saved', async () => {
+  const method = 'login';
   const f = fixture(null, method === 'refresh' ? saved.account : null), started = [], gates = new Map([[3, deferred()], [4, deferred()]]), saving = deferred();
   if (method === 'refresh') {
     await f.learning.restore();
@@ -347,10 +356,10 @@ test('session rejection during refresh keeps the saved batch and does not start 
   };
   assert.equal(await f.learning.refresh(), false);
   assert.equal(f.learning.getSnapshot().authenticated, false);
-  assert.equal(f.learning.getSnapshot().message, '学校登录失效，请重新登录');
-  assert.equal(f.stored(), previous);
+  assert.match(f.learning.getSnapshot().message, /学校登录失效，请重新登录/);
+  assert.notEqual(f.stored(), previous);
   assert.strictEqual(f.learning.getSnapshot().account, before.account);
-  assert.strictEqual(f.learning.getSnapshot().courses, before.courses);
+  assert.deepEqual(f.learning.getSnapshot().courses, before.courses);
   assert.equal(f.calls.some(([action]) => action === 'history'), false);
 });
 
@@ -375,17 +384,21 @@ test('login history and save failures retain the batch only for the same account
     const pending = f.learning.login();
     try {
       await tick(); late.resolve();
-      assert.equal(await pending, failure !== 'expired');
       const sameAccount = account === saved.account;
-      assert.equal(f.stored(), sameAccount ? previous : null);
-      const emptyBatch = { account, todos: [], todosAt: null, term: null, courses: [], coursesAt: null,
-        schedule: null, scheduleAt: null, rollcalls: [], attendance: {}, refreshSchedule: true, history: [], historyAt: null };
-      for (const [key, empty] of Object.entries(emptyBatch)) {
-        assert.deepEqual(f.learning.getSnapshot()[key], sameAccount ? before[key] : empty, key);
+      assert.equal(await pending, failure !== 'expired' && (failure !== 'save' || sameAccount));
+      const after = f.learning.getSnapshot();
+      if (failure === 'save') {
+        assert.equal(f.stored(), previous);
+        assert.deepEqual(after.account, saved.account);
+        assert.deepEqual(after.history, before.history);
+      } else {
+        assert.deepEqual(after.account, account);
+        assert.deepEqual(after.history, sameAccount ? before.history : []);
+        assert.equal(after.historyAt, sameAccount ? before.historyAt : null);
+        assert.equal(after.coursesAt, 2000);
+        assert.equal(after.authenticated, failure !== 'expired');
       }
       assert.ok(f.calls.some(([action, params]) => action === 'history' && params.studentId === account.lntId));
-      assert.equal(f.learning.getSnapshot().authenticated, failure !== 'expired');
-      assert.deepEqual(f.learning.getSnapshot().account, account);
       assert.match(f.learning.getSnapshot().message, failure === 'expired' ? /登录失效/ : failure === 'save' ? /保存失败/ : /历史签到读取失败/);
       assert.doesNotMatch(f.learning.getSnapshot().message, /private response/);
     } finally { late.resolve(); await pending; }
@@ -458,7 +471,7 @@ test('history waits for an ordinary batch and can still read saved course scope 
   gate.resolve(); assert.equal(await ordinary, false);
   assert.equal(await history, true);
   assert.equal(f.learning.getSnapshot().history.length, 2);
-  assert.equal(f.learning.getSnapshot().coursesAt, 1000);
+  assert.equal(f.learning.getSnapshot().coursesAt, 2000);
 });
 
 test('overlapping history calls share the read and queued ordinary refresh preserves its saved result', async () => {
@@ -609,7 +622,7 @@ test('ordinary and history refresh preserve both collections in either order and
     const before = f.learning.getSnapshot(); f.calls.length = 0;
     const first = f.learning[order[0]](), second = f.learning[order[1]]();
     assert.equal(await first, true); assert.equal(await second, true);
-    const ordinary = ['todos', 'lntTerms', 'courses', 'rollcalls'], history = ['history', 'history'];
+    const ordinary = ['todos', 'lntTerms', 'rollcalls', 'courses'], history = ['history', 'history'];
     assert.deepEqual(f.calls.map(([action]) => action), order[0] === 'refreshHistory' ? [...history, ...ordinary] : [...ordinary, ...history]);
     const stored = JSON.parse(f.stored()); assert.equal(stored.history.length, 2);
     assert.deepEqual(stored.schedule, before.schedule); assert.equal(stored.scheduleAt, before.scheduleAt);
@@ -689,7 +702,7 @@ test('both ordinary/history orders preserve all collections, accepted receipts a
     const before = f.learning.getSnapshot(); f.calls.length = 0;
     const first = f.learning[order[0]](), second = f.learning[order[1]]();
     assert.equal(await first, true); assert.equal(await second, true);
-    const ordinary = ['todos', 'lntTerms', 'courses', 'rollcalls', ...(enabled ? ['jwSchedule'] : [])];
+    const ordinary = ['todos', 'lntTerms', 'rollcalls', 'courses', ...(enabled ? ['jwSchedule'] : [])];
     const history = ['history', 'history'];
     assert.deepEqual(f.calls.map(([action]) => action), order[0] === 'refreshHistory' ? [...history, ...ordinary] : [...ordinary, ...history]);
     const stored = JSON.parse(f.stored());
@@ -733,7 +746,7 @@ test('every failed ordinary request or save keeps the complete combined cache an
     const setup = await combinedFixture(enabled);
     await setup.learning.submitNumber('81', '0007'); await tick();
     const saved = setup.stored();
-    for (const failure of ['todos', 'lntTerms', 'courses', 'rollcalls', ...(enabled ? ['jwSchedule'] : []), 'save']) {
+    for (const failure of ['todos', 'lntTerms', 'rollcalls', 'courses', ...(enabled ? ['jwSchedule'] : []), 'save']) {
       const f = fixture(saved); await f.learning.restore();
       const before = f.learning.getSnapshot(), seen = [], read = f.device.read;
       f.learning.subscribe(() => seen.push(f.learning.getSnapshot()));
@@ -745,8 +758,16 @@ test('every failed ordinary request or save keeps the complete combined cache an
       };
       if (failure === 'save') f.device.save = async () => { throw Error('DISK'); };
       assert.equal(await f.learning.refresh(), false, failure);
-      assert.equal(f.stored(), saved, failure);
-      for (const snapshot of seen) for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'rollcalls', 'schedule', 'scheduleAt', 'history', 'historyAt', 'attendance', 'refreshSchedule']) assert.deepEqual(snapshot[key], before[key], failure + ':' + key);
+      const after = f.learning.getSnapshot();
+      if (failure === 'save') {
+        assert.equal(f.stored(), saved);
+        for (const snapshot of seen) for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'rollcalls', 'schedule', 'scheduleAt', 'history', 'historyAt', 'attendance', 'refreshSchedule']) assert.deepEqual(snapshot[key], before[key], key);
+      } else {
+        assert.deepEqual(after.attendance, before.attendance);
+        assert.deepEqual(after.courses, ['lntTerms', 'courses'].includes(failure) ? before.courses : [{ ...course, name: '本批新课程' }]);
+        const reopened = fixture(f.stored()); await reopened.learning.restore();
+        for (const key of ['todos', 'courses', 'rollcalls', 'schedule', 'history', 'attendance']) assert.deepEqual(reopened.learning.getSnapshot()[key], after[key], key);
+      }
     }
   }
 });

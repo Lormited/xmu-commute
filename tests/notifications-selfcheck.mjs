@@ -187,7 +187,7 @@ for (const newerError of [false, true]) test(`the next poll retries a failed rec
 
   await fixture.advance(monday(10, 1));
   assert.equal(saves, 2);
-  assert.equal(schoolLearning.getSnapshot().message, newerError ? 'LNT 当前学期读取失败，已保留原数据' : null);
+  assert.equal(schoolLearning.getSnapshot().message, newerError ? 'LNT 当前学期读取失败，已保留可用数据' : null);
   await fixture.advance(monday(10, 2));
   assert.equal(saves, 2, 'the saved receipt does not cause another write');
   fixture.stop();
@@ -322,9 +322,9 @@ test('stopping a starting Job releases its shared wait while foreground keeps it
     assert.deepEqual(fixture.notices, []);
     const snapshot = fixture.schoolLearning.getSnapshot();
     if (failed) {
-      assert.strictEqual(snapshot.todos, previous.todos);
+      assert.deepEqual(snapshot.todos, previous.todos);
       assert.strictEqual(snapshot.rollcalls, previous.rollcalls);
-      assert.equal(fixture.files.has('learning'), false);
+      assert.equal(fixture.files.has('learning'), true);
     } else assert.equal(snapshot.rollcalls[0].id, '81');
   }
 });
@@ -892,7 +892,9 @@ for (const action of ['switch', 'logout', 'login']) {
       './exams': await import('../src/exams.ts'),
       './runtime-logger': { logRuntime: () => {} },
     }, { Date: { now: () => Date.parse('2027-01-01T08:00:00+08:00') } });
-    const state = (selected, exams = null) => ({ account: selected, selected, accounts: [account, other], settings, learning: null, exams });
+    const state = (selected, exams = null) => ({ account: selected, selected, accounts: [account, other], settings,
+      learning: selected ? { version: 1, account: selected, todos: [], todosAt: 1000, term: null, courses: [], coursesAt: null,
+        schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], rollcallsAt: null, attendance: {} } : null, exams });
     const transition = async selected => {
       transitionStarted = true;
       assert.equal(pending.size, 0);

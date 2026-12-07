@@ -8,7 +8,7 @@ import React from 'react';
 import ts from 'typescript';
 import * as data from '../src/demo-data.ts';
 import * as schedule from '../src/schedule.ts';
-import { createLearning, historyView, todoView } from '../src/learning.ts';
+import { createLearning, defaultSettings, historyView, todoView } from '../src/learning.ts';
 import { activeRollcalls, canAttend, demoReducer, initialState } from '../src/demo-state.ts';
 
 const require = createRequire(import.meta.url);
@@ -282,8 +282,8 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
     { rollcall_id: 82, course_id: 301, course_title: '同课另一个活动', is_number: true },
   ];
   const device = {
-    load: async () => ({ learning: null, account: null }), save: async () => {}, clear: async () => {},
-    authenticate: async () => ({ learning: null, account: { lntId: 42, studentNumber: '001234', name: '' } }),
+    load: async () => ({ learning: null, account: null, accounts: [], selected: null, settings: defaultSettings() }), save: async () => {}, clear: async () => {},
+    authenticate: async () => ({ learning: null, account: { lntId: 42, studentNumber: '001234', name: '' }, accounts: [], settings: defaultSettings() }),
     read: async action => ({
       todos: { todo_list: [] }, rollcalls: { rollcalls: activities },
       lntTerms: { semesters: [{ id: 9, name: 'LNT 当前学期', is_active: true }] },

@@ -148,11 +148,13 @@ async function persistSession(session: BoundSession, version: number,
     const saved = await persistCache(cache => {
       const { account, jar } = session;
       const previous = cache.accounts.find(entry => entry.account.lntId === account.lntId);
-      if (!login && (!previous || cache.selectedId !== account.lntId)) throw fail('AUTH_REQUIRED');
-      if (previous) assertLntAccount(previous.account, account);
+      const pending = !previous && cache.pending?.account.lntId === account.lntId ? cache.pending : undefined;
+      if (!login && !pending && (!previous || cache.selectedId !== account.lntId)) throw fail('AUTH_REQUIRED');
+      if (previous || pending) assertLntAccount((previous ?? pending)!.account, account);
       else if (login) clearAccountReminderFiles(account.lntId);
       const entry = { account, exams: previous?.exams, learning: previous?.learning ? { ...previous.learning, account } : null, session: { account, cookies: jar.serializeSync() } };
-      return { ...cache, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
+      if (!previous) return { ...cache, pending: entry };
+      return { ...cache, pending: undefined, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
     }, version, signal, beforeCommit);
     return saved;
   } catch (error) {
@@ -395,7 +397,8 @@ async function authenticate(version: number) {
     active = session;
     restored = true;
     sessionFailure = 'AUTH_REQUIRED';
-    return { account, exams: selectedEntry(saved)?.exams ?? null, learning: selectedEntry(saved)?.learning ?? null, accounts: saved.accounts.map(entry => entry.account), settings: saved.settings };
+    const entry = saved.pending ?? selectedEntry(saved);
+    return { account, exams: entry?.exams ?? null, learning: entry?.learning ?? null, accounts: saved.accounts.map(entry => entry.account), settings: saved.settings };
   } catch (cause) {
     const { code: rawCode, httpStatus, nativeCode } = (cause as { code?: string; httpStatus?: number; nativeCode?: number }) ?? {};
     // Only known codes and numeric statuses may leave the authentication boundary.
@@ -410,7 +413,7 @@ async function authenticate(version: number) {
   }
 }
 type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null; exams?: ExamCache | null };
-type LocalCache = { version: 4; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[] };
+type LocalCache = { version: 4; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[]; pending?: CachedAccount };
 const emptyCache = (): LocalCache => ({ version: 4, selectedId: null, settings: defaultSettings(), accounts: [] });
 const selectedEntry = (data: LocalCache) => data.accounts.find(entry => entry.account.lntId === data.selectedId);
 function learningAccount(learning: CachedLearning | null) {
@@ -447,7 +450,15 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   });
   if (new Set(accounts.map(entry => entry.account.lntId)).size !== accounts.length
     || (data.selectedId !== null && !accounts.some(entry => entry.account.lntId === data.selectedId))) throw fail('INVALID_CACHE');
-  return { version: 4, selectedId: data.selectedId, settings: settingsFrom(data.settings), accounts };
+  const pending = data.pending as CachedAccount | undefined;
+  if (pending && (!validId(pending.account?.lntId) || !validStudentNumber(pending.account.studentNumber)
+    || typeof pending.account.name !== 'string' || pending.learning !== null || !pending.session
+    || accounts.some(entry => entry.account.lntId === pending.account.lntId))) throw fail('INVALID_CACHE');
+  if (pending) assertLntAccount(pending.account, pending.session!.account);
+  // Interrupted older logins could leave a session without any learning data.
+  const savedAccounts = accounts.filter(entry => entry.learning !== null);
+  const selectedId = savedAccounts.some(entry => entry.account.lntId === data.selectedId) ? data.selectedId : null;
+  return { version: 4, selectedId, settings: settingsFrom(data.settings), accounts: savedAccounts, pending };
 }); }
 function persistCache(update: (previous: LocalCache) => LocalCache, version: number, signal?: AbortSignal, beforeCommit?: () => void) {
   const saved = persistence.then(() => trackRuntime('cache-write', async () => {
@@ -546,19 +557,18 @@ export const schoolDevice: SchoolDevice = {
     const entry = selectedEntry(data);
     const session = entry?.session;
     if (!restored && !authenticating) {
-      if (session) {
+      if (session && entry?.learning) {
         try { active = { account: session.account, jar: schoolJarFrom(session.cookies) }; }
         catch { sessionFailure = 'COOKIE_STORAGE'; }
       }
       restored = true;
     }
-    return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: active?.account ?? null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
+    return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: entry?.account.lntId === active?.account.lntId ? active?.account ?? null : null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
   },
-  async readExams(account) {
+  async readExams(account, currentTerm) {
     const version = generation;
     boundSession(version, account);
-    const response = await query(endpoints.lntTerms, version, { headers: { Accept: 'application/json' } }, account);
-    const term = examTermCode(lntTermFrom(response).name);
+    const term = examTermCode((currentTerm ?? lntTermFrom(await query(endpoints.lntTerms, version, { headers: { Accept: 'application/json' } }, account))).name);
     const session = boundSession(version, account);
     const examOrigin = 'https://jw.xmu.edu.cn';
     const examRoot = '/jwapp/sys/studentWdksapApp/';
@@ -598,15 +608,28 @@ export const schoolDevice: SchoolDevice = {
       return { ...previous, accounts: previous.accounts.map(item => item === entry ? { ...item, exams } : item) };
     }, generation);
   },
-  async save(learning) {
+  async save(learning, exams) {
     await persistCache(previous => {
       if (learning?.version !== 1) throw fail('INVALID_CACHE');
       const account = learningAccount(learning);
-      const entry = selectedEntry(previous);
-      if (!entry || !account) throw fail('AUTH_REQUIRED');
+      if (!account) throw fail('AUTH_REQUIRED');
+      const pending = previous.pending?.account.lntId === account.lntId ? previous.pending : undefined;
+      const entry = pending ?? selectedEntry(previous);
+      if (!entry) throw fail('AUTH_REQUIRED');
       assertLntAccount(entry.account, account);
-      return { ...previous, accounts: previous.accounts.map(item => item === entry ? { ...item, learning } : item) };
+      const updated = { ...entry, learning, ...(exams !== undefined ? { exams } : {}) };
+      return pending
+        ? { ...previous, pending: undefined, selectedId: account.lntId, accounts: [...previous.accounts, updated] }
+        : { ...previous, accounts: previous.accounts.map(item => item === entry ? updated : item) };
     }, generation);
+  },
+  async discardLogin() {
+    const browserClosed = stopSession();
+    const version = generation;
+    await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
+    active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
+    await persistCache(previous => ({ ...previous, pending: undefined }), version);
+    return schoolDevice.load();
   },
   async saveSettings(patch) {
     const saved = await persistCache(previous => ({ ...previous, settings: settingsFrom({ ...previous.settings, ...patch }) }), generation);
@@ -620,7 +643,7 @@ export const schoolDevice: SchoolDevice = {
     if (!await cookies.clearAllStores()) throw fail('COOKIE_STORAGE');
     await persistCache(previous => {
       if (!previous.accounts.some(entry => entry.account.lntId === id)) throw fail('AUTH_REQUIRED');
-      return { ...previous, selectedId: id };
+      return { ...previous, pending: undefined, selectedId: id };
     }, version);
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
     return schoolDevice.load();
@@ -631,7 +654,7 @@ export const schoolDevice: SchoolDevice = {
     await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
     const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
     if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
-    await persistCache(previous => ({ ...previous, selectedId: null,
+    await persistCache(previous => ({ ...previous, pending: undefined, selectedId: null,
       accounts: previous.accounts.filter(entry => entry.account.lntId !== id) }), generation);
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
     return schoolDevice.load();

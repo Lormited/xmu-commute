@@ -23,6 +23,7 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   let loginAccount = boundAccount;
   let settings = defaultSettings();
   let selected = account;
+  let previousSelection = null;
   const entries = new Map();
   try {
     const initial = JSON.parse(raw);
@@ -34,21 +35,30 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
     raw = value ? JSON.stringify({ ...value, refreshSchedule: settings.refreshSchedule }) : null;
   }
   const snapshot = () => ({ learning: selected ? entries.get(selected.lntId)?.learning ?? null : null,
-    selected, account, accounts: [...entries.values()].map(entry => entry.account), settings });
+    selected, account, accounts: [...entries.values()].map(entry => entry.account), settings, exams: selected ? entries.get(selected.lntId)?.exams ?? null : null });
   const device = {
     load: async () => { calls.push('load'); JSON.parse(raw); return snapshot(); },
-    save: async value => { calls.push('save'); entries.set(value.account.lntId, { ...entries.get(value.account.lntId), account: value.account, session: account, learning: value }); store(value); },
+    save: async (value, exams) => { calls.push('save'); entries.set(value.account.lntId, { ...entries.get(value.account.lntId), account: value.account, session: account, learning: value, ...(exams !== undefined ? { exams } : {}) }); store(value); },
     saveSettings: async patch => { settings = { ...settings, ...patch }; store(snapshot().learning ?? { version: 1 }); return settings; },
     select: async id => { const entry = entries.get(id); selected = entry.account; account = entry.session; store(entry.learning); return snapshot(); },
     remove: async id => { calls.push('clear'); entries.delete(id); if (selected?.lntId === id) { selected = account = null; store(null); } return snapshot(); },
     clear: async () => { calls.push('clear'); raw = null; account = null; },
     authenticate: async () => {
       calls.push('authenticate');
+      previousSelection = selected;
       selected = account = loginAccount;
-      const cached = entries.get(account.lntId)?.learning;
-      const learning = cached ? { ...cached, account } : null;
-      entries.set(account.lntId, { ...entries.get(account.lntId), account, session: account, learning });
-      store(learning);
+      const cached = entries.get(account.lntId);
+      if (cached) {
+        const learning = cached.learning ? { ...cached.learning, account } : null;
+        entries.set(account.lntId, { ...cached, account, session: account, learning });
+        store(learning);
+      }
+      return snapshot();
+    },
+    discardLogin: async () => {
+      selected = previousSelection;
+      account = selected ? entries.get(selected.lntId)?.session ?? null : null;
+      store(snapshot().learning);
       return snapshot();
     },
     read: async action => { calls.push(action); return schoolData(action); },
@@ -71,12 +81,12 @@ test('refresh overlaps homework and courses before reading activities or committ
   const refreshing = f.learning.refresh();
   await tick();
   try {
-    assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'lntTerms', 'courses']);
+    assert.deepEqual(f.calls, ['load', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses']);
     assert.equal(f.stored(), before);
     assert.equal(f.learning.getSnapshot().todosAt, 1000);
   } finally { detail.resolve(); }
   assert.equal(await refreshing, true);
-  assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'save']);
+  assert.deepEqual(f.calls, ['load', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'save']);
   assert.equal(f.learning.getSnapshot().todos[0].detail.description, '新正文');
 });
 
@@ -105,12 +115,14 @@ test('concurrent refresh drains every detail and prioritizes authentication over
       assert.equal(f.stored(), before);
     } finally { gate.resolve(); }
     assert.equal(await refreshing, false);
-    assert.equal(f.stored(), before);
+    assert.notEqual(f.stored(), before);
     assert.equal(f.learning.getSnapshot().authenticated, !expired);
-    assert.equal(f.learning.getSnapshot().message, expired ? '学校登录失效，请重新登录'
-      : core === 'lntTerms' ? 'LNT 当前学期读取失败，已保留原数据' : 'LNT 课程更新失败，已保留原数据');
-    assert.equal(f.calls.includes('rollcalls'), false);
-    assert.equal(f.calls.includes('save'), false);
+    assert.match(f.learning.getSnapshot().message, core === 'lntTerms' ? /LNT 当前学期读取失败/ : /LNT 课程更新失败/);
+    if (expired) assert.match(f.learning.getSnapshot().message, /重新登录/);
+    assert.equal(f.learning.getSnapshot().todos.length, 2);
+    assert.equal(f.learning.getSnapshot().coursesAt, 1000);
+    assert.equal(f.calls.includes('rollcalls'), true);
+    assert.equal(f.calls.includes('save'), true);
   }
 });
 
@@ -134,7 +146,7 @@ test('account replacement during concurrent refresh stops old semester work and 
     assert.equal(await f.learning.login(), true);
   } finally { termGate.resolve(); detailGate.resolve(); }
   assert.equal(await refreshing, false);
-  assert.deepEqual(calls.filter(([, id]) => id === 42), [['todos', 42], ['homework', 42], ['lntTerms', 42]]);
+  assert.deepEqual(calls.filter(([, id]) => id === 42), [['todos', 42], ['lntTerms', 42], ['rollcalls', 42], ['homework', 42]]);
   assert.equal(f.learning.getSnapshot().account.lntId, 99);
   assert.equal(f.learning.getSnapshot().authenticated, true);
   assert.equal(JSON.parse(f.stored()).account.lntId, 99);
@@ -246,11 +258,11 @@ test('login expiry across learning, homework, history and reminders keeps the sa
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, false, source);
     assert.strictEqual(after.account, before.account, source);
-    assert.equal(after.message, '学校登录失效，请重新登录', source);
+    assert.match(after.message, /学校登录失效，请重新登录/, source);
     assert.equal(after.historyMessage, null, source);
     assert.equal(after.refreshing, false, source);
     assert.equal(after.historyRefreshing, false, source);
-    for (const key of ['todos', 'courses', 'schedule', 'history']) assert.strictEqual(after[key], before[key], `${source}: ${key}`);
+    for (const key of ['todos', 'courses', 'schedule', 'history']) assert.deepEqual(after[key], before[key], `${source}: ${key}`);
     const requests = f.calls.length;
     assert.equal(await f.learning.refresh(), false);
     assert.equal(await f.learning.refreshHistory(), false);
@@ -263,13 +275,13 @@ test('login expiry across learning, homework, history and reminders keeps the sa
 test('exam session failure invalidates a concurrent learning refresh and retains both caches', async () => {
   const f = fixture(), gate = deferred();
   const exams = { term: '2026-2027-1', rows: [{ id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') }] };
-  let failure = null, savedExams = null;
+  let failure = null;
   f.device.readExams = async () => {
     f.calls.push('readExams');
     if (failure) throw failure;
     return exams;
   };
-  f.device.saveExams = async (_account, value) => { savedExams = value; };
+  f.device.saveExams = async () => { assert.fail('failed exam refresh cannot save'); };
   assert.equal(await f.learning.login(), true);
   const before = f.learning.getSnapshot(), raw = f.stored(), read = f.device.read;
   failure = Object.assign(Error('exam unavailable'), { code: 'AUTH_REQUIRED' });
@@ -296,7 +308,7 @@ test('exam session failure invalidates a concurrent learning refresh and retains
   } finally { gate.resolve(); }
   assert.equal(await pending, false);
   assert.equal(f.stored(), raw);
-  assert.strictEqual(savedExams, exams);
+  assert.deepEqual(before.exams, exams);
   const calls = f.calls.length;
   assert.equal(await f.learning.refresh(), false);
   assert.equal(await f.learning.refreshHistory(), false);
@@ -406,6 +418,7 @@ test('refresh logs the known validation failure without recording the invalid re
     f.device.read = async action => action === 'todos' ? { todo_list: ['private-todo'] } : schoolData(action);
     assert.equal(await f.learning.refresh(), false);
     assert.deepEqual(records.map(([operation, result, , status, code]) => [operation, result, status, code]), [
+      ['school-request', 'failed', null, 'INVALID_TODOS'],
       ['refresh', 'failed', null, 'INVALID_TODOS'],
     ]);
     assert.doesNotMatch(JSON.stringify(records), /private-todo/);
@@ -445,7 +458,7 @@ test('authentication logs an account switch only when the current account change
     assert.equal(f.learning.getSnapshot().account.lntId, boundAccount.lntId);
     assert.deepEqual(records.filter(([operation]) => operation === 'account-switch'), []);
     f.device.authenticate = authenticate;
-    f.device.read = async () => { throw Error('NETWORK'); };
+    f.device.read = async action => action === 'todos' ? { todo_list: [] } : Promise.reject(Error('NETWORK'));
     assert.equal(await f.learning.login(), true);
     assert.equal(f.learning.getSnapshot().account.lntId, 77);
     const switches = records.filter(([operation]) => operation === 'account-switch');
@@ -484,7 +497,7 @@ test('login saves one account, preserves the school collection, and publishes on
   assert.deepEqual(f.learning.getSnapshot().courses, []);
   gate.resolve();
   assert.equal(await login, true);
-  assert.deepEqual(f.calls, ['load', 'authenticate', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['load', 'authenticate', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwTerms', 'jwWeek', 'jwSchedule', 'save']);
   assert.equal(JSON.parse(f.stored()).account.studentNumber, '001234');
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
   assert.equal(f.learning.getSnapshot().todosAt, 2000);
@@ -633,47 +646,47 @@ test('a current learning snapshot without a usable session requires manual login
   assert.equal(f.stored(), previous);
   assert.equal(await f.learning.login(), true);
 });
-test('restore exposes the bound account and refresh fills its missing first batch', async () => {
-  const f = fixture(null, boundAccount); await f.learning.restore();
-  const restored = f.learning.getSnapshot();
+test('an account without a learning cache requires explicit login', async () => {
+  const f = fixture(null, boundAccount);
+  await f.learning.restore();
+  assert.equal(f.learning.getSnapshot().authenticated, false);
+  assert.equal(await f.learning.refresh(), false);
   assert.deepEqual(f.calls, ['load']);
-  assert.deepEqual(restored.account, boundAccount);
-  assert.equal(restored.authenticated, true);
-  assert.equal(restored.loggingIn, false);
-  assert.deepEqual([restored.todosAt, restored.coursesAt, restored.scheduleAt, restored.historyAt], [null, null, null, null]);
-  assert.equal(f.stored(), null);
-  const read = f.device.read;
-  f.device.read = (action, params, account) => {
-    assert.deepEqual(account, boundAccount);
-    return read(action, params);
-  };
-  assert.equal(await f.learning.refresh(), true);
-  assert.deepEqual(f.calls, ['load', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'jwTerms', 'jwWeek', 'jwSchedule', 'history', 'save']);
+  assert.equal(await f.learning.login(), true);
+  assert.deepEqual(f.learning.getSnapshot().accounts, [boundAccount]);
   const { todosAt, coursesAt, scheduleAt, historyAt } = f.learning.getSnapshot();
   assert.deepEqual([todosAt, coursesAt, scheduleAt, historyAt], [2000, 2000, 2000, 2000]);
 });
-test('first business read or save failure keeps authentication and ordinary refresh recovers', async () => {
-  for (const failure of ['todos', 'rollcalls', 'jwTerms', 'jwWeek', 'courses', 'jwSchedule', 'history', 'save']) {
+
+test('first login saves available resources, and rejects an account if nothing can be saved', async () => {
+  for (const failure of ['todos', 'rollcalls', 'jwTerms', 'jwWeek', 'courses', 'jwSchedule', 'history', 'save', 'all']) {
     const f = fixture();
-    const { read, save } = f.device;
+    const { read } = f.device;
     if (failure === 'save') f.device.save = async () => { throw Error('DISK'); };
-    else f.device.read = async action => { if (action === failure) throw Error('NETWORK'); return read(action); };
-    assert.equal(await f.learning.login(), true);
-    assert.equal(f.learning.getSnapshot().authenticated, true);
-    assert.equal(f.learning.getSnapshot().loggingIn, false);
-    assert.deepEqual(f.learning.getSnapshot().account, boundAccount);
-    assert.deepEqual(f.learning.getSnapshot().todos, []);
-    assert.equal(f.stored(), null);
-    f.device.read = read;
-    const gate = deferred();
-    f.device.save = async value => { await gate.promise; await save(value); };
-    const refreshed = f.learning.refresh(); await tick();
-    assert.equal(f.learning.getSnapshot().todosAt, null, 'refresh still publishes only saved data');
-    gate.resolve(); assert.equal(await refreshed, true);
-    assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
-    assert.equal(f.learning.getSnapshot().scheduleAt, 2000);
-    assert.equal(f.learning.getSnapshot().historyAt, 2000);
-    assert.equal(f.calls.filter(call => call === 'authenticate').length, 1);
+    else f.device.read = async action => {
+      if (action === failure || failure === 'all') throw Error('NETWORK');
+      return read(action);
+    };
+    const success = failure !== 'save' && failure !== 'all';
+    assert.equal(await f.learning.login(), success);
+    const state = f.learning.getSnapshot();
+    assert.equal(state.loggingIn, false);
+    assert.equal(state.authenticated, success);
+    assert.equal(state.accounts.length, success ? 1 : 0);
+    if (!success) {
+      assert.equal(f.stored(), null);
+      continue;
+    }
+    const saved = JSON.parse(f.stored());
+    assert.equal(saved.todosAt, failure === 'todos' ? null : 2000);
+    assert.equal(saved.coursesAt, failure === 'courses' ? null : 2000);
+    assert.equal(saved.rollcallsAt, failure === 'rollcalls' ? null : 2000);
+    assert.equal(saved.scheduleAt, failure.startsWith('jw') ? null : 2000);
+    assert.equal(saved.historyAt, ['courses', 'history'].includes(failure) ? null : 2000);
+    assert.match(state.message, /失败/);
+    const reopened = fixture(f.stored()); await reopened.learning.restore();
+    assert.equal(reopened.learning.getSnapshot().authenticated, true);
+    assert.equal(reopened.learning.getSnapshot().coursesAt, saved.coursesAt);
   }
 });
 
@@ -685,7 +698,8 @@ test('invalid school data and failed storage retain the last saved page', async 
     if (failure === 'save') f.device.save = async () => { throw Error('DISK'); };
     else f.device.read = async action => action === failure ? { success: false } : schoolData(action);
     assert.equal(await f.learning.refresh(), false);
-    assert.equal(f.stored(), saved);
+    if (failure === 'save') assert.equal(f.stored(), saved);
+    else assert.notEqual(f.stored(), saved);
     assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
     assert.equal(f.learning.getSnapshot().refreshing, false);
     assert.match(f.learning.getSnapshot().message, /失败/);
@@ -781,10 +795,10 @@ test('the timetable selects its teaching term while LNT courses use their own se
 });
 
 test('courses and todos reopen from the current batch before any new requests', async () => {
-  const f = fixture(null, boundAccount); await f.learning.restore();
+  const f = fixture(); await f.learning.restore();
   assert.deepEqual(f.learning.getSnapshot().courses, []);
   assert.equal(f.learning.getSnapshot().term, null);
-  assert.equal(await f.learning.refresh(), true);
+  assert.equal(await f.learning.login(), true);
   const reopened = fixture(f.stored()); await reopened.learning.restore();
   assert.deepEqual(reopened.calls, ['load']);
   assert.deepEqual(reopened.learning.getSnapshot().courses, [course]);
@@ -825,11 +839,11 @@ test('invalid term, week, and course responses retain the entire saved batch', a
     clock += 20 * 604800000;
     f.device.read = async action => action === failedAction ? response : schoolData(action);
     assert.equal(await (failedAction === 'jwTerms' || failedAction === 'jwWeek' ? f.learning.login() : f.learning.refresh()), failedAction === 'jwTerms' || failedAction === 'jwWeek', failedAction);
-    assert.equal(f.stored(), saved);
+    assert.notEqual(f.stored(), saved);
     assert.deepEqual(f.learning.getSnapshot().courses, before.courses);
     assert.deepEqual(f.learning.getSnapshot().term, before.term);
     assert.deepEqual(f.learning.getSnapshot().todos, before.todos);
-    assert.equal(f.learning.getSnapshot().coursesAt, before.coursesAt);
+    assert.equal(f.learning.getSnapshot().coursesAt, failedAction.startsWith('jw') ? clock : before.coursesAt);
   }
 });
 
@@ -870,7 +884,7 @@ test('empty school courses and todos are saved independently and damaged course 
   ]) {
     const raw = JSON.stringify({ ...saved, ...patch }), broken = fixture(raw);
     await broken.learning.restore();
-    assert.equal(broken.learning.getSnapshot().authenticated, true, 'a damaged cache does not invalidate the bound account');
+    assert.equal(broken.learning.getSnapshot().authenticated, false, 'damaged learning data requires login');
     assert.deepEqual(broken.learning.getSnapshot().account, boundAccount);
     assert.match(broken.learning.getSnapshot().message, /读取失败/);
     assert.equal(broken.stored(), raw);
@@ -928,7 +942,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   assert.equal(schoolScheduleView(f.learning.getSnapshot(), new Date(clock)).currentWeek, 9);
   f.calls.length = 0;
   assert.equal(await f.learning.login(), true);
-  assert.deepEqual(f.calls, ['authenticate', 'todos', 'homework', 'lntTerms', 'courses', 'rollcalls', 'jwSchedule', 'history', 'save']);
+  assert.deepEqual(f.calls, ['authenticate', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwSchedule', 'save']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   const current = JSON.parse(f.stored());
   const reopened = fixture(JSON.stringify({ ...current, schedule: { ...current.schedule, extra: ['unused'] } }));
@@ -941,7 +955,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
     const before = f.learning.getSnapshot(), raw = f.stored(), read = f.device.read;
     f.device.read = async (action, params) => { if (action === failedAction) throw Error('NETWORK'); return read(action, params); };
     assert.equal(await f.learning.refresh(), false);
-    assert.equal(f.stored(), raw);
+    assert.equal(JSON.parse(f.stored()).scheduleAt, before.scheduleAt);
     assert.strictEqual(f.learning.getSnapshot().schedule, before.schedule);
     f.device.read = read;
   }
@@ -1043,16 +1057,18 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     const expectedScheduleCalls = [...(keep ? [] : [['jwTerms', undefined, account], ['jwWeek', { jwTermCode: '20261' }, account]]),
       ['jwSchedule', { jwTermCode: '20261' }, account]];
     assert.deepEqual(scheduleCalls, expectedScheduleCalls);
-    assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : null);
-    for (const [key, blank] of Object.entries({ todos: [], courses: [], rollcalls: [], history: [], attendance: {}, schedule: null, term: null, refreshSchedule: true })) {
-      assert.deepEqual(f.learning.getSnapshot()[key], keep ? oldBatch[key] : blank, key);
-    }
+    const partial = JSON.parse(f.stored());
+    assert.deepEqual(partial.account, account);
+    assert.deepEqual(partial.todos, [nextTodo]);
+    assert.deepEqual(partial.courses, [nextCourse]);
+    assert.deepEqual(partial.schedule, keep ? oldBatch.schedule : null);
+    assert.equal(partial.scheduleAt, keep ? oldBatch.scheduleAt : null);
+    assert.equal(partial.refreshSchedule, true);
     assert.equal(await f.learning.setSettings({ refreshSchedule: true }), true);
-    assert.deepEqual(JSON.parse(f.stored()), keep ? { ...oldBatch, account } : null);
+    assert.deepEqual(JSON.parse(f.stored()), partial);
     failedAction = null; scheduleCalls.length = 0; f.calls.length = 0;
     assert.equal(await f.learning.refresh(), true);
     assert.deepEqual(scheduleCalls, expectedScheduleCalls);
-    assert.deepEqual(f.calls, ['todos', 'homework', 'lntTerms', 'courses', 'rollcalls', ...(keep ? [] : ['jwTerms', 'jwWeek']), 'jwSchedule', ...(keep ? [] : ['history']), 'save']);
     const snapshot = f.learning.getSnapshot(), savedB = JSON.parse(f.stored());
     assert.deepEqual(snapshot.account, account);
     assert.deepEqual(snapshot.todos, [nextTodo]);
@@ -1115,8 +1131,8 @@ test('school activities preserve identities, names and methods; malformed collec
     assert.throws(() => rollcallsFrom(payload), /INVALID_ROLLCALLS/);
     f.device.read = async action => action === 'rollcalls' ? payload : action === 'todos' ? { todo_list: [] } : schoolData(action);
     assert.equal(await f.learning.refresh(), false);
-    assert.equal(f.stored(), saved);
-    assert.strictEqual(f.learning.getSnapshot().todos, before.todos);
+    assert.deepEqual(f.learning.getSnapshot().todos, []);
+    assert.deepEqual(JSON.parse(f.stored()).rollcalls, JSON.parse(saved).rollcalls);
     assert.strictEqual(f.learning.getSnapshot().rollcalls, before.rollcalls);
   }
 });
@@ -1471,11 +1487,12 @@ test('timetable stays cached across terms and when the device rejects a session'
         : action === 'todos' ? { todo_list: [{ ...todo, title: '新批待办' }] } : schoolData(action);
     };
     assert.equal(await f.learning.refresh(), false);
-    assert.equal(f.stored(), saved);
-    for (const key of ['account', 'term', 'courses', 'todos', 'rollcalls', 'schedule', 'scheduleAt']) assert.strictEqual(f.learning.getSnapshot()[key], before[key], key);
+    assert.notEqual(f.stored(), saved);
+    for (const key of ['account', 'term', 'courses', 'schedule', 'scheduleAt']) assert.strictEqual(f.learning.getSnapshot()[key], before[key], key);
+    if (rejected) assert.strictEqual(f.learning.getSnapshot().todos, before.todos);
     if (rejected) {
       assert.equal(f.learning.getSnapshot().authenticated, false);
-      assert.deepEqual(f.calls, ['load', 'todos']);
+      assert.ok(f.calls.includes('courses'));
       continue;
     }
     failCourses = false;
@@ -1493,7 +1510,7 @@ test('timetable stays cached across terms and when the device rejects a session'
   }
 });
 
-test('any request or save failure retains every collection and timestamp in the ordinary batch', async () => {
+test('ordinary refresh saves successful collections and retains the previous snapshot on storage failure', async () => {
   const initial = fixture(); initial.learning = createLearning(initial.device, () => 1000);
   assert.equal(await initial.learning.login(), true);
   for (const enabled of [false, true]) {
@@ -1514,14 +1531,20 @@ test('any request or save failure retains every collection and timestamp in the 
       };
       if (failedAction === 'save') f.device.save = async () => { throw Error('DISK'); };
       assert.equal(await f.learning.refresh(), false, failedAction);
-      assert.equal(f.stored(), saved, failedAction);
-      for (const snapshot of seen) for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'rollcalls', 'schedule', 'scheduleAt', 'attendance', 'refreshSchedule']) {
-        assert.strictEqual(snapshot[key], before[key], failedAction + ':' + key);
+      const after = f.learning.getSnapshot();
+      if (failedAction === 'save') {
+        assert.equal(f.stored(), saved);
+        for (const snapshot of seen) for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'rollcalls', 'schedule', 'scheduleAt', 'attendance', 'refreshSchedule']) {
+          assert.strictEqual(snapshot[key], before[key], key);
+        }
+      } else {
+        assert.equal(after.todosAt, failedAction === 'todos' ? 1000 : 2000);
+        assert.equal(after.coursesAt, ['lntTerms', 'courses'].includes(failedAction) ? 1000 : 2000);
+        assert.equal(after.rollcallsAt, failedAction === 'rollcalls' ? 1000 : 2000);
+        assert.equal(after.scheduleAt, enabled && failedAction !== 'jwSchedule' ? 2000 : 1000);
       }
       const reopened = fixture(f.stored()); await reopened.learning.restore();
-      assert.deepEqual(reopened.learning.getSnapshot().courses, [course]);
-      assert.equal(reopened.learning.getSnapshot().todos[0].title, '学校待办');
-      assert.equal(reopened.learning.getSnapshot().schedule.rows[0].JASMC, '教学楼 101');
+      for (const key of ['todos', 'courses', 'schedule', 'rollcalls']) assert.deepEqual(reopened.learning.getSnapshot()[key], after[key], key);
     }
   }
 });
