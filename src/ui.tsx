@@ -31,8 +31,8 @@ export function Glass({ children, style }: { children: ReactNode; style?: StyleP
 export function Background() {
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#fff', overflow: 'hidden' }]}><LinearGradient colors={['#dfd5e9', '#ecd8e3', '#f8f1f4', '#fff']} locations={[0, 0.35, 0.72, 1]} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 660 }} /></View>;
 }
-function Page({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24 }: {
-  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number;
+function Page({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24, allowRefresh = true }: {
+  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number; allowRefresh?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const demo = useDemo();
@@ -42,7 +42,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   const refreshing = history ? data.historyRefreshing : demo.refreshing;
   const message = history ? data.historyMessage : data.message;
   const syncResult = history ? (message ? 'offline' : null) : demo.syncResult;
-  const enabled = Boolean(tab || resource) && state.loggedIn;
+  const enabled = allowRefresh && Boolean(tab || resource) && state.loggedIn;
   const signingIn = real && data.loggingIn;
   const loginRequired = real && !!data.account && !data.authenticated && !signingIn;
   const pull = useSharedValue(0);
@@ -71,7 +71,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
     <PageScrollContext.Provider value={{ tab, enabled: enabled && (!real || data.authenticated && !signingIn), pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
-export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number }) {
+export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number; allowRefresh?: boolean }) {
   return <Page {...props} />;
 }
 export function goBack() { if (router.canGoBack()) router.back(); else router.replace('/'); }

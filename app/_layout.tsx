@@ -35,6 +35,10 @@ function Navigation() {
         animation: reducedMotion ? 'fade' : 'slide_from_bottom',
         sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
       }} />
+      <Stack.Screen name="accounts" options={{
+        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
+        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
+      }} />
       <Stack.Screen name="list-styles" options={{
         presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
         animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,

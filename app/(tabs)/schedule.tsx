@@ -3,8 +3,8 @@ import { Platform, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { groupSessions, type Session } from '@/demo-data';
-import { Icon, ResourceBlock, Screen, Tap, c, s } from '@/ui';
-import { conflictStyles, conflictStyleIcon } from '@/style-options';
+import { ResourceBlock, Screen, Tap, c } from '@/ui';
+
 import { SwipePages } from '@/swipe-pages';
 
 const ROW = 68;
@@ -22,11 +22,7 @@ export default function Schedule() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [dispatch, state.week]));
-  return <Screen tab scroll={false} resource="jw" headerGap={6} title={'第 ' + state.week + ' 周'} headerAction={<Tap haptic
-    label={'冲突课程样式：' + conflictStyles[state.conflictStyle]}
-    onPress={() => router.push('/conflict-styles')}
-    style={[s.iconButton, { backgroundColor: 'transparent' }]}
-  ><Icon name={conflictStyleIcon} size={22} /></Tap>} titleProps={Platform.OS === 'web' ? undefined : {
+  return <Screen tab scroll={false} resource="jw" allowRefresh={false} headerGap={6} title={'第 ' + state.week + ' 周'} titleProps={Platform.OS === 'web' ? undefined : {
     accessibilityRole: 'adjustable', accessibilityLabel: '课表，第' + state.week + '周', accessibilityValue: { min: timetable.minWeek, max: timetable.weeks, now: state.week, text: '第' + state.week + '周' },
     accessibilityActions: [{ name: 'increment', label: '下一周' }, { name: 'decrement', label: '上一周' }],
     onAccessibilityAction: event => dispatch({ type: 'week', week: state.week + (event.nativeEvent.actionName === 'increment' ? 1 : -1) }),
