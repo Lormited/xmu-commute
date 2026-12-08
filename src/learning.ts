@@ -13,10 +13,11 @@ export type GlobalSettings = {
   listStyle: 'space' | 'soft' | 'group'; courseStyle: 'grid' | 'list';
   accountCardStyle: 'original' | 'stacked'; conflictStyle: 'stack' | 'fold';
   autoCheckUpdates: boolean; examOffsets: ExamOffset[];
+  classReminders: boolean; classReminderMinutes: number;
 };
 export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false,
   listStyle: 'space', courseStyle: 'grid', accountCardStyle: 'stacked', conflictStyle: 'fold',
-  autoCheckUpdates: true, examOffsets: [...defaultExamOffsets] });
+  autoCheckUpdates: true, examOffsets: [...defaultExamOffsets], classReminders: false, classReminderMinutes: 10 });
 export function settingsFrom(value: unknown): GlobalSettings {
   const settings = value as GlobalSettings;
   if (!settings || ![settings.refreshSchedule, settings.reminders, settings.showWeekends, settings.autoCheckUpdates].every(value => typeof value === 'boolean')
@@ -25,7 +26,9 @@ export function settingsFrom(value: unknown): GlobalSettings {
   const { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle } = settings;
   const offsets = settings.examOffsets ?? defaultExamOffsets;
   if (!Array.isArray(offsets) || offsets.some(offset => !examOffsets.includes(offset))) throw Error('INVALID_SETTINGS');
-  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examOffsets: examOffsets.filter(offset => offsets.includes(offset)) };
+  const classReminders = settings.classReminders ?? false, classReminderMinutes = settings.classReminderMinutes ?? 10;
+  if (typeof classReminders !== 'boolean' || !Number.isInteger(classReminderMinutes) || classReminderMinutes < 1 || classReminderMinutes > 999) throw Error('INVALID_SETTINGS');
+  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, classReminders, classReminderMinutes, examOffsets: examOffsets.filter(offset => offsets.includes(offset)) };
 }
 export type SchoolTodo = {
   id: number; course_id: number; course_name: string;

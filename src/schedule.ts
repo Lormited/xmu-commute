@@ -175,3 +175,30 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     },
   };
 }
+
+export function classReminderPlan(accountId: number | null, schedule: SchoolSchedule | null, minutes: number, now: number) {
+  if (!accountId || !schedule) return [];
+  const anchor = monday(schoolClock(new Date(schedule.weekAt)));
+  const plan = new Map<string, { identifier: string; accountId: number; at: number; startAt: number;
+    course: string; time: string; rooms: string[]; teachers: string[] }>();
+  for (const row of schedule.rows) {
+    const ranges = teachingWeeks(row.ZCMC);
+    for (const week of schedule.weeks) {
+      if (!matchesTeachingWeek(ranges, week)) continue;
+      const date = new Date(anchor);
+      date.setUTCDate(date.getUTCDate() + (week - schedule.currentWeek) * 7 + row.XQ - 1);
+      const startAt = Date.parse(date.toISOString().slice(0, 10) + 'T' + row.KSSJ + ':00+08:00');
+      const at = startAt - minutes * 60000;
+      if (at <= now) continue;
+      const identifier = 'school-class:' + JSON.stringify([accountId, schedule.jwTermCode, row.BJDM, startAt, row.JSSJ, row.KSJCDM, row.JSJCDM, row.JCFADM]);
+      let item = plan.get(identifier);
+      if (!item) {
+        item = { identifier, accountId, at, startAt, course: row.KCMC, time: row.KSSJ, rooms: [], teachers: [] };
+        plan.set(identifier, item);
+      }
+      if (row.JASMC && !item.rooms.includes(row.JASMC)) item.rooms.push(row.JASMC);
+      if (row.JSXM && !item.teachers.includes(row.JSXM)) item.teachers.push(row.JSXM);
+    }
+  }
+  return [...plan.values()].sort((a, b) => a.at - b.at);
+}

@@ -108,6 +108,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       getPermissionsAsync: () => fixture.getPermissions(), requestPermissionsAsync: async () => ({ granted: fixture.permission }),
       getPresentedNotificationsAsync: async () => presented.filter(notice => !dismissed.includes(notice.request.identifier)),
       dismissNotificationAsync: async identifier => { dismissed.push(identifier); } },
+    './class-notifications': { clearClassReminders: async () => {}, syncClassReminders: async () => true },
     './exam-notifications': { clearExamReminders: async () => {}, syncExamReminders: async () => true }, './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
     './runtime-logger': { logRuntime: createRuntimeLogger((...fields) => runtimeRecords.push(fields)) },
   }, { AbortController, Date: { now: () => now },
@@ -923,3 +924,57 @@ for (const action of ['switch', 'logout', 'login']) {
     assert.deepEqual([...presented], ['school-attendance:41:old']);
   });
 }
+test('class reminder settings default off and retain the selected minutes across toggles and restoration', () => {
+  const { classReminders, classReminderMinutes, ...legacy } = learning.defaultSettings();
+  assert.equal(classReminders, false);
+  assert.equal(classReminderMinutes, 10);
+  assert.equal(learning.settingsFrom(legacy).classReminders, false);
+  assert.equal(learning.settingsFrom(legacy).classReminderMinutes, 10);
+  const changed = learning.settingsFrom({ ...legacy, classReminders: true, classReminderMinutes: 999 });
+  const disabled = learning.settingsFrom({ ...changed, classReminders: false });
+  assert.equal(learning.settingsFrom({ ...disabled, classReminders: true }).classReminderMinutes, 999);
+  for (const value of [0, 1000, 1.5, '10']) assert.throws(() => learning.settingsFrom({ ...legacy, classReminderMinutes: value }));
+});
+test('class reminders schedule each future arrangement across weeks and reconcile changes', async () => {
+  const now = monday(7);
+  const row = { ...lesson('course', '08:00', '09:40'), KCMC: '合成课程', JASMC: '101', JSXM: '教师甲', ZCMC: '9-10周' };
+  const pending = new Map();
+  const other = { identifier: 'school-exam:41:x', content: { data: {} } };
+  pending.set(other.identifier, other);
+  const api = {
+    AndroidImportance: { HIGH: 4, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 }, SchedulableTriggerInputTypes: { DATE: 'date' },
+    setNotificationChannelAsync: async () => {}, getNotificationChannelAsync: async () => ({ importance: 4 }),
+    getPermissionsAsync: async () => ({ granted: true }), setNotificationHandler: () => {},
+    getAllScheduledNotificationsAsync: async () => [...pending.values()],
+    scheduleNotificationAsync: async item => { pending.set(item.identifier, item); },
+    cancelScheduledNotificationAsync: async id => { pending.delete(id); },
+    getPresentedNotificationsAsync: async () => [], dismissNotificationAsync: async () => {},
+  };
+  const notifications = load('../src/class-notifications.ts', {
+    'react-native': { Platform: { OS: 'android' } }, 'expo-notifications': api,
+    './schedule': schedule, './runtime-logger': { logRuntime: () => {} },
+  }, { Date: { now: () => now } });
+  let snapshot = { ready: true, account: { lntId: 41 }, classReminders: true, classReminderMinutes: 10,
+    schedule: { ...calendar([row, { ...row, WID: 'duplicate', JASMC: '102', JSXM: '教师乙', ZCMC: '9周' },
+      { ...row, WID: 'later', KSJCDM: 5, JSJCDM: 6, KSSJ: '14:00', JSSJ: '15:40', ZCMC: '9周' }]), jwTermCode: '20261' } };
+  const sync = () => notifications.syncClassReminders(() => snapshot);
+  const notices = () => [...pending.values()].filter(item => item.identifier.startsWith('school-class:')).sort((a, b) => a.trigger.date - b.trigger.date);
+  assert.equal(await sync(), true);
+  assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 50), monday(13, 50), monday(7, 50) + 604800000]);
+  assert.equal(notices()[0].content.data.startAt, monday(8));
+  assert.equal(notices()[0].content.data.at, monday(7, 50));
+  assert.match(notices()[0].content.body, /合成课程.*08:00.*101、102.*教师甲、教师乙/);
+  const previous = notices();
+  assert.equal(await sync(), true);
+  assert.deepEqual(notices(), previous, 'unchanged future arrangements remain scheduled');
+  snapshot = { ...snapshot, classReminderMinutes: 45 };
+  await sync();
+  assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 15), monday(13, 15), monday(7, 15) + 604800000]);
+  snapshot = { ...snapshot, account: { lntId: 42 } };
+  await sync();
+  assert.ok(notices().every(item => item.content.data.accountId === 42));
+  snapshot = { ...snapshot, classReminders: false };
+  assert.equal(await sync(), true);
+  assert.equal(notices().length, 0);
+  assert.equal(pending.get(other.identifier), other);
+});

@@ -1669,7 +1669,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const native = { AppState: { addEventListener(_event, listener) {
     todoClock.listener = listener;
     return { remove() { todoClock.listener = null; } };
-  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', Pressable: 'Pressable',
+  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400 }) };
   const provider = loadModule('../src/demo-context.tsx', {
@@ -1679,7 +1679,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
       providerEffects[index] = deps;
     } }, 'react-native': native, './demo-state': demoState, './demo-data': demoData,
     './schedule': schedule, './learning': learningViews, './school-device': f, './exam-notifications': { syncExamReminders: async () => true },
-    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null, syncExamReminders: async () => true,
+    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null, syncClassReminders: async () => true, syncExamReminders: async () => true,
       stopSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
       setSchoolReminders: remindersEnabled?.set },
   }, { Date: TodoDate,
@@ -1743,7 +1743,9 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   let accountsFocused = true;
   const accountsPage = loadModule('../app/accounts.tsx', { ...pageMocks, 'expo-router': { router, useNavigation: () => ({ isFocused: () => accountsFocused }) } });
-  const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
+  const classSettings = loadModule('../src/class-reminder-settings.tsx', { react, 'react-native': native,
+    './demo-context': demo, './haptics': haptics, './school-reminder-device': { syncClassReminders: async () => true }, './ui': ui });
+  const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks, react, '@/style-options': styleOptions, '@/haptics': haptics, '@/class-reminder-settings': classSettings, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const learningMocks = { 'react-native': native, 'expo-router': { router }, './demo-context': demo,
     './demo-data': demoData, './ui': ui };
   const courseList = loadModule('../src/course-list.tsx', learningMocks);
