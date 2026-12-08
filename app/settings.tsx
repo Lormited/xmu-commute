@@ -33,9 +33,9 @@ export default function Settings() {
         else if (enabled && state.notificationPermission !== 'granted') setAsking(true);
         else dispatch({ type: 'reminders', enabled });
       })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
-      {state.reminders && <Note action="打开系统设置" onPress={() => {
+      {state.reminders && <Note action={real ? "打开系统设置" : undefined} onPress={real ? () => {
         void Linking.openSettings().catch(() => Alert.alert('无法打开系统设置'));
-      }}>允许自启动，并将省电策略设为无限制。</Note>}
+      } : undefined}>允许自启动，并将省电策略设为无限制。</Note>}
       <SettingRow icon="calendar-outline" title="考试提醒" trailing={<Switch
         accessibilityLabel="考试提醒" disabled={changingExam || data.loggingIn} value={data.examReminders}
         onValueChange={withLightFeedback((enabled: boolean) => { void toggleExam(enabled); })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
