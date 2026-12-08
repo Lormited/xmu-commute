@@ -5,44 +5,55 @@ import * as Location from 'expo-location';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDemo } from '@/demo-context';
 import { canAttend } from '@/demo-state';
-import { DEMO_CODE, cleanCode, codeResult, courseFor, type AttendanceResult } from '@/demo-data';
-import { Button, Icon, SchoolLoginNotice, Tap, c, goBack, s } from '@/ui';
+import { DEMO_CODE, cleanCode, codeResult, courseFor, type AttendanceResult, type Rollcall } from '@/demo-data';
+import { attendanceCodeQueryErrorText, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
+import { Button, Icon, Note, SchoolLoginNotice, Tap, c, goBack, s } from '@/ui';
 import { AttendanceMark } from '@/status-motion';
 import { QrAttendance } from '@/qr-attendance';
 import { lightFeedback } from '@/haptics';
 
 type Phase = 'input' | 'locating' | 'submitting' | AttendanceResult;
 export default function Attendance() {
-  const { state, dispatch, real, data, submitNumber, submitQr, submitLocation } = useDemo();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { state, dispatch, real, data, demoRollcall, demoAttendance, demoPendingAttendance, submitNumber, submitQr, submitLocation } = useDemo();
+  const { id, demo } = useLocalSearchParams<{ id?: string; demo?: string }>();
   const navigation = useNavigation();
   const focused = useIsFocused();
-  const rollcall = id ? state.rollcalls.find(item => item.id === id) : state.rollcalls.at(-1);
+  const simulated = !real || demo === '1';
+  const rollcall = simulated ? demoRollcall : id ? state.rollcalls.find(item => item.id === id) : state.rollcalls.at(-1);
   const rollcallId = id ?? rollcall?.id ?? '';
   const insets = useSafeAreaInsets();
   const [code, setCode] = useState('');
-  const [phase, setPhase] = useState<Phase>(state.pendingAttendance[rollcallId] ?? state.attendance[rollcallId] ?? 'input');
+  const [phase, setPhase] = useState<Phase>(simulated
+    ? demoPendingAttendance[rollcallId] ?? demoAttendance[rollcallId] ?? 'input'
+    : state.pendingAttendance[rollcallId] ?? state.attendance[rollcallId] ?? 'input');
   const [message, setMessage] = useState('');
+  const [querying, setQuerying] = useState(false);
+  const [queryError, setQueryError] = useState('');
   const [permission, setPermission] = useState<'undecided' | 'denied' | 'granted'>('undecided');
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busyRef = useRef(false);
+  const queryLock = useRef(false);
   const mounted = useRef(true);
   const closing = useRef(false);
   const locationRequest = useRef<{ cancelled: boolean } | null>(null);
   const overlay = Platform.OS === 'web';
   const busy = phase === 'submitting' || phase === 'locating';
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
-  const eligible = canAttend(state, rollcallId) && (!real || (data.authenticated && !data.loggingIn));
+  const eligible = simulated
+    ? !!rollcall && !demoAttendance[rollcallId] && !demoPendingAttendance[rollcallId]
+    : canAttend(state, rollcallId) && (!real || (data.authenticated && !data.loggingIn));
   const method = rollcall?.method ?? 'number';
-  const panelHeight = method === 'number' ? phase === 'failed' ? 316 : 256 : 408;
+  const panelHeight = method === 'number' ? phase === 'failed' ? 316 : simulated ? 356 : 256 : 408;
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       if (timer.current) clearTimeout(timer.current);
+      if (queryTimer.current) clearTimeout(queryTimer.current);
       // Web removes this overlay immediately; native completion uses the stack host transition event.
-      if (Platform.OS === 'web') dispatch({ type: 'attendance-dismissed', ids: [rollcallId] });
+      if (Platform.OS === 'web' && !real) dispatch({ type: 'attendance-dismissed', ids: [rollcallId] });
     };
   }, [dispatch, rollcallId]);
   useEffect(() => navigation.addListener('blur', () => {
@@ -52,6 +63,14 @@ export default function Attendance() {
     busyRef.current = false; setPhase('input');
   }), [navigation]);
   useEffect(() => {
+    const beforeRemove = navigation as unknown as {
+      addListener(event: 'beforeRemove', callback: () => void): () => void;
+    };
+    return beforeRemove.addListener('beforeRemove', () => {
+      if (real && demo === '1') dispatch({ type: 'demo-attendance-closing' });
+    });
+  }, [demo, dispatch, navigation, real]);
+  useEffect(() => {
     if (!focused || closing.current || phase !== 'success' && phase !== 'ended') return;
     const timeout = setTimeout(close, 1000);
     return () => clearTimeout(timeout);
@@ -59,7 +78,16 @@ export default function Attendance() {
 
   function close() {
     if (!mounted.current || closing.current || !navigation.isFocused()) return;
-    closing.current = true; goBack();
+    closing.current = true;
+    goBack();
+  }
+
+  function uploadSuccessfulAttendance(target: Rollcall) {
+    void uploadAttendanceCodeTest({
+      id: target.id,
+      courseName: simulated ? '模拟签到' : target.title ?? courseFor(target.courseId)?.title ?? '签到活动',
+      attendanceStartAt: simulated ? target.attendanceStartAt ?? new Date().toISOString() : target.time || new Date().toISOString(),
+    }).catch(() => {});
   }
 
   function finish(result: AttendanceResult, feedback = '') {
@@ -69,6 +97,7 @@ export default function Attendance() {
     timer.current = null;
     setPhase(result);
     setMessage(feedback);
+    if (simulated && result === 'success' && rollcall) uploadSuccessfulAttendance(rollcall);
     if (!real) dispatch({ type: 'attendance-result', id: rollcallId, result });
   }
   async function locate() {
@@ -90,6 +119,7 @@ export default function Attendance() {
       locationRequest.current = null;
       setPhase('submitting');
       const receipt = await submitLocation(rollcallId, position.coords);
+      if (receipt.result === 'success' && rollcall) uploadSuccessfulAttendance(rollcall);
       finish(receipt.result, receipt.message);
     } catch {
       if (mounted.current && !closing.current && !request.cancelled) {
@@ -102,17 +132,20 @@ export default function Attendance() {
   }
   function submit(value?: string) {
     if (!mounted.current || closing.current || !navigation.isFocused() || !eligible || busyRef.current || phase === 'ended' || phase === 'success') return;
-    if (real) {
+    if (real && !simulated) {
       const input = value ?? code;
       if (method !== 'number' && method !== 'qr' || method === 'number' && !/^\d{4}$/.test(input)) return;
       busyRef.current = true;
       Keyboard.dismiss();
       setPhase('submitting');
-      void (method === 'qr' ? submitQr(rollcallId, input) : submitNumber(rollcallId, input)).then(receipt => finish(receipt.result, receipt.message));
+      void (method === 'qr' ? submitQr(rollcallId, input) : submitNumber(rollcallId, input)).then(receipt => {
+        if (!simulated && receipt.result === 'success' && rollcall) uploadSuccessfulAttendance(rollcall);
+        finish(receipt.result, receipt.message);
+      });
       return;
     }
     const outcome = rollcall?.outcome ?? 'failed';
-    const result = method === 'number' ? codeResult(value ?? code, outcome) : outcome;
+    const result = method === 'number' ? codeResult(value ?? code, outcome, rollcall?.expectedCode) : outcome;
     if (result === 'incomplete') return;
     busyRef.current = true;
     Keyboard.dismiss();
@@ -120,7 +153,7 @@ export default function Attendance() {
     timer.current = setTimeout(() => finish(result), 650);
   }
   function enterCode(input: string) {
-    if (busyRef.current || busy || !eligible || phase !== 'input') return;
+    if (busyRef.current || busy || querying || !eligible) return;
     const next = cleanCode(input);
     setCode(next);
     setPhase('input');
@@ -130,6 +163,38 @@ export default function Attendance() {
     setCode(''); setPhase('input'); setMessage('');
     if (method === 'number') field.current?.focus();
   }
+  async function queryCode() {
+    if (queryLock.current) return;
+    queryLock.current = true;
+    setQuerying(true);
+    setQueryError('');
+    try {
+      const value = await queryAttendanceCodeTest(rollcallId);
+      let length = 0;
+      const fillNext = () => {
+        if (!mounted.current || closing.current) return;
+        length += 1;
+        setCode(value.slice(0, length));
+        if (length < value.length) {
+          queryTimer.current = setTimeout(fillNext, 120);
+          return;
+        }
+        queryTimer.current = setTimeout(() => {
+          if (!mounted.current || closing.current) return;
+          queryLock.current = false;
+          setQuerying(false);
+          submit(value);
+        }, 160);
+      };
+      queryTimer.current = setTimeout(fillNext, 120);
+    } catch (error) {
+      if (mounted.current && !closing.current) {
+        queryLock.current = false;
+        setQueryError(attendanceCodeQueryErrorText(error));
+        setQuerying(false);
+      }
+    }
+  }
   return <View style={overlay ? [a.root, a.overlay] : { height: panelHeight + 12, backgroundColor: '#fcf8fc' }}>
     {overlay && <Tap label="关闭签到遮罩" onPress={close} style={StyleSheet.absoluteFill} />}
     <View accessibilityViewIsModal role={overlay ? 'dialog' : undefined} style={[a.panel, { height: panelHeight, maxHeight: overlay ? '88%' : undefined, borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden', paddingTop: 8, paddingBottom: overlay ? Math.max(insets.bottom, 12) : 12 }]}>
@@ -137,19 +202,21 @@ export default function Attendance() {
       <ScrollView bounces alwaysBounceVertical overScrollMode="always" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={a.content}>
         {phase === 'success' || busy ? <View accessibilityLiveRegion="polite" style={a.result}>
           <AttendanceMark success={phase === 'success'} />
-          <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? real ? message || receiptTitle : '签到成功（模拟）' : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
+          <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? simulated ? '签到成功（模拟）' : message || receiptTitle : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
         </View> : phase === 'ended' ? <View style={a.result}><Icon name="time-outline" size={34} /><Text style={s.rowLabel}>{message || receiptTitle}</Text></View>
-        : real && data.account && !data.authenticated ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
+        : real && !simulated && data.account && !data.authenticated ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
         : phase === 'failed' ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text accessibilityRole="alert" style={[s.rowLabel, { textAlign: 'center' }]}>{message || (method === 'number' && code !== DEMO_CODE ? '签到码不正确' : '签到失败，请重试')}</Text><Button secondary label={eligible ? '重新签到' : '返回'} onPress={eligible ? resetInput : close} /></View>
         : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>签到不可用，请刷新后重试</Text><Button secondary label="返回" onPress={close} /></View>
         : method === 'number' ? <>
-          <TextInput ref={field} value={code} onChangeText={enterCode} accessibilityLabel={real ? '四位签到码' : '四位演示签到码'} testID="attendance-code" inputMode="numeric" keyboardType="number-pad" maxLength={4} autoFocus={Platform.OS !== 'web'} selectTextOnFocus autoComplete="off" placeholder="····" placeholderTextColor="#888888" selectionColor={c.accent} style={a.code} />
-          <Text style={a.hint}>{real ? '输入四位签到码后自动提交' : `演示码 ${DEMO_CODE}`}</Text>
-        </> : real && method === 'radar' ? <>
+          <TextInput ref={field} value={code} onChangeText={enterCode} accessibilityLabel={simulated ? '四位演示签到码' : '四位签到码'} testID="attendance-code" inputMode="numeric" keyboardType="number-pad" maxLength={4} autoFocus={Platform.OS !== 'web'} selectTextOnFocus autoComplete="off" placeholder="····" placeholderTextColor="#888888" selectionColor={c.accent} style={a.code} />
+          <Text style={a.hint}>{simulated ? '输入四位签到码后自动提交，或从签到码服务查询' : '输入四位签到码后自动提交'}</Text>
+          <Button secondary busy={querying} disabled={busy || querying || !eligible} label="查询签到码" onPress={() => void queryCode()} />
+          {queryError && <Note tone="warning">{queryError}</Note>}
+        </> : real && !simulated && method === 'radar' ? <>
           <View style={a.scanner}><Icon name="locate-outline" size={76} color="#a08bad" /></View>
           <Button label="获取位置并签到" onPress={() => void locate()} />
           <Text accessibilityRole={message ? 'alert' : undefined} style={a.hint}>{message || '获取设备当前位置后提交到本次签到'}</Text>
-        </> : real && method === 'qr' ? <>
+        </> : real && !simulated && method === 'qr' ? <>
           {focused && <QrAttendance onScan={submit} />}
         </> : <>
           <View style={a.scanner}><Icon name={method === 'qr' ? 'scan-outline' : 'locate-outline'} size={76} color="#a08bad" /></View>

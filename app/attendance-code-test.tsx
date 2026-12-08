@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import * as Crypto from 'expo-crypto';
 import '@/runtime-logs';
-import { type AttendanceCodeQueryError, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
+import { attendanceCodeQueryErrorText, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
 import { Button, DetailScreen, Note } from '@/ui';
 
 type QueryMessage = {
@@ -12,12 +12,13 @@ type QueryMessage = {
 export default function AttendanceCodeTest() {
   const [record] = useState(() => ({
     id: Crypto.randomUUID(),
-    courseName: '演示课程',
+    courseName: '模拟签到',
     attendanceStartAt: new Date().toISOString(),
   }));
   const [uploading, setUploading] = useState(false);
   const [querying, setQuerying] = useState(false);
   const [message, setMessage] = useState<QueryMessage | null>(null);
+  const queryLock = useRef(false);
 
   async function upload() {
     setUploading(true);
@@ -30,20 +31,17 @@ export default function AttendanceCodeTest() {
   }
 
   async function query() {
+    if (queryLock.current) return;
+    queryLock.current = true;
     setQuerying(true);
     setMessage(null);
     try {
       const code = await queryAttendanceCodeTest(record.id);
       setMessage({ tone: 'success', text: `查询结果：${code}` });
     } catch (error) {
-      const failure = error as AttendanceCodeQueryError;
-      const text = failure.code === 'NETWORK'
-        ? '网络连接失败，请检查网络后重试'
-        : failure.code === 'HTTP_ERROR' && failure.httpStatus === 404
-          ? '没有找到对应的测试记录'
-          : '签到码服务异常，请稍后重试';
-      setMessage({ tone: 'warning', text });
+      setMessage({ tone: 'warning', text: attendanceCodeQueryErrorText(error) });
     } finally {
+      queryLock.current = false;
       setQuerying(false);
     }
   }

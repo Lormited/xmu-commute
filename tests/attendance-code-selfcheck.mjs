@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   DEMO_ATTENDANCE_CODE,
+  attendanceCodeQueryErrorText,
   queryAttendanceCodeTest,
   uploadAttendanceCodeTest,
 } from '../src/attendance-code.ts';
@@ -59,7 +60,8 @@ test('the debug query returns the stored four-digit code', async () => {
 test('the debug query distinguishes HTTP, response and network failures', async () => {
   const cases = [
     { fetch: async () => new Response('service failure', { status: 503 }), code: 'HTTP_ERROR', httpStatus: 503 },
-    { fetch: async () => Response.json({ code: 'invalid' }), code: 'INVALID_RESPONSE', httpStatus: 200 },
+    { fetch: async () => Response.json({ code: 'invalid' }), code: 'INVALID_TEST_CODE', httpStatus: 200 },
+    { fetch: async () => Response.json({ code: '1234' }), code: 'INVALID_TEST_CODE', httpStatus: 200 },
     { fetch: async () => { throw new Error('offline'); }, code: 'NETWORK', httpStatus: null },
   ];
   for (const item of cases) {
@@ -105,4 +107,11 @@ test('the debug query records only fixed diagnostic fields', async () => {
   ]), [
     ['attendance-code', 'failed', 'number', 503, null],
   ]);
+});
+
+test('the query maps missing, service and network failures to distinct messages', () => {
+  assert.equal(attendanceCodeQueryErrorText({ code: 'HTTP_ERROR', httpStatus: 404 }), '没有找到对应的测试记录');
+  assert.equal(attendanceCodeQueryErrorText({ code: 'HTTP_ERROR', httpStatus: 503 }), '签到码服务异常，请稍后重试');
+  assert.equal(attendanceCodeQueryErrorText({ code: 'INVALID_TEST_CODE', httpStatus: 200 }), '签到码服务未返回测试码 0000');
+  assert.equal(attendanceCodeQueryErrorText({ code: 'NETWORK', httpStatus: null }), '网络连接失败，请检查网络后重试');
 });

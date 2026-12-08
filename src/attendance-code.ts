@@ -10,12 +10,23 @@ export type AttendanceCodeTestRecord = {
   attendanceStartAt: string;
 };
 
-type QueryErrorCode = 'HTTP_ERROR' | 'NETWORK' | 'INVALID_RESPONSE';
+type QueryErrorCode = 'HTTP_ERROR' | 'NETWORK' | 'INVALID_RESPONSE' | 'INVALID_TEST_CODE';
 
 export type AttendanceCodeQueryError = Error & {
   code: QueryErrorCode;
   httpStatus: number | null;
 };
+
+export function attendanceCodeQueryErrorText(error: unknown) {
+  const failure = error as AttendanceCodeQueryError;
+  return failure.code === 'NETWORK'
+    ? '网络连接失败，请检查网络后重试'
+    : failure.code === 'HTTP_ERROR' && failure.httpStatus === 404
+      ? '没有找到对应的测试记录'
+      : failure.code === 'INVALID_TEST_CODE'
+        ? '签到码服务未返回测试码 0000'
+      : '签到码服务异常，请稍后重试';
+}
 
 function requestError(code: QueryErrorCode, httpStatus: number | null = null): AttendanceCodeQueryError {
   return Object.assign(new Error(code), { code, httpStatus });
@@ -60,9 +71,9 @@ export async function queryAttendanceCodeTest(id: string): Promise<string> {
     throw requestError('INVALID_RESPONSE', response.status);
   }
   const code = (payload as { code?: unknown } | null)?.code;
-  if (typeof code !== 'string' || !/^\d{4}$/.test(code)) {
+  if (typeof code !== 'string' || code !== DEMO_ATTENDANCE_CODE) {
     logQuery('failed', startedAt, response.status);
-    throw requestError('INVALID_RESPONSE', response.status);
+    throw requestError('INVALID_TEST_CODE', response.status);
   }
   logQuery('success', startedAt, response.status);
   return code;

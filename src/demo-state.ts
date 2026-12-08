@@ -1,4 +1,4 @@
-import { DEMO_DAY, TERM, courseFor, historyFixtures, methodLabel, periods, sessionsForWeek, type AttendanceResult, type HistoryItem, type Method, type Rollcall } from './demo-data.ts';
+import { DEMO_CODE, DEMO_DAY, TERM, courseFor, historyFixtures, methodLabel, periods, sessionsForWeek, type AttendanceResult, type HistoryItem, type Method, type Rollcall } from './demo-data.ts';
 export type Resource = 'jw' | 'lnt' | 'courses' | 'history';
 export type LoadState = 'ready' | 'loading' | 'empty';
 export type Scenario = 'normal' | 'empty' | 'loading' | 'offline' | 'signed-out' | 'long';
@@ -37,9 +37,10 @@ export type DemoEvent =
   | { type: 'refresh' }
   | { type: 'login' }
   | { type: 'logout' }
-  | { type: 'start-rollcall' }
+  | { type: 'start-rollcall'; attendanceStartAt: string; code?: string }
   | { type: 'attendance'; id: string; result: AttendanceResult }
   | { type: 'attendance-result'; id: string; result: AttendanceResult }
+  | { type: 'demo-attendance-closing' }
   | { type: 'attendance-dismissed'; ids: string[] }
   | { type: 'attendance-dismissed'; openIds: string[] }
   | { type: 'reset' };
@@ -52,6 +53,7 @@ export function activeRollcalls(state: DemoState) {
 export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
   switch (event.type) {
     case 'reset': return initialState();
+    case 'demo-attendance-closing': return state;
     case 'scenario': {
       // Keep the last data when toggling connectivity; refreshing offline must not clear it.
       if (event.scenario === 'offline') return { ...state, scenario: 'offline', load: state.load === 'loading' ? 'empty' : state.load };
@@ -83,7 +85,9 @@ export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
       const session = today[state.rollcallSequence % today.length];
       const sequence = state.rollcallSequence + 1;
       return { ...state, rollcallSequence: sequence, rollcalls: [...state.rollcalls, {
-        id: 'demo-' + sequence, courseId: session.courseId, method: state.method, outcome: state.outcome, time: periods[session.start][0],
+        id: String(sequence).padStart(5, '0'), courseId: session.courseId, method: state.method, outcome: state.outcome,
+        time: periods[session.start][0], title: '模拟签到', attendanceStartAt: event.attendanceStartAt,
+        synthetic: true, expectedCode: event.code ?? DEMO_CODE,
       }] };
     }
     case 'attendance-result': return !canAttend(state, event.id) || event.result === 'failed' ? state : { ...state, pendingAttendance: { ...state.pendingAttendance, [event.id]: event.result } };
@@ -103,7 +107,7 @@ export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
       if (!canAttend(state, event.id) || event.result === 'failed') return state;
       const rollcall = state.rollcalls.find(item => item.id === event.id)!;
       return { ...state, attendance: { ...state.attendance, [event.id]: event.result }, history: [
-        { id: rollcall.id, course: courseFor(rollcall.courseId)!.title, date: DEMO_DAY, time: rollcall.time, type: methodLabel[rollcall.method], status: event.result === 'success' ? 'success' : 'absent' },
+        { id: rollcall.id, course: rollcall.title ?? courseFor(rollcall.courseId)!.title, date: DEMO_DAY, time: rollcall.time, type: methodLabel[rollcall.method], status: event.result === 'success' ? 'success' : 'absent' },
         ...state.history,
       ] };
     }

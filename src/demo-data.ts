@@ -1,5 +1,5 @@
 // Every date, identity, lesson and result in this module is a fictional fixture.
-export const DEMO_CODE = '0206';
+export const DEMO_CODE = '0000';
 export const DEMO_STUDENT_ID = '00000000000000';
 export const DEMO_DAY = '2026-10-26';
 export const TERM = { name: '2026—2027 学年 · 第一学期', currentWeek: 8, weeks: 18 };
@@ -113,11 +113,14 @@ export function todoFixtures(longText: boolean): Todo[] {
 export type Method = 'number' | 'qr' | 'radar';
 export const methodLabel: Record<Method, string> = { number: '数字签到', qr: '二维码签到', radar: '雷达签到' };
 export type AttendanceResult = 'success' | 'ended' | 'failed';
-export type Rollcall = { id: string; courseId: string; method: Method; time: string; title?: string; outcome?: AttendanceResult };
+export type Rollcall = {
+  id: string; courseId: string; method: Method; time: string;
+  title?: string; outcome?: AttendanceResult; attendanceStartAt?: string; synthetic?: boolean; expectedCode?: string;
+};
 export function cleanCode(input: string) { return input.replace(/\D/g, '').slice(0, 4); }
-export function codeResult(code: string, outcome: AttendanceResult): AttendanceResult | 'incomplete' {
+export function codeResult(code: string, outcome: AttendanceResult, expectedCode = DEMO_CODE): AttendanceResult | 'incomplete' {
   if (!/^\d{4}$/.test(code)) return 'incomplete';
-  return code === DEMO_CODE ? outcome : 'failed';
+  return code === expectedCode ? outcome : 'failed';
 }
 export type HistoryItem = { id: string; course: string; date: string; time: string; type: string; status: 'success' | 'absent' | 'late' | 'unknown'; detail?: string | null; at?: number };
 export const historyFixtures: HistoryItem[] = [

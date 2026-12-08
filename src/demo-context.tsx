@@ -7,13 +7,15 @@ import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoo
 import { schoolScheduleView } from './schedule';
 
 type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; reducedMotion: boolean;
-  timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; login: () => Promise<boolean>; logout: () => Promise<boolean>;
+  timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; demoRollcall: DemoState['rollcalls'][number] | undefined;
+  demoAttendance: DemoState['attendance']; demoPendingAttendance: DemoState['pendingAttendance']; login: () => Promise<boolean>; logout: () => Promise<boolean>;
   schoolRemindersAvailable: boolean; changeSchoolReminders: (enabled: boolean) => Promise<boolean>;
   setSettings: ReturnType<typeof createLearning>['setSettings']; selectAccount: ReturnType<typeof createLearning>['selectAccount'];
   submitNumber: ReturnType<typeof createLearning>['submitNumber']; submitLocation: ReturnType<typeof createLearning>['submitLocation']; submitQr: ReturnType<typeof createLearning>['submitQr']; };
 const Context = createContext<Demo | null>(null);
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [preview, previewDispatch] = useReducer(demoReducer, undefined, initialState);
+  const demoAttendanceClosing = useRef(false);
   const real = Platform.OS === 'android' && (!__DEV__ || process.env.EXPO_PUBLIC_PREVIEW !== '1');
   const learning = schoolLearning;
   const data = useSyncExternalStore(learning.subscribe, learning.getSnapshot, learning.getSnapshot);
@@ -53,7 +55,13 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     if (real && event.type === 'course-style') { void learning.setSettings({ courseStyle: event.value }); return; }
     if (real && event.type === 'account-card-style') { void learning.setSettings({ accountCardStyle: event.value }); return; }
     if (real && event.type === 'conflict-style') { void learning.setSettings({ conflictStyle: event.value }); return; }
-    if (real && event.type === 'attendance-dismissed') { learning.attendanceDismissed(event); return; }
+    if (real && (event.type === 'start-rollcall' || event.type === 'reset')) { previewDispatch(event); return; }
+    if (real && event.type === 'demo-attendance-closing') { demoAttendanceClosing.current = true; return; }
+    if (real && event.type === 'attendance-dismissed') {
+      if (demoAttendanceClosing.current) demoAttendanceClosing.current = false;
+      else learning.attendanceDismissed(event);
+      return;
+    }
     if (real && ['scenario', 'reset', 'login', 'logout', 'refresh', 'start-rollcall', 'attendance', 'attendance-result', 'attendance-dismissed', 'permission', 'reminders'].includes(event.type)) return;
     previewDispatch(event);
   }, [real, learning, data.schedule, timetable.minWeek, timetable.weeks]);
@@ -120,7 +128,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }
   const todos = useMemo(() => real ? data.todos.map(item => todoView(item, now)) : todoFixtures(preview.longText), [real, data.todos, preview.longText, now]);
   return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: real ? data.refreshing : refreshing,
-    syncResult: real && data.message ? 'offline' : syncResult, reducedMotion, timetable, real, data, todayDate: now, todos, login, logout,
+    syncResult: real && data.message ? 'offline' : syncResult, reducedMotion, timetable, real, data, todayDate: now, todos,
+    demoRollcall: preview.rollcalls.at(-1), demoAttendance: preview.attendance, demoPendingAttendance: preview.pendingAttendance, login, logout,
     schoolRemindersAvailable, changeSchoolReminders, setSettings: learning.setSettings, selectAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;
 }

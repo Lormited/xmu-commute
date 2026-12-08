@@ -53,9 +53,12 @@ runInNewContext(readFileSync(new URL('react-navigation/native-stack/views/Native
 });
 
 // Drive the real screen callbacks; native dismissal is represented separately from requesting back.
-function screen(outcome = 'success', platform = 'android', learning = null, selectedId = null, location = {}, method = 'number', underlyingIds = []) {
-  let state = demoReducer(demoReducer(demoReducer(initialState(), { type: 'method', method }), { type: 'outcome', outcome }), { type: 'start-rollcall' });
+function screen(outcome = 'success', platform = 'android', learning = null, selectedId = null, location = {}, method = 'number', underlyingIds = [], queryReply = async () => '0000', uploadReply = async () => {}, demoMode = false) {
+  let state = demoReducer(demoReducer(demoReducer(initialState(), { type: 'method', method }), { type: 'outcome', outcome }), {
+    type: 'start-rollcall', attendanceStartAt: '2026-12-09T08:30:00.000Z',
+  });
   const id = selectedId ?? state.rollcalls[0].id;
+  const uploads = [], queries = [];
   const dispatch = event => { state = demoReducer(state, event); };
   const screenHooks = [], providerHooks = [];
   let hooks = screenHooks, context;
@@ -115,13 +118,18 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
     require(name) {
       if (name === 'react') return react;
       if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: platform }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
-      if (name === 'expo-router') return { useLocalSearchParams: () => ({ id }), useNavigation: () => navigation, useIsFocused: () => focused };
+      if (name === 'expo-router') return { useLocalSearchParams: () => ({ id, ...(demoMode ? { demo: '1' } : {}) }), useNavigation: () => navigation, useIsFocused: () => focused };
       if (name === 'expo-location') return { Accuracy: { High: 4 }, ...location };
       if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ bottom: 0 }) };
       if (name === '@/demo-context') return { useDemo: () => context };
       if (name === '@/demo-state') return { canAttend };
       if (name === '@/demo-data') return data;
-      if (name === '@/ui') return { Button: 'Button', Icon: 'Icon', SchoolLoginNotice: 'SchoolLoginNotice', Tap: 'Tap', c: {}, s: {}, goBack };
+      if (name === '@/attendance-code') return {
+        attendanceCodeQueryErrorText: error => error?.httpStatus === 404 ? '没有找到对应的测试记录' : '签到码服务异常，请稍后重试',
+        queryAttendanceCodeTest: async queryId => { queries.push(queryId); return queryReply(queryId); },
+        uploadAttendanceCodeTest: async record => { uploads.push(record); await uploadReply(record); },
+      };
+      if (name === '@/ui') return { Button: 'Button', Icon: 'Icon', Note: 'Note', SchoolLoginNotice: 'SchoolLoginNotice', Tap: 'Tap', c: {}, s: {}, goBack };
       if (name === '@/status-motion') return { AttendanceMark: 'AttendanceMark' };
       if (name === '@/qr-attendance') return { QrAttendance: 'QrAttendance' };
       if (name === '@/haptics') return { lightFeedback: () => pulses++ };
@@ -131,6 +139,12 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
   function render() {
     hooks = providerHooks; cursor = 0; effects = [];
     context = provider.DemoProvider({ children: null }).props.value;
+    if (!context.real || demoMode) context = {
+      ...context,
+      demoRollcall: state.rollcalls.at(-1),
+      demoAttendance: state.attendance,
+      demoPendingAttendance: state.pendingAttendance,
+    };
     for (const effect of effects) effect();
     hooks = screenHooks; cursor = 0; effects = []; tree = exports.default();
     for (const effect of effects) effect();
@@ -149,6 +163,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
   const Stack = Object.assign(() => null, { Screen: 'StackScreen' });
   runInNewContext(layoutSource + '\nexports.navigation = Navigation;', {
     exports: layout, require(name) {
+      if (name === 'react') return react;
       if (name === 'react-native') return { Platform: { OS: platform }, View: 'View' };
       if (name === 'expo-router') return { Stack, useNavigationContainerRef: () => ({ getRootState: () => stackState }) };
       if (name === '@/demo-context') return { useDemo: () => ({ state: context?.state ?? state, reducedMotion: false, dispatch: event => context.dispatch(event) }) };
@@ -178,13 +193,18 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
     id,
     get state() { return learning ? context.state : state; },
     get context() { return context; },
+    get demoRollcall() { return context.demoRollcall; },
     rerender: render,
     async flush() { await new Promise(resolve => setImmediate(resolve)); render(); },
     find,
     get backRequests() { return backRequests; },
     get pulses() { return pulses; },
+    get timerCount() { return timers.size; },
+    uploads,
+    queries,
     enter(value) { find(node => node.type === 'TextInput').props.onChangeText(value); render(); },
     close() { find(node => node.props?.label === '关闭签到').props.onPress(); },
+    beforeRemove() { navigationListeners.get('beforeRemove')?.(); render(); },
     blur() { focused = false; navigationListeners.get('blur')?.(); render(); },
     focus() { focused = true; navigationListeners.get('focus')?.(); render(); },
     transitionEnd,
@@ -209,7 +229,7 @@ for (const outcome of ['success', 'ended']) {
   test(outcome + ' keeps the reminder until the result sheet has actually dismissed', () => {
     const app = screen(outcome);
     const historyCount = app.state.history.length;
-    app.enter('0206');
+    app.enter(data.DEMO_CODE);
     assert.equal(app.pulses, 0, 'input and pending submission preserve existing feedback');
     app.advance(650);
     assert.equal(app.pulses, 1, 'a result vibrates once');
@@ -233,7 +253,7 @@ for (const outcome of ['success', 'ended']) {
 
 test('manual closing after success uses the same dismissal boundary', () => {
   const app = screen();
-  app.enter('0206'); app.advance(650); app.close();
+  app.enter(data.DEMO_CODE); app.advance(650); app.close();
   assert.equal(activeRollcalls(app.state).length, 1);
   app.dismiss();
   app.transitionEnd(true);
@@ -246,7 +266,7 @@ test('closing an unfinished submission or a failed result leaves the reminder an
   for (const outcome of ['success', 'failed']) {
     const app = screen(outcome);
     const historyCount = app.state.history.length;
-    app.enter('0206');
+    app.enter(data.DEMO_CODE);
     if (outcome === 'failed') app.advance(650);
     assert.equal(app.pulses, outcome === 'failed' ? 1 : 0);
     app.close(); app.dismiss(); app.transitionEnd(true); app.advance(2000);
@@ -258,7 +278,7 @@ test('closing an unfinished submission or a failed result leaves the reminder an
 
 test('Web removes the reminder when its overlay unmounts without a native transition event', () => {
   const app = screen('success', 'web');
-  app.enter('0206'); app.advance(650);
+  app.enter(data.DEMO_CODE); app.advance(650);
   assert.equal(activeRollcalls(app.state).length, 1);
   app.close(); app.dismiss();
   assert.equal(activeRollcalls(app.state).length, 0);
@@ -267,7 +287,7 @@ test('Web removes the reminder when its overlay unmounts without a native transi
 test('provider rerenders preserve submission and the result dismissal boundary', () => {
   const app = screen();
   const historyCount = app.state.history.length;
-  app.enter('0206'); app.rerender(); app.advance(650);
+  app.enter(data.DEMO_CODE); app.rerender(); app.advance(650);
   assert.equal(canAttend(app.state, app.state.rollcalls[0].id), false, 'refreshing the provider cannot cancel submission');
   app.rerender();
   assert.equal(app.state.history.length, historyCount);
@@ -276,9 +296,70 @@ test('provider rerenders preserve submission and the result dismissal boundary',
   assert.equal(app.state.history.length, historyCount + 1);
 });
 
-async function realScreen(reply = async () => ({ result: 'success', message: '学校确认签到成功' }), method = 'number', selectedId = '81', location = {}) {
+test('the demo query fills four digits one at a time, submits, and uploads only after success', async () => {
+  const app = screen();
+  assert.equal(app.demoRollcall?.id, '00001');
+  const queryButton = app.find(node => node.props?.label === '查询签到码');
+  assert.equal(queryButton.props.disabled, false);
+  queryButton.props.onPress();
+  await app.flush();
+  await app.flush();
+  assert.deepEqual(app.queries, ['00001']);
+
+  for (const [length, value] of ['0000'].entries()) {
+    app.advance(120);
+    assert.equal(app.find(node => node.type === 'TextInput').props.value, value.slice(0, length + 1));
+  }
+  assert.deepEqual(app.uploads, [], 'query and fill do not upload before submission');
+  assert.equal(app.timerCount, 1);
+
+  app.advance(2000);
+  assert.equal(app.pulses, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.uploads)), [{
+    id: '00001',
+    courseName: '模拟签到',
+    attendanceStartAt: '2026-12-09T08:30:00.000Z',
+  }]);
+});
+
+test('the demo uploads only a successful simulated attendance', () => {
+  for (const outcome of ['success', 'ended', 'failed']) {
+    const app = screen(outcome);
+    app.enter(data.DEMO_CODE);
+    app.advance(650);
+    assert.equal(app.uploads.length, outcome === 'success' ? 1 : 0, outcome);
+  }
+});
+
+test('a missing demo record shows a query error without filling or submitting', async () => {
+  const app = screen('success', 'android', null, null, {}, 'number', [], async () => {
+    throw Object.assign(new Error('HTTP_ERROR'), { code: 'HTTP_ERROR', httpStatus: 404 });
+  });
+  app.find(node => node.props?.label === '查询签到码').props.onPress();
+  await app.flush();
+  await app.flush();
+  assert.ok(app.find(node => node.type === 'Note' && node.props.children === '没有找到对应的测试记录'));
+  assert.equal(app.pulses, 0);
+});
+
+test('the query button is locked while filling and upload rejection cannot undo simulated success', async () => {
+  const app = screen('success', 'android', null, null, {}, 'number', [], async () => '0000', async () => {
+    throw new Error('offline');
+  });
+  const queryButton = app.find(node => node.props?.label === '查询签到码');
+  queryButton.props.onPress();
+  queryButton.props.onPress();
+  await app.flush();
+  await app.flush();
+  assert.deepEqual(app.queries, ['00001']);
+  app.advance(2000);
+  assert.equal(app.pulses, 1);
+  assert.equal(app.uploads.length, 1);
+});
+
+async function realScreen(reply = async () => ({ result: 'success', message: '学校确认签到成功' }), method = 'number', selectedId = '81', location = {}, demoMode = false) {
   const answers = [], activities = [
-    { rollcall_id: 81, course_id: 301, course_title: '学校返回的活动名称', is_number: method === 'number', is_radar: method === 'radar' },
+    { rollcall_id: 81, course_id: 301, course_title: '学校返回的活动名称', rollcall_time: '2026-12-09T08:30:00+08:00', is_number: method === 'number', is_radar: method === 'radar' },
     { rollcall_id: 82, course_id: 301, course_title: '同课另一个活动', is_number: true },
   ];
   const device = {
@@ -297,7 +378,9 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
   };
   const learning = createLearning(device);
   assert.equal(await learning.login(), true);
-  const app = screen('success', 'android', learning, selectedId, location);
+  const app = demoMode
+    ? screen('success', 'android', learning, selectedId, location, method, [], async () => '0000', async () => {}, true)
+    : screen('success', 'android', learning, selectedId, location, method);
   await app.flush();
   return { app, learning, answers, device };
 }
@@ -433,6 +516,11 @@ test('real number screen submits only at four digits, preserves zeros, shows sch
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '签到中'));
   await app.flush();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
+  const uploaded = JSON.parse(JSON.stringify(app.uploads));
+  assert.equal(uploaded.length, 1);
+  assert.equal(uploaded[0].id, '81');
+  assert.equal(uploaded[0].courseName, '学校返回的活动名称');
+  assert.equal(uploaded[0].attendanceStartAt, '2026-12-09T08:30:00+08:00');
   assert.equal(activeRollcalls(app.state).length, 2);
   assert.equal(canAttend(app.state, '81'), false);
   app.transitionEnd(false); app.advance(999); assert.equal(app.backRequests, 0);
@@ -441,6 +529,49 @@ test('real number screen submits only at four digits, preserves zeros, shows sch
   app.dismiss(); app.transitionEnd(true);
   assert.deepEqual(activeRollcalls(app.state).map(item => item.id), ['82']);
   assert.equal(app.state.history.length, 0, 'real receipts never fabricate demo history');
+});
+
+test('the real number screen queries 0000, fills sequentially, and submits through the school flow', async () => {
+  const { app, answers } = await realScreen();
+  app.find(node => node.props?.label === '查询签到码').props.onPress();
+  await app.flush();
+  await app.flush();
+  assert.deepEqual(app.queries, ['81']);
+  app.advance(2000);
+  assert.deepEqual(JSON.parse(JSON.stringify(answers)), [{ id: '81', code: '0000' }]);
+  await app.flush();
+  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
+  assert.equal(app.uploads.length, 1);
+});
+
+test('the real-APK demo route never calls school attendance APIs', async () => {
+  const success = await realScreen(undefined, 'number', '00001', {}, true);
+  assert.equal(success.app.find(node => node.type === 'TextInput').props.accessibilityLabel, '四位演示签到码');
+  success.app.enter('0000');
+  assert.deepEqual(success.answers, []);
+  success.app.advance(650);
+  assert.deepEqual(success.answers, []);
+  assert.equal(success.app.uploads.length, 1);
+  assert.ok(success.app.find(node => node.type === 'Text' && node.props.children === '签到成功（模拟）'));
+
+  const wrong = await realScreen(undefined, 'number', '00001', {}, true);
+  wrong.app.enter('1234');
+  wrong.app.advance(650);
+  assert.deepEqual(wrong.answers, []);
+  assert.equal(wrong.app.uploads.length, 0);
+});
+
+test('closing the real-APK demo route does not consume an existing school pending receipt', async () => {
+  const real = await realScreen();
+  real.app.enter('0206');
+  await real.app.flush();
+  assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
+
+  const demo = screen('success', 'android', real.learning, '00001', {}, 'number', [], async () => '0000', async () => {}, true);
+  await demo.flush();
+  demo.beforeRemove();
+  demo.transitionEnd(true);
+  assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
 });
 
 test('real network errors show an uncertain result; explicit re-entry and manual success closing share native dismissal', async () => {
@@ -472,6 +603,7 @@ test('closing a real request before its receipt keeps the write result and preve
   resolve({ result: 'success', message: '延迟学校成功回执' }); await app.flush();
   assert.equal(learning.getSnapshot().attendance['81'], 'success');
   assert.deepEqual(learning.getSnapshot().pendingAttendance, {});
+  assert.equal(app.uploads.length, 1, 'a successful receipt uploads even after the sheet closes');
   app.advance(2000); assert.equal(app.backRequests, 1);
 });
 
