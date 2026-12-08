@@ -35,7 +35,7 @@ test('only future selected reminders are planned in China time for the current a
   assert.deepEqual(examReminderPlan(42, [exam], [], startAt - 3600000), []);
 });
 
-import { createLearning, defaultSettings } from '../src/learning.ts';
+import { createLearning, defaultSettings, settingsFrom } from '../src/learning.ts';
 
 test('exam refresh is independent, persists the selected account and retains cache on failure', async () => {
   const account = { lntId: 42, studentNumber: 'synthetic', name: '合成用户' };
@@ -116,4 +116,17 @@ test('rapid exam offset updates compose inside the settings write queue', async 
     learning.setSettings(current => ({ examOffsets: [...current.examOffsets, 30] })),
   ]);
   assert.deepEqual(learning.getSnapshot().examOffsets, [60, 1440, 15, 30]);
+});
+
+test('exam reminder defaults and migration keep the selected offsets independent of enabled state', () => {
+  const initial = defaultSettings();
+  assert.equal(initial.examReminders, false);
+  assert.deepEqual(initial.examOffsets, [60, 1440]);
+  const { examReminders, ...old } = initial;
+  assert.deepEqual(settingsFrom({ ...old, examOffsets: [] }).examOffsets, [60, 1440]);
+  assert.equal(settingsFrom({ ...old, examOffsets: [] }).examReminders, false);
+  assert.equal(settingsFrom({ ...old, examOffsets: [15, 30] }).examReminders, true);
+  const disabled = settingsFrom({ ...initial, examOffsets: [15, 30] });
+  assert.equal(disabled.examReminders, false);
+  assert.deepEqual(settingsFrom({ ...disabled, examReminders: true }).examOffsets, [15, 30]);
 });

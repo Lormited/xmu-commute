@@ -10,6 +10,7 @@ type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => vo
   timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; demoRollcall: DemoState['rollcalls'][number] | undefined;
   demoAttendance: DemoState['attendance']; demoPendingAttendance: DemoState['pendingAttendance']; login: () => Promise<boolean>; logout: () => Promise<boolean>;
   schoolRemindersAvailable: boolean; changeSchoolReminders: (enabled: boolean) => Promise<boolean>;
+  changeExamReminders: (enabled: boolean) => Promise<boolean>;
   setSettings: ReturnType<typeof createLearning>['setSettings']; selectAccount: ReturnType<typeof createLearning>['selectAccount'];
   submitNumber: ReturnType<typeof createLearning>['submitNumber']; submitLocation: ReturnType<typeof createLearning>['submitLocation']; submitQr: ReturnType<typeof createLearning>['submitQr']; };
 const Context = createContext<Demo | null>(null);
@@ -29,9 +30,15 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     void syncExamReminders();
     const subscription = AppState.addEventListener('change', status => { if (status === 'active') void syncExamReminders(); });
     return () => subscription.remove();
-  }, [real, data.ready, data.account?.lntId, data.loggingIn, data.exams, data.examOffsets]);
+  }, [real, data.ready, data.account?.lntId, data.loggingIn, data.exams, data.examReminders, data.examOffsets]);
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
+  }
+  async function changeExamReminders(enabled: boolean) {
+    if (!await learning.setSettings({ examReminders: enabled })) return false;
+    if (!real) return true;
+    const permitted = await syncExamReminders(enabled);
+    return !enabled || permitted;
   }
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
   const { courses, schedule } = data;
@@ -131,7 +138,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: real ? data.refreshing : refreshing,
     syncResult: real && data.message ? 'offline' : syncResult, reducedMotion, timetable, real, data, todayDate: now, todos,
     demoRollcall: preview.rollcalls.at(-1), demoAttendance: preview.attendance, demoPendingAttendance: preview.pendingAttendance, login, logout,
-    schoolRemindersAvailable, changeSchoolReminders, setSettings: learning.setSettings, selectAccount, submitNumber: learning.submitNumber,
+    schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings: learning.setSettings, selectAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;
 }
 export function useDemo() {
