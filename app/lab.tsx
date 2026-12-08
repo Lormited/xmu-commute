@@ -13,7 +13,10 @@ export default function Lab() {
       <SettingRow haptic icon="card-outline" title="账号卡片" last value={accountCardStyles[state.accountCardStyle]} onPress={() => choose('account-card')} />
     </RowGroup>
     <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
-    <RowGroup><SettingRow haptic icon="cloud-download-outline" title="模拟发现新版本" last onPress={simulateAvailableUpdate} /></RowGroup>
+    <RowGroup>
+      <SettingRow haptic icon="cloud-download-outline" title="模拟发现新版本" onPress={simulateAvailableUpdate} />
+      <SettingRow haptic icon="cloud-upload-outline" title="签到码服务测试" last onPress={() => router.push('/attendance-code-test')} />
+    </RowGroup>
     {!real && <>
       <Text accessibilityRole="header" style={s.sectionTitle}>模拟活动</Text>
       <RowGroup>
