@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type AccessibilityRole, type AccessibilityState, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
@@ -47,15 +47,24 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   const loginRequired = real && !!data.account && !data.authenticated && !signingIn;
   const pull = useSharedValue(0);
   const rotation = useSharedValue(0);
+  const spin = useSharedValue(0);
   const result = useSharedValue(0);
+  const [displayResult, setDisplayResult] = useState(syncResult);
   useEffect(() => {
-    cancelAnimation(rotation);
-    if (refreshing && !reducedMotion) rotation.set(withRepeat(withTiming(rotation.get() + 360, { duration: 850, easing: Easing.linear }), -1));
-    else if (!syncResult) rotation.set(withTiming(0, { duration: reducedMotion ? 0 : 180 }));
-    result.set(withTiming(syncResult ? 1 : 0, { duration: reducedMotion ? 0 : 160 }));
-    return () => cancelAnimation(rotation);
-  }, [refreshing, reducedMotion, syncResult, rotation, result]);
-  const iconStyle = useAnimatedStyle(() => ({ opacity: 1 - result.get(), transform: [{ rotate: (reducedMotion ? 0 : rotation.get()) + 'deg' }, { scale: reducedMotion ? 1 : 1 - result.get() * 0.12 }] }));
+    cancelAnimation(spin);
+    if (refreshing && !reducedMotion) {
+      const angle = rotation.get();
+      rotation.set(0);
+      spin.set(angle);
+      spin.set(withRepeat(withTiming(angle + 360, { duration: 850, easing: Easing.linear }), -1));
+    }
+    return () => cancelAnimation(spin);
+  }, [refreshing, reducedMotion, rotation, spin]);
+  useEffect(() => {
+    if (refreshing || syncResult) setDisplayResult(refreshing ? null : syncResult);
+    result.set(withTiming(!refreshing && syncResult ? 1 : 0, { duration: reducedMotion ? 0 : 160 }));
+  }, [refreshing, reducedMotion, syncResult, result]);
+  const iconStyle = useAnimatedStyle(() => ({ opacity: 1 - result.get(), transform: [{ rotate: (reducedMotion ? 0 : refreshing || syncResult ? spin.get() : rotation.get()) + 'deg' }, { scale: reducedMotion ? 1 : 1 - result.get() * 0.12 }] }));
   const resultStyle = useAnimatedStyle(() => ({ position: 'absolute', opacity: result.get() }));
   return <View style={{ flex: 1, backgroundColor: '#fff' }}><Background />
     <View style={[s.between, { marginHorizontal: back ? 18 : 24, marginTop: Math.max(insets.top, 12), marginBottom: headerGap, minHeight: 48, gap: 8 }]}>
@@ -63,7 +72,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
       {headerAction}
       {enabled && !loginRequired && <Tap label={history ? (refreshing ? '正在刷新历史签到' : '刷新历史签到') : refreshing ? '正在同步所有学习数据' : syncResult === 'success' ? '同步成功，再次同步' : syncResult === 'offline' ? '无网络，保留现有数据，重新同步' : '同步所有学习数据'} accessibilityState={{ busy: refreshing }} disabled={signingIn} onPress={refresh} style={[s.iconButton, { backgroundColor: 'transparent' }]}>
         <Animated.View style={iconStyle}><Icon name="sync-outline" size={23} /></Animated.View>
-        <Animated.View style={resultStyle}>{syncResult === 'offline' ? <Icon name="cloud-offline-outline" size={23} color={c.amber} /> : <DrawnCheck active={syncResult === 'success'} size={25} />}</Animated.View>
+        <Animated.View style={resultStyle}>{displayResult === 'offline' ? <Icon name="cloud-offline-outline" size={23} color={c.amber} /> : <DrawnCheck active={displayResult === 'success'} size={25} />}</Animated.View>
       </Tap>}
     </View>
     {loginRequired ? <View style={{ marginHorizontal: 24, marginBottom: 12 }}><SchoolLoginNotice /></View>

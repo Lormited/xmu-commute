@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { jsx, jsxs } from 'react/jsx-runtime';
+import ts from 'typescript';
+
+// Exercise Screen with deterministic React effects and Reanimated frames.
+let cursor = 0;
+const hooks = [];
+let effects = [];
+let presses = 0;
+let demo = { refresh: () => presses++, state: { loggedIn: true }, data: {}, refreshing: false, syncResult: null, reducedMotion: false };
+const values = [];
+function hook(init) {
+  const index = cursor++;
+  return hooks[index] ??= init();
+}
+const react = {
+  useEffect(effect, deps) {
+    const slot = hook(() => ({ deps: null }));
+    if (!slot.deps || deps.some((dep, index) => dep !== slot.deps[index])) {
+      effects.push(() => { slot.cleanup?.(); slot.cleanup = effect(); });
+      slot.deps = deps;
+    }
+  },
+  useState(initial) {
+    const slot = hook(() => ({ current: initial }));
+    return [slot.current, next => { slot.current = next; }];
+  },
+};
+const reanimated = {
+  default: { View: 'AnimatedView' },
+  useSharedValue(initial) {
+    return hook(() => {
+      const shared = {
+        current: initial, animation: null,
+        get() { return this.current; },
+        set(next) {
+          this.animation = typeof next === 'object' && next.duration > 0 ? { ...next, start: this.current, elapsed: 0 } : null;
+          if (!this.animation) this.current = typeof next === 'object' ? next.target : next;
+        },
+      };
+      values.push(shared);
+      return shared;
+    });
+  },
+  cancelAnimation(shared) { shared.animation = null; },
+  useAnimatedStyle: style => style,
+  Easing: { linear: x => x },
+  withTiming: (target, { duration }) => ({ target, duration }),
+  withRepeat: animation => ({ ...animation, repeat: true }),
+};
+function advance(ms) {
+  for (const value of values) {
+    const animation = value.animation;
+    if (!animation) continue;
+    animation.elapsed += ms;
+    const fraction = animation.repeat ? (animation.elapsed % animation.duration) / animation.duration : Math.min(1, animation.elapsed / animation.duration);
+    value.current = animation.start + (animation.target - animation.start) * fraction;
+    if (fraction === 1) value.animation = null;
+  }
+}
+const context = { Provider: 'PageScrollProvider' };
+const dependencies = {
+  react, 'react/jsx-runtime': { jsx, jsxs },
+  'react-native': { View: 'View', Text: 'Text', StyleSheet: { create: styles => styles } },
+  'react-native-reanimated': reanimated,
+  'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+  './demo-context': { useDemo: () => demo },
+  './page-scroll': { PageScroll: 'PageScroll', PageScrollContext: context },
+  './status-motion': { DrawnCheck: 'DrawnCheck' },
+  './haptics': { withLightFeedback: action => action },
+};
+const exports = {};
+const source = readFileSync(new URL('../src/ui.tsx', import.meta.url), 'utf8');
+const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
+new Function('require', 'exports', outputText)(name => dependencies[name] ?? {}, exports);
+function find(element, predicate) {
+  if (!element || typeof element !== 'object') return;
+  if (predicate(element)) return element;
+  for (const child of [element.props?.children].flat()) {
+    const found = find(child, predicate);
+    if (found) return found;
+  }
+}
+function render(next = {}) {
+  demo = { ...demo, ...next };
+  let tree;
+  // A second render reflects any state update scheduled by an effect.
+  for (let pass = 0; pass < 2; pass++) {
+    cursor = 0;
+    effects = [];
+    const page = exports.Screen({ title: '今日', tab: true, resource: 'jw', children: null });
+    tree = page.type(page.props);
+    effects.forEach(effect => effect());
+  }
+  const button = find(tree, element => element.type === exports.Tap && element.props.label.includes('同步'));
+  assert.ok(button, 'refresh button remains available');
+  const [icon, result] = button.props.children;
+  return { press: button.props.onPress, icon: icon.props.style, result: result.props.style, feedback: result.props.children, pull: find(tree, element => element.type === context.Provider).props.value };
+}
+for (let attempt = 0; attempt < 2; attempt++) {
+  render().press();
+  assert.equal(presses, attempt + 1);
+  const pending = render({ refreshing: true, syncResult: null });
+  pending.pull.rotation.set(0); // A pull gesture can finalize after the header starts spinning.
+  advance(425);
+  assert.equal(pending.icon().transform[0].rotate, '180deg', 'refresh spins forward');
+  const success = render({ refreshing: false, syncResult: 'success' });
+  advance(160);
+  assert.equal(success.result().opacity, 1);
+  assert.equal(success.feedback.props.active, true);
+  assert.equal(success.icon().opacity, 0);
+  const idle = render({ syncResult: null });
+  advance(80);
+  assert.equal(idle.feedback.props.active, true, 'the drawn check remains visible during its fade');
+  assert.equal(idle.result().opacity, 0.5);
+  assert.equal(idle.icon().transform[0].rotate, '0deg', 'returning icon must be stationary throughout the fade');
+  advance(160);
+  assert.equal(idle.icon().transform[0].rotate, '0deg');
+  assert.equal(idle.icon().opacity, 1);
+}
+const reduced = render({ refreshing: true, reducedMotion: true });
+advance(425);
+assert.equal(reduced.icon().transform[0].rotate, '0deg');
+const reducedSuccess = render({ refreshing: false, syncResult: 'success' });
+assert.equal(reducedSuccess.result().opacity, 1);
+const reducedIdle = render({ syncResult: null });
+assert.equal(reducedIdle.icon().opacity, 1);
+assert.equal(reducedIdle.icon().transform[0].rotate, '0deg');
+console.log('Refresh feedback selfcheck passed');
