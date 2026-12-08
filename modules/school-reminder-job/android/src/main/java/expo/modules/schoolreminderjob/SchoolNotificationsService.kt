@@ -12,14 +12,33 @@ import expo.modules.notifications.notifications.model.Notification
 import expo.modules.notifications.notifications.model.NotificationBehaviorRecord
 import expo.modules.notifications.notifications.presentation.builders.ExpoNotificationBuilder
 import expo.modules.notifications.service.NotificationsService
+import expo.modules.notifications.service.delegates.ExpoHandlingDelegate
 import expo.modules.notifications.service.delegates.ExpoPresentationDelegate
 import expo.modules.notifications.service.delegates.SharedPreferencesNotificationCategoriesStore
+import expo.modules.notifications.service.interfaces.HandlingDelegate
 import expo.modules.notifications.service.interfaces.PresentationDelegate
 import org.json.JSONObject
 
 class SchoolNotificationsService : NotificationsService() {
   override fun getPresentationDelegate(context: Context): PresentationDelegate =
     SchoolPresentationDelegate(context)
+
+  override fun getHandlingDelegate(context: Context): HandlingDelegate {
+    val expo = ExpoHandlingDelegate(context)
+    return object : HandlingDelegate by expo {
+      override fun handleNotification(notification: Notification) {
+        val request = notification.notificationRequest
+        val source = request.content.body?.optString("source")
+        if ((source == "school-exam" || source == "school-class") &&
+          request.identifier.startsWith("$source:")) {
+          // Scheduled school reminders have the same presentation in foreground and background.
+          getPresentationDelegate(context).presentNotification(notification, NotificationBehaviorRecord.ALLOW_ALL)
+        } else {
+          expo.handleNotification(notification)
+        }
+      }
+    }
+  }
 
   override fun handleIntent(context: Context, intent: Intent) {
     if (intent.action == SchoolNotificationPresentation.UPDATE_ACTION) {
