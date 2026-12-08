@@ -41,7 +41,7 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
     save: async (value, exams) => { calls.push('save'); entries.set(value.account.lntId, { ...entries.get(value.account.lntId), account: value.account, session: account, learning: value, ...(exams !== undefined ? { exams } : {}) }); store(value); },
     saveSettings: async patch => { settings = { ...settings, ...patch }; store(snapshot().learning ?? { version: 1 }); return settings; },
     select: async id => { const entry = entries.get(id); selected = entry.account; account = entry.session; store(entry.learning); return snapshot(); },
-    remove: async id => { calls.push('clear'); entries.delete(id); if (selected?.lntId === id) { selected = account = null; store(null); } return snapshot(); },
+    remove: async ids => { calls.push('clear'); for (const id of ids) entries.delete(id); if (ids.includes(selected?.lntId)) { const first = entries.values().next().value; selected = first?.account ?? null; account = first?.session ?? null; store(first?.learning ?? null); } return snapshot(); },
     clear: async () => { calls.push('clear'); raw = null; account = null; },
     authenticate: async () => {
       calls.push('authenticate');

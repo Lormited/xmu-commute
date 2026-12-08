@@ -648,15 +648,23 @@ export const schoolDevice: SchoolDevice = {
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
     return schoolDevice.load();
   },
-  async remove(id) {
-    if ((await readCache()).selectedId !== id) throw fail('AUTH_REQUIRED');
+  async remove(ids) {
     const browserClosed = stopSession();
+    const version = generation;
     await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
-    const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
-    if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
-    await persistCache(previous => ({ ...previous, pending: undefined, selectedId: null,
-      accounts: previous.accounts.filter(entry => entry.account.lntId !== id) }), generation);
-    active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
+    const previous = await readCache();
+    if (ids.some(id => !previous.accounts.some(entry => entry.account.lntId === id))) throw fail('AUTH_REQUIRED');
+    const removingSelected = previous.selectedId !== null && ids.includes(previous.selectedId);
+    if (removingSelected) {
+      const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
+      if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
+    }
+    await persistCache(cache => {
+      const accounts = cache.accounts.filter(entry => !ids.includes(entry.account.lntId));
+      return { ...cache, pending: undefined, accounts,
+        selectedId: removingSelected ? accounts[0]?.account.lntId ?? null : cache.selectedId };
+    }, version);
+    if (removingSelected) { active = null; restored = false; sessionFailure = 'AUTH_REQUIRED'; }
     return schoolDevice.load();
   },
   clear: () => trackRuntime('cache-clear', clear), read,

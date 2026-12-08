@@ -2,14 +2,12 @@ import { useState } from 'react';
 import { Alert, Linking, Switch, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
-import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
 import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
-import { VersionUpdateSettings } from '@/version-update-view';
 import { withLightFeedback } from '@/haptics';
 import { ClassReminderSettingsRows } from '@/class-reminder-settings';
 
 export default function Settings() {
-  const { state, dispatch, real, data, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings } = useDemo();
+  const { state, dispatch, real, data, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders } = useDemo();
   const [asking, setAsking] = useState(false);
   const [changingReminder, setChangingReminder] = useState(false);
   const [reminderError, setReminderError] = useState(false);
@@ -50,14 +48,8 @@ export default function Settings() {
     {state.notificationPermission === 'denied' && !asking && <Note tone="warning" action="重新允许" onPress={() => setAsking(true)}>模拟通知权限未允许</Note>}
     <RowGroup>
       <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={state.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'refresh-schedule', enabled }))} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
-      <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'weekends', enabled }))} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
-      <SettingRow haptic icon={conflictStyleIcon} title="冲突课程样式" value={conflictStyles[state.conflictStyle]} last onPress={() => router.push('/conflict-styles')} />
+      <SettingRow icon="calendar-outline" title="课表显示周末" last trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'weekends', enabled }))} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
     </RowGroup>
-    <RowGroup>
-      <SettingRow haptic icon={courseStyleIcon} title="课程样式" value={courseStyles[state.courseStyle]} onPress={() => router.push('/course-styles')} />
-      <SettingRow haptic icon={listStyleIcon} title="作业样式" value={listStyles[state.listStyle]} last onPress={() => router.push('/list-styles')} />
-    </RowGroup>
-    <RowGroup><SettingRow haptic icon="document-text-outline" title="运行日志" last onPress={() => router.push('/runtime-logs')} /></RowGroup>
-    <VersionUpdateSettings automatic={real && data.ready ? data.autoCheckUpdates : undefined} onAutomaticChange={enabled => { void setSettings({ autoCheckUpdates: enabled }); }} />
+    <RowGroup><SettingRow haptic icon="flask-outline" title="调试设置" last onPress={() => router.push('/lab')} /></RowGroup>
   </DetailScreen>;
 }

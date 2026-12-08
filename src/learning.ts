@@ -64,7 +64,7 @@ export type LearningSnapshot = GlobalSettings & {
 export type SchoolDevice = {
   load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings; reminderCleanupFailed?: boolean; exams?: ExamCache | null }>;
   select(id: number): ReturnType<SchoolDevice['load']>;
-  remove(id: number): ReturnType<SchoolDevice['load']>;
+  remove(ids: number[]): ReturnType<SchoolDevice['load']>;
   saveSettings(settings: Partial<GlobalSettings>): Promise<GlobalSettings>;
   save(learning: SavedLearning, exams?: ExamCache): Promise<void>;
   discardLogin(): ReturnType<SchoolDevice['load']>;
@@ -803,9 +803,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     writing = saved.then(() => {});
     return saved;
   }
-  async function changeAccount(id: number, remove: boolean): Promise<boolean> {
-    if (changingAccount || state.loggingIn || !state.accounts.some(account => account.lntId === id)) return false;
-    if (!remove && state.account?.lntId === id) return true;
+  async function changeAccount(target: number | number[]): Promise<boolean> {
+    const remove = Array.isArray(target);
+    const ids = remove ? [...new Set(target)] : [target];
+    if (changingAccount || state.loggingIn || !ids.length || ids.some(id => !state.accounts.some(account => account.lntId === id))) return false;
+    if (!remove && state.account?.lntId === target) return true;
     const started = Date.now();
     changingAccount = true;
     generation++; identity++; submissions.clear(); operation = null; historyOperation = null; examOperation = null; restoring = null;
@@ -813,8 +815,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     try {
       await writing;
       await clearExamReminders();
-      if (remove) await stopReminders(id);
-      const { account, selected, learning, accounts, settings, exams = null, reminderCleanupFailed = false } = await (remove ? device.remove(id) : device.select(id));
+      if (remove) for (const id of ids) await stopReminders(id);
+      const { account, selected, learning, accounts, settings, exams = null, reminderCleanupFailed = false } = await (remove ? device.remove(ids) : device.select(target));
       attendanceNeedsSave = false;
       let saved: SavedLearning | null = null;
       let message: string | null = null;
@@ -869,7 +871,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     refreshHistory,
     refreshExams,
     setSettings,
-    selectAccount: (id: number) => changeAccount(id, false),
+    selectAccount: (id: number) => changeAccount(id),
     submitNumber(id: string, numberCode: string): Promise<AttendanceReceipt> {
       return submitAttendance(id, 'number', typeof numberCode === 'string' && /^\d{4}$/.test(numberCode), account => device.answerNumber(id, numberCode, account));
     },
@@ -900,10 +902,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (dismissed.length) publish({ attendance, pendingAttendance });
       if (successful) refreshAfterAttendance();
     },
-    async logout(): Promise<boolean> {
-      if (state.account) return changeAccount(state.account.lntId, true);
+    async logout(ids?: number[]): Promise<boolean> {
+      if (ids) return changeAccount(ids);
       if (changingAccount || state.loggingIn) return false;
       if (state.reminderCleanupFailed && !state.metadataRestoreFailed) return await restore(true) && !state.reminderCleanupFailed;
+      if (state.account) return changeAccount([state.account.lntId]);
       if (!state.metadataRestoreFailed) return false;
       try {
         await clearExamReminders();

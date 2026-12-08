@@ -8,7 +8,7 @@ import { demoCourseArrangements, schoolScheduleView } from './schedule';
 
 type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; reducedMotion: boolean;
   timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; demoRollcall: DemoState['rollcalls'][number] | undefined;
-  demoAttendance: DemoState['attendance']; demoPendingAttendance: DemoState['pendingAttendance']; login: () => Promise<boolean>; logout: () => Promise<boolean>;
+  demoAttendance: DemoState['attendance']; demoPendingAttendance: DemoState['pendingAttendance']; login: () => Promise<boolean>; logout: (ids?: number[]) => Promise<boolean>;
   schoolRemindersAvailable: boolean; changeSchoolReminders: (enabled: boolean) => Promise<boolean>;
   changeExamReminders: (enabled: boolean) => Promise<boolean>;
   setSettings: ReturnType<typeof createLearning>['setSettings']; selectAccount: ReturnType<typeof createLearning>['selectAccount'];
@@ -129,10 +129,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     previewDispatch({ type: 'login' });
     return true;
   }
-  async function logout() {
+  async function logout(ids?: number[]) {
     setSyncResult(null);
     setSelectedWeek(null);
-    if (real) return learning.logout();
+    if (real) return learning.logout(ids);
+    if (ids && !ids.length) return false;
     previewDispatch({ type: 'logout' });
     return true;
   }
