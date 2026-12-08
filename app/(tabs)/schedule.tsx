@@ -66,7 +66,7 @@ function WeekGrid({ week }: { week: number }) {
               return <Tap haptic key={first.id} label={count > 1 ? '周' + days[day].label + '，第' + (group.start + 1) + '至' + group.end + '节，' + count + '门课程重叠，查看全部' : course.title + '，周' + days[day].label + '，第' + (first.start + 1) + '至' + (first.start + first.length) + '节'}
                 onPress={() => router.push(count > 1
                   ? { pathname: '/conflicts', params: { session: first.id, week } }
-                  : { pathname: '/course', params: { id: course.id, session: first.id, week } })}
+                  : { pathname: '/course', params: { id: course.id } })}
                 style={{ position: 'absolute', top: group.start * ROW + 3, height: (group.end - group.start) * ROW - 6, left: 2, right: 2 }}>
                 {count > 1 && state.conflictStyle !== 'stack' ? <ConflictCourses sessions={group.sessions} /> : <>
                   {group.sessions.slice(1, 3).reverse().map((item, index, layers) => <View key={item.id} pointerEvents="none" style={[t.course, { backgroundColor: timetable.courseFor(item.courseId, item)!.tint, top: (layers.length - index) * 6, left: (layers.length - index) * 5 }]} />)}

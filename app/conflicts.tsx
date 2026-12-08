@@ -14,7 +14,7 @@ export default function Conflicts() {
       <Text style={s.body}>周{timetable.weekDays(week)[group.day].label} · 第 {week} 周</Text>
       {group.sessions.map(item => {
         const course = timetable.courseFor(item.courseId, item)!;
-        return <Tap haptic key={item.id} label={'查看' + course.title + '课程详情'} onPress={() => router.dismissTo({ pathname: '/course', params: { id: course.id, session: item.id, week } })}>
+        return <Tap haptic key={item.id} label={'查看' + course.title + '课程详情'} onPress={() => router.dismissTo({ pathname: '/course', params: { id: course.id } })}>
           <Glass style={{ padding: 18, gap: 8, borderRadius: 22, backgroundColor: course.tint }}>
             <View style={[s.between, { gap: 8 }]}><Text selectable style={[s.rowLabel, { flex: 1 }]}>{course.title}</Text><Icon name="chevron-forward" size={16} /></View>
             <Text style={s.todoMeta}>{sessionTime(item)} · 第 {item.start + 1}—{item.start + item.length} 节</Text>

@@ -2052,8 +2052,8 @@ test('course cards vibrate once; bottom tabs and style choices retain their orig
   app.render().dispatch({ type: 'scenario', scenario: 'normal' });
   app.render();
   for (const [tree, label, params] of [
-    [app.today(), '查看设计思维与方法课程详情，未发起签到', { id: 'design', session: 'design-mon', week: 8 }],
-    [app.courseList(), '查看课程：设计思维与方法', { id: 'design', session: 'design-mon', week: 8 }],
+    [app.today(), '查看设计思维与方法课程详情，未发起签到', { id: 'design' }],
+    [app.courseList(), '查看课程：设计思维与方法', { id: 'design' }],
   ]) {
     const card = app.find(tree, props => props?.label === label);
     const before = app.pulses;
@@ -2061,6 +2061,11 @@ test('course cards vibrate once; bottom tabs and style choices retain their orig
     assert.equal(app.pulses, before + 1, label);
     assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/course', params }]);
   }
+  const math = JSON.stringify(app.courseDetail('math'));
+  assert.match(math, /周三 08:00 — 09:40/);
+  assert.match(math, /周五 10:10 — 11:50/);
+  assert.match(math, /第 1、3、5、7、9、11、13、15、17 周/);
+  assert.equal(JSON.stringify(app.courseDetail('math', 'math-wed', 9)), math);
   const before = app.pulses, tabs = [];
   const bar = app.tabBar(key => tabs.push(key));
   for (const label of ['今日', '课表', '学习', '我的']) {
@@ -2389,7 +2394,7 @@ test('learning tabs use independent school collections, preserve switching, and 
       assert.equal(React.Children.toArray(app.courseList(true).props.children).length, 2, 'style preview retains its fixtures');
       const details = JSON.stringify(app.courseDetail('3'));
       assert.match(details, /学校课程/); assert.match(details, /测试学期/);
-      assert.match(details, /上课时间/); assert.match(details, /请在周课表查看具体安排/);
+      assert.match(details, /上课时间/); assert.match(details, /暂无本学期排课/);
       assert.doesNotMatch(details, /海韵|2026—2027|教学班代码|001-A|授课周/);
       assert.match(JSON.stringify(app.courseDetail('unknown')), /当前课程不可用/);
     }
@@ -2425,7 +2430,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   app.render();
   const weekday = 1;
   const row = { WID: 'school-row', BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室 101', JSXM: '张老师', XQ: weekday, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
-  f.handler = async url => url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'second-room', JASMC: '学校教室 102' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
+  f.handler = async url => url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'monday-later', ZCMC: '10周' }, { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '学校教室 102', ZCMC: '8-10周，双周' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = app.loginButton('today').props.onPress();
   app.todoClock.now = morning;
@@ -2435,7 +2440,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.equal(context.timetable.currentWeek, 8);
   assert.equal(context.state.week, 8);
   assert.equal(context.state.showWeekends, false);
-  assert.equal(context.timetable.sessionsForWeek(8).length, 2);
+  assert.equal(context.timetable.sessionsForWeek(8).length, 3);
   assert.match(JSON.stringify(app.courseList()), /张老师/);
   assert.doesNotMatch(JSON.stringify(app.courseList()), /001-A|教学班代码/);
   assert.doesNotMatch(JSON.stringify(app.schedulePage()), /测试学期|节次方案/);
@@ -2450,8 +2455,21 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const route = app.navigations.at(-1)[1];
   assert.equal(route.pathname, '/course');
   const details = JSON.stringify(app.courseDetail(route.params.id, route.params.session, route.params.week));
-  assert.match(details, /08:00 — 09:40/); assert.match(details, /学校教室 101、学校教室 102/); assert.match(details, /张老师/);
-  assert.doesNotMatch(details, /教学班代码|001-A|授课周/);
+  assert.match(details, /08:00 — 09:40/); assert.match(details, /10:10 — 11:50/); assert.match(details, /学校教室 101/); assert.match(details, /学校教室 102/); assert.match(details, /张老师/);
+  assert.equal((details.match(/周一 08:00 — 09:40/g) ?? []).length, 1);
+  assert.equal((details.match(/周三 10:10 — 11:50/g) ?? []).length, 1);
+  assert.equal((details.match(/第 8、10 周/g) ?? []).length, 2);
+  assert.match(details, /第 1—2 节 · 学校教室 101/);
+  assert.match(details, /第 3—4 节 · 学校教室 102/);
+  assert.doesNotMatch(details, /教学班代码|001-A/);
+  const learningCard = app.find(app.courseList(), props => props?.label === '查看课程：学校课程');
+  learningCard.props.onPress();
+  const learningRoute = app.navigations.at(-1)[1];
+  assert.equal(JSON.stringify(app.courseDetail(learningRoute.params.id, learningRoute.params.session, learningRoute.params.week)), details);
+  const wednesday = app.find(app.weekGrid(8), props => props?.label === '学校课程，周三，第3至4节');
+  assert.ok(wednesday); wednesday.props.onPress();
+  const scheduleRoute = app.navigations.at(-1)[1];
+  assert.equal(JSON.stringify(app.courseDetail(scheduleRoute.params.id, scheduleRoute.params.session, scheduleRoute.params.week)), details);
   context.dispatch({ type: 'weekends', enabled: true }); context = app.render();
   const grid = app.weekGrid(8);
   const overlap = app.find(grid, props => props?.label?.includes('2门课程重叠'));
@@ -2464,9 +2482,11 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const otherRoute = app.navigations.at(-1)[1];
   const otherDetail = JSON.stringify(app.courseDetail(otherRoute.params.id, otherRoute.params.session, otherRoute.params.week));
   assert.match(otherDetail, /学校教室 202/); assert.match(otherDetail, /李老师/);
+  assert.doesNotMatch(otherDetail, /学校教室 101|学校教室 102/);
   context.dispatch({ type: 'week', week: 9 }); context = app.render();
   assert.equal(context.state.week, 9);
   assert.deepEqual(context.timetable.sessionsForWeek(9), []);
+  assert.equal(JSON.stringify(app.courseDetail('3', undefined, 9)), details);
   const emptyGrid = app.weekGrid(9); assert.match(JSON.stringify(emptyGrid), /08:00/);
   assert.equal(app.find(emptyGrid, props => props?.label?.includes('课程重叠')), undefined);
 });
@@ -2484,7 +2504,7 @@ test('course list details retain the original fields and linked teacher outside 
   const empty = app.find(schoolBlock.type(schoolBlock.props), props => props?.title === '今天没有课程');
   assert.ok(empty, 'a lesson-free today shows the empty card when the term has schedule rows');
   const details = JSON.stringify(app.courseDetail('3'));
-  assert.match(details, /请在周课表查看具体安排/);
+  assert.match(details, /周二 08:00 — 08:45/); assert.match(details, /1、3、5、7、9、11、13、15/);
   assert.doesNotMatch(details, /授课周|1-15周，单周|教学班代码|001-A/);
   assert.match(JSON.stringify(app.courseList()), /王老师/);
   assert.match(details, /学校教室 301/);
