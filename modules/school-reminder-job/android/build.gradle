@@ -12,6 +12,7 @@ android {
 
 dependencies {
   implementation 'com.facebook.react:react-android'
+  implementation 'androidx.core:core:1.17.0'
   def notifications = findProject(':expo-notifications')
   if (notifications != null) {
     implementation notifications
