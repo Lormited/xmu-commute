@@ -4,7 +4,7 @@ import { demoReducer, initialState, type DemoEvent, type DemoState } from './dem
 import { TERM, courseFor, historyDate, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
 import { createLearning, todoView, type LearningSnapshot } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders } from './school-reminder-device';
-import { schoolScheduleView } from './schedule';
+import { demoCourseArrangements, schoolScheduleView } from './schedule';
 
 type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; reducedMotion: boolean;
   timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; demoRollcall: DemoState['rollcalls'][number] | undefined;
@@ -41,6 +41,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     weekFor: () => TERM.currentWeek,
     sessionsForWeek: week => preview.load === 'empty' ? [] : sessionsForWeek(week),
     courseFor: id => courseFor(id, preview.longText), weekDays,
+    courseArrangements: id => preview.load === 'empty' ? [] : demoCourseArrangements(id, preview.longText),
   }, [real, courses, schedule, timetableDay, preview.load, preview.longText]);
   const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : timetable.currentWeek;
   const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: [], refreshSchedule: data.refreshSchedule, reminders: data.reminders, showWeekends: data.showWeekends, listStyle: data.listStyle, courseStyle: data.courseStyle, accountCardStyle: data.accountCardStyle, conflictStyle: data.conflictStyle, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;

@@ -1,4 +1,4 @@
-import { courses as courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
+import { TERM, courseFor as demoCourseFor, sessionsForWeek as demoSessionsForWeek, courses as courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
 import type { Account, LearningSnapshot, SchoolDevice } from './learning.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
@@ -124,6 +124,29 @@ export function nextReminderWindow(schedule: SchoolSchedule | null, now: number)
   }
   return next;
 }
+type CourseArrangement = { day: number; start: number; length: number; time: string; room: string; weeks: number[] };
+function mergeCourseArrangements(arrangements: CourseArrangement[]) {
+  const groups = new Map<string, CourseArrangement>();
+  for (const arrangement of arrangements) {
+    if (!arrangement.weeks.length) continue;
+    const { day, start, length, time, room, weeks } = arrangement;
+    const key = JSON.stringify([day, start, length, time, room]);
+    const previous = groups.get(key);
+    if (previous) previous.weeks = [...new Set([...previous.weeks, ...weeks])].sort((a, b) => a - b);
+    else groups.set(key, { ...arrangement });
+  }
+  return [...groups.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time) || a.start - b.start);
+}
+
+export function demoCourseArrangements(id: string, longText: boolean) {
+  const course = demoCourseFor(id, longText);
+  if (!course) return [];
+  return mergeCourseArrangements(Array.from({ length: TERM.weeks }, (_, index) => index + 1).flatMap(week =>
+    demoSessionsForWeek(week).filter(session => session.courseId === id).map(session => ({
+      day: session.day, start: session.start, length: session.length, time: sessionTime(session), room: session.room ?? course.room, weeks: [week],
+    }))));
+}
+
 export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'schedule'>, now = new Date()) {
   const schedule = data.schedule;
   const grouped = new Map<string, SchoolScheduleRow[]>();
@@ -159,6 +182,17 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     sessionsForWeek(week: number): Session[] {
       if (!schedule?.weeks.includes(week)) return [];
       return sessions.filter(session => matchesTeachingWeek(teachingWeeks(session.weeks!), week));
+    },
+    courseArrangements(id: string) {
+      if (!schedule) return [];
+      return mergeCourseArrangements(schedule.rows.filter(row => courseId(row) === id).map(row => {
+        const ranges = teachingWeeks(row.ZCMC);
+        return {
+          day: row.XQ - 1, start: row.KSJCDM - 1, length: row.JSJCDM - row.KSJCDM + 1,
+          time: row.KSSJ + ' — ' + row.JSSJ, room: row.JASMC,
+          weeks: schedule.weeks.filter(week => matchesTeachingWeek(ranges, week)),
+        };
+      }));
     },
     courseFor(id: string, session?: Session): Course | undefined {
       const row = rows[sessions.findIndex(item => item.courseId === id && (!session || item.id === session.id))];

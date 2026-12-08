@@ -56,7 +56,7 @@ export default function Today() {
         {today.map(session => {
           const course = timetable.courseFor(session.courseId, session)!;
           const status = statuses?.get(session.id) ?? 'not-started';
-          return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情，' + todayAttendanceLabel[status]} onPress={() => router.push({ pathname: '/course', params: { id: course.id, session: session.id, week } })}>
+          return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情，' + todayAttendanceLabel[status]} onPress={() => router.push({ pathname: '/course', params: { id: course.id } })}>
             <TodayCourseCard session={session} width={cardWidth} attendance={status} />
           </Tap>;
         })}

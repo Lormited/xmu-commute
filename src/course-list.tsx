@@ -1,13 +1,9 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from './demo-context';
-import { courseFor, courses, sessionsForWeek } from './demo-data';
+import { courseFor, courses } from './demo-data';
 import { Icon, Tap, c } from './ui';
 
-function openCourse(id: string, week: number) {
-  const session = sessionsForWeek(week).find(item => item.courseId === id);
-  router.push({ pathname: '/course', params: { id, week, session: session?.id } });
-}
 export function CourseList({ preview = false }: { preview?: boolean }) {
   const { state, real, data, timetable } = useDemo();
   const grid = state.courseStyle === 'grid';
@@ -26,7 +22,7 @@ export function CourseList({ preview = false }: { preview?: boolean }) {
       {!grid && <Icon name="chevron-forward" size={14} />}
     </>;
     return preview ? <View key={course.id} style={style}>{content}</View>
-      : <Tap haptic key={course.id} label={'查看课程：' + course.title} onPress={() => real ? router.push({ pathname: '/course', params: { id: course.id } }) : openCourse(course.id, state.week)} style={style}>{content}</Tap>;
+      : <Tap haptic key={course.id} label={'查看课程：' + course.title} onPress={() => router.push({ pathname: '/course', params: { id: course.id } })} style={style}>{content}</Tap>;
   })}</View>;
 }
 const k = StyleSheet.create({
