@@ -6,6 +6,7 @@ import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listS
 import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
 import { VersionUpdateSettings } from '@/version-update-view';
 import { withLightFeedback } from '@/haptics';
+import { ClassReminderSettingsRows } from '@/class-reminder-settings';
 
 export default function Settings() {
   const { state, dispatch, real, data, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings } = useDemo();
@@ -37,10 +38,11 @@ export default function Settings() {
       {state.reminders && <Note action="打开系统设置" onPress={() => {
         void Linking.openSettings().catch(() => Alert.alert('无法打开系统设置'));
       }}>允许自启动，并将省电策略设为无限制。</Note>}
-      <SettingRow icon="calendar-outline" title="考试提醒" last={!data.examReminders} trailing={<Switch
+      <SettingRow icon="calendar-outline" title="考试提醒" trailing={<Switch
         accessibilityLabel="考试提醒" disabled={changingExam || data.loggingIn} value={data.examReminders}
         onValueChange={withLightFeedback((enabled: boolean) => { void toggleExam(enabled); })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
-      {data.examReminders && <SettingRow haptic icon="time-outline" title="提前时间" value={`已选 ${data.examOffsets.length} 项`} last onPress={() => router.push('/exam-reminder-settings')} />}
+      {data.examReminders && <SettingRow haptic icon="time-outline" title="提前时间" value={`已选 ${data.examOffsets.length} 项`} onPress={() => router.push('/exam-reminder-settings')} />}
+      <ClassReminderSettingsRows />
     </RowGroup>
     {real && reminderError && <Note tone="warning">提醒设置未能更新。请检查系统通知权限后重试。</Note>}
     {real && data.examReminders && examPermissionError && <Note tone="warning">请在系统设置中允许厦课发送考试提醒。</Note>}

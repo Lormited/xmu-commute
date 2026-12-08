@@ -13,10 +13,11 @@ export type GlobalSettings = {
   listStyle: 'space' | 'soft' | 'group'; courseStyle: 'grid' | 'list';
   accountCardStyle: 'original' | 'stacked'; conflictStyle: 'stack' | 'fold';
   autoCheckUpdates: boolean; examReminders: boolean; examOffsets: ExamOffset[];
+  classReminders: boolean; classReminderMinutes: number;
 };
 export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false,
   listStyle: 'space', courseStyle: 'grid', accountCardStyle: 'stacked', conflictStyle: 'fold',
-  autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets] });
+  autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets], classReminders: false, classReminderMinutes: 10 });
 export function settingsFrom(value: unknown): GlobalSettings {
   const settings = value as GlobalSettings;
   if (!settings || ![settings.refreshSchedule, settings.reminders, settings.showWeekends, settings.autoCheckUpdates].every(value => typeof value === 'boolean')
@@ -27,7 +28,9 @@ export function settingsFrom(value: unknown): GlobalSettings {
   if (!Array.isArray(offsets) || offsets.some(offset => !examOffsets.includes(offset))) throw Error('INVALID_SETTINGS');
   const examReminders = settings.examReminders === undefined ? !!settings.examOffsets?.length : settings.examReminders;
   if (typeof examReminders !== 'boolean') throw Error('INVALID_SETTINGS');
-  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examReminders,
+  const classReminders = settings.classReminders ?? false, classReminderMinutes = settings.classReminderMinutes ?? 10;
+  if (typeof classReminders !== 'boolean' || !Number.isInteger(classReminderMinutes) || classReminderMinutes < 1 || classReminderMinutes > 999) throw Error('INVALID_SETTINGS');
+  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examReminders, classReminders, classReminderMinutes,
     examOffsets: offsets.length ? examOffsets.filter(offset => offsets.includes(offset)) : [...defaultExamOffsets] };
 }
 export type SchoolTodo = {

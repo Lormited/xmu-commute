@@ -7,6 +7,7 @@ import { createLearning, type Account } from './learning';
 import { nextReminderWindow } from './schedule';
 import { schoolDevice } from './school-device';
 import { clearExamReminders, syncExamReminders as syncExams } from './exam-notifications';
+import { clearClassReminders, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
 
 type JobData = { token: string };
@@ -23,8 +24,9 @@ const channelId = 'school-attendance';
 const pollInterval = 60_000;
 const job = Platform.OS === 'android' ? requireOptionalNativeModule<NativeJob>('SchoolReminderJob') : null;
 export const schoolRemindersAvailable = !!job;
-export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, clearExamReminders);
+export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, async () => { await Promise.all([clearExamReminders(), clearClassReminders()]); });
 export const syncExamReminders = (prompt = false) => syncExams(schoolLearning.getSnapshot, prompt);
+export const syncClassReminders = (prompt = false) => syncClasses(schoolLearning.getSnapshot, prompt);
 const file = (id: number) => new File(Paths.document, `school-reminders-${id}.json`);
 const temporaryFile = (id: number) => new File(Paths.document, `school-reminders-${id}.tmp`);
 const notifications = () => import('expo-notifications');

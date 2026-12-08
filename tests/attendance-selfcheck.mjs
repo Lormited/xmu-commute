@@ -105,7 +105,7 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (name === './demo-data') return data;
       if (name === './schedule') return schedule;
       if (name === './learning') return { historyView, todoView };
-      if (name === './school-reminder-device') return { schoolLearning: learning ?? createLearning({}), schoolRemindersAvailable: false, syncExamReminders: async () => true };
+      if (name === './school-reminder-device') return { schoolLearning: learning ?? createLearning({}), schoolRemindersAvailable: false, syncClassReminders: async () => true, syncExamReminders: async () => true };
       if (name === './exam-notifications') return { syncExamReminders: async () => true };
       return require(name);
     }
