@@ -403,6 +403,36 @@ test('the persisted enabled Job reads only pending LNT activities and dedupes af
   assert.deepEqual(restarted.finished, [['job-1', null]]);
 });
 
+test('an attendance notice identifies the course and activity and survives successful attendance', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  assert.equal(fixture.schoolLearning.getSnapshot().reminders, false);
+  assert.equal(await fixture.setSchoolReminders(true), true);
+  await fixture.advance(monday(10));
+  const post = fixture.post;
+  fixture.post = async (...args) => {
+    assert.deepEqual(args.slice(1), ['school-attendance:41:81', monday(11), '81', 41, '学校课程', '数字签到']);
+    if (!await post(...args)) return false;
+    fixture.presented.push({ request: { identifier: args[1], content: { data: {
+      source: 'school', rollcallId: args[3], accountId: args[4],
+    } } } });
+    return true;
+  };
+  const running = fixture.runSchoolReminderJob('job-1');
+  await flush();
+  assert.deepEqual(fixture.notices, ['school-attendance:41:81']);
+  fixture.answerNumber = async () => ({ result: 'success', message: '签到成功' });
+  assert.equal((await fixture.schoolLearning.submitNumber('81', '0206')).result, 'success');
+  fixture.schoolLearning.attendanceDismissed({ ids: ['81'] });
+  await fixture.syncSchoolReminders();
+  await fixture.advance(monday(10, 1));
+  assert.deepEqual(fixture.dismissed, []);
+  assert.equal(fixture.notices.length, 1);
+  await fixture.advance(monday(11));
+  await running;
+  assert.deepEqual(fixture.dismissed, []);
+});
+
 test('one poll reads reminder records once and saves each posted activity before the next', async () => {
   const fixture = schoolFixture(), reminderFile = 'school-reminders-41.json';
   fixture.files.set(reminderFile, JSON.stringify({ accountId: 41, sent: [] }));

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Switch, Text, View } from 'react-native';
+import { Alert, Linking, Switch, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
@@ -26,6 +26,9 @@ export default function Settings() {
         else if (enabled && state.notificationPermission !== 'granted') setAsking(true);
         else dispatch({ type: 'reminders', enabled });
       })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+      {state.reminders && <Note action="打开系统设置" onPress={() => {
+        void Linking.openSettings().catch(() => Alert.alert('无法打开系统设置'));
+      }}>允许自启动，并将省电策略设为无限制。</Note>}
       <SettingRow haptic icon="calendar-outline" title="考试提醒" value={data.examOffsets.length ? `已选 ${data.examOffsets.length} 项` : '关闭'} onPress={() => router.push('/exam-reminder-settings')} />
       <ClassReminderSettingsRows />
     </RowGroup>
