@@ -1665,7 +1665,7 @@ test('cancellation drains late login results; unreadable-cache cleanup survives 
   }
 });
 // Execute the Provider and page callbacks with native rendering/effects replaced.
-function pages(f, previewMode = false, development = true, remindersEnabled = null) {
+function pages(f, previewMode = false, development = true, remindersEnabled = null, platform = "android") {
   let context, cursor = 0, pulses = 0;
   let effectIndex = 0;
   const providerEffects = [];
@@ -1696,7 +1696,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const native = { Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { addEventListener(_event, listener) {
     todoClock.listener = listener;
     return { remove() { todoClock.listener = null; } };
-  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
+  } }, Platform: { OS: platform }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400 }) };
   const provider = loadModule('../src/demo-context.tsx', {
@@ -2061,6 +2061,19 @@ test('attendance reminder settings expand and open the app settings only when en
   app.render();
   assert.equal(setting().props.value, false);
   assert.equal(details(), undefined);
+});
+
+test('attendance reminder preview keeps the instructions without a system settings action', () => {
+  for (const platform of ['android', 'web']) {
+    const app = pages(fixture(), true, true, null, platform);
+    app.render().dispatch({ type: 'permission', value: 'granted' });
+    app.render();
+    const detail = app.find(app.settings(), props => typeof props?.children === 'string' && props.children.includes('允许自启动'));
+    assert.ok(detail);
+    assert.match(detail.props.children, /省电策略设为无限制/);
+    assert.equal(detail.props.action, undefined);
+    assert.equal(detail.props.onPress, undefined);
+  }
 });
 
 test('the reminder toggle owns its sync without a second Provider effect', async () => {
