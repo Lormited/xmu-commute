@@ -1693,7 +1693,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
       return [slot.value, next => { slot.value = next; }];
     },
   };
-  const native = { AppState: { addEventListener(_event, listener) {
+  const native = { Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { addEventListener(_event, listener) {
     todoClock.listener = listener;
     return { remove() { todoClock.listener = null; } };
   } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', Pressable: 'Pressable',
@@ -2033,6 +2033,32 @@ test('cached home without a school session does not accept pull feedback', async
   assert.equal(app.pulses, 0);
   assert.equal(context.todos.length, 1);
   assert.deepEqual(f.calls, []);
+});
+
+test('attendance reminder settings expand and open the app settings only when enabled', async () => {
+  const f = fixture();
+  await f.learning.restore();
+  let opened = 0;
+  f.openApplicationSettings = () => { opened++; };
+  const app = pages(f, false, true, { set: enabled => f.learning.setSettings({ reminders: enabled }) });
+  app.render();
+  const setting = () => app.find(app.settings(), props => props?.title === '签到提醒').props.trailing;
+  const details = () => app.find(app.settings(), props => props?.action === '打开系统设置');
+  assert.equal(setting().props.value, false);
+  assert.equal(details(), undefined);
+  setting().props.onValueChange(true);
+  await tick();
+  app.render();
+  assert.equal(setting().props.value, true);
+  assert.match(String(details()?.props.children), /允许自启动/);
+  assert.match(String(details()?.props.children), /省电策略设为无限制/);
+  await details().props.onPress();
+  assert.equal(opened, 1);
+  setting().props.onValueChange(false);
+  await tick();
+  app.render();
+  assert.equal(setting().props.value, false);
+  assert.equal(details(), undefined);
 });
 
 test('the reminder toggle owns its sync without a second Provider effect', async () => {
