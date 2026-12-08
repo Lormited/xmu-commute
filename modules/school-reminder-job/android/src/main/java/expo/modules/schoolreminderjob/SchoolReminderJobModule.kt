@@ -71,7 +71,7 @@ class SchoolReminderJobModule : Module() {
       .setTitle(course)
       .setText(method)
       .setBody(JSONObject().put("source", "school").put("rollcallId", rollcallId).put("accountId", accountId))
-      .setAutoDismiss(true)
+      .setAutoDismiss(false)
       .build()
     val request = NotificationRequest(identifier, content, ChannelAwareTrigger("school-attendance"))
     val notification = ExpoNotificationBuilder(context, Notification(request), SharedPreferencesNotificationCategoriesStore(context)).build()
