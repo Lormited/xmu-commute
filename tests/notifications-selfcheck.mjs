@@ -866,7 +866,7 @@ for (const action of ['switch', 'logout', 'login']) {
   test(`exam reminders drain an in-flight native schedule before ${action}`, async () => {
     const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
     const other = { ...account, lntId: 42 };
-    const settings = learning.defaultSettings();
+    const settings = { ...learning.defaultSettings(), examReminders: true };
     const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
     const pending = new Map();
     const presented = new Set(['school-exam:41:old:60', 'school-attendance:41:old']);
@@ -923,3 +923,44 @@ for (const action of ['switch', 'logout', 'login']) {
     assert.deepEqual([...presented], ['school-attendance:41:old']);
   });
 }
+
+test('exam reminder off cancels future alarms while delivered notices remain for the current account', async () => {
+  const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
+  const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: 'B101', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
+  const planned = new Map();
+  const delivered = new Set(['school-exam:41:past:60']);
+  const api = {
+    AndroidImportance: { HIGH: 4, NONE: 0 },
+    AndroidNotificationVisibility: { PRIVATE: 0 },
+    SchedulableTriggerInputTypes: { DATE: 'date' },
+    setNotificationChannelAsync: async () => {},
+    getNotificationChannelAsync: async () => ({ importance: 4 }),
+    getPermissionsAsync: async () => ({ granted: true }),
+    getAllScheduledNotificationsAsync: async () => [...planned.values()],
+    scheduleNotificationAsync: async item => planned.set(item.identifier, item),
+    cancelScheduledNotificationAsync: async id => { planned.delete(id); },
+    getPresentedNotificationsAsync: async () => [...delivered].map(identifier => ({ request: { identifier, content: { data: { accountId: 41 } } } })),
+    dismissNotificationAsync: async id => { delivered.delete(id); },
+  };
+  const reminders = load('../src/exam-notifications.ts', {
+    'react-native': { Platform: { OS: 'android' } },
+    'expo-notifications': api,
+    './exams': await import('../src/exams.ts'),
+    './runtime-logger': { logRuntime: () => {} },
+  }, { Date: { now: () => Date.parse('2027-01-01T08:00:00+08:00') } });
+  const snapshot = { ready: true, account, loggingIn: false, exams: { rows: [exam] }, examReminders: true, examOffsets: [15, 30] };
+  await reminders.syncExamReminders(() => snapshot);
+  assert.equal(planned.size, 2);
+  for (const item of planned.values()) {
+    assert.equal(item.content.title, exam.course);
+    assert.equal(item.content.body, '2027-01-05 08:00-10:00 · B101');
+    assert.equal(item.content.autoDismiss, false);
+  }
+  snapshot.examReminders = false;
+  await reminders.syncExamReminders(() => snapshot);
+  assert.equal(planned.size, 0);
+  assert.equal(delivered.size, 1);
+  snapshot.examReminders = true;
+  await reminders.syncExamReminders(() => snapshot);
+  assert.deepEqual([...planned.keys()].sort(), ['school-exam:41:exam:15', 'school-exam:41:exam:30']);
+});

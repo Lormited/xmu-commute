@@ -12,11 +12,11 @@ export type GlobalSettings = {
   refreshSchedule: boolean; reminders: boolean; showWeekends: boolean;
   listStyle: 'space' | 'soft' | 'group'; courseStyle: 'grid' | 'list';
   accountCardStyle: 'original' | 'stacked'; conflictStyle: 'stack' | 'fold';
-  autoCheckUpdates: boolean; examOffsets: ExamOffset[];
+  autoCheckUpdates: boolean; examReminders: boolean; examOffsets: ExamOffset[];
 };
 export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false,
   listStyle: 'space', courseStyle: 'grid', accountCardStyle: 'stacked', conflictStyle: 'fold',
-  autoCheckUpdates: true, examOffsets: [...defaultExamOffsets] });
+  autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets] });
 export function settingsFrom(value: unknown): GlobalSettings {
   const settings = value as GlobalSettings;
   if (!settings || ![settings.refreshSchedule, settings.reminders, settings.showWeekends, settings.autoCheckUpdates].every(value => typeof value === 'boolean')
@@ -25,7 +25,10 @@ export function settingsFrom(value: unknown): GlobalSettings {
   const { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle } = settings;
   const offsets = settings.examOffsets ?? defaultExamOffsets;
   if (!Array.isArray(offsets) || offsets.some(offset => !examOffsets.includes(offset))) throw Error('INVALID_SETTINGS');
-  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examOffsets: examOffsets.filter(offset => offsets.includes(offset)) };
+  const examReminders = settings.examReminders === undefined ? !!settings.examOffsets?.length : settings.examReminders;
+  if (typeof examReminders !== 'boolean') throw Error('INVALID_SETTINGS');
+  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examReminders,
+    examOffsets: offsets.length ? examOffsets.filter(offset => offsets.includes(offset)) : [...defaultExamOffsets] };
 }
 export type SchoolTodo = {
   id: number; course_id: number; course_name: string;
