@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import { AccessibilityInfo, AppState, Platform } from 'react-native';
 import { demoReducer, initialState, type DemoEvent, type DemoState } from './demo-state';
 import { TERM, courseFor, historyDate, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
-import { createLearning, todoView, type LearningSnapshot } from './learning';
+import { createLearning, todoView, type GlobalSettings, type LearningSnapshot } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders } from './school-reminder-device';
 import { demoCourseArrangements, schoolScheduleView } from './schedule';
 
@@ -32,25 +32,32 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     void syncExamReminders();
     const subscription = AppState.addEventListener('change', status => { if (status === 'active') void syncExamReminders(); });
     return () => subscription.remove();
-  }, [real, data.ready, data.account?.lntId, data.loggingIn, data.exams, data.examReminders, data.examOffsets]);
+  }, [real, data.ready, data.account?.lntId, data.loggingIn, data.exams]);
   useEffect(() => {
     if (!real || !data.ready) return;
     void syncClassReminders();
     const subscription = AppState.addEventListener('change', status => { if (status === 'active') void syncClassReminders(); });
     return () => subscription.remove();
-  }, [real, data.ready, data.account?.lntId, data.loggingIn, data.schedule, data.classReminders, data.classReminderMinutes]);
+  }, [real, data.ready, data.account?.lntId, data.loggingIn, data.schedule]);
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
   }
   const setSettings: Demo['setSettings'] = async change => {
-    if (real) return learning.setSettings(change);
-    previewDispatch({ type: 'settings', change });
-    return true;
+    if (!real) {
+      previewDispatch({ type: 'settings', change });
+      return true;
+    }
+    let patch: Partial<GlobalSettings> = {};
+    const saved = await learning.setSettings(current => {
+      patch = typeof change === 'function' ? change(current) : change;
+      return patch;
+    });
+    if (!saved) return false;
+    const examSynced = !('examReminders' in patch || 'examOffsets' in patch) || await syncExamReminders(patch.examReminders === true);
+    const classSynced = !('classReminders' in patch || 'classReminderMinutes' in patch) || await syncClassReminders(patch.classReminders === true);
+    return examSynced && classSynced;
   };
-  async function changeExamReminders(enabled: boolean) {
-    if (!await setSettings({ examReminders: enabled })) return false;
-    return !real || await syncExamReminders(enabled);
-  }
+  const changeExamReminders = (enabled: boolean) => setSettings({ examReminders: enabled });
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
   const { courses, schedule } = data;
   const timetableDay = Date.parse(historyDate(now) + 'T00:00:00+08:00');

@@ -12,59 +12,65 @@ import expo.modules.notifications.notifications.model.Notification
 import expo.modules.notifications.notifications.model.NotificationBehaviorRecord
 import expo.modules.notifications.notifications.presentation.builders.ExpoNotificationBuilder
 import expo.modules.notifications.service.NotificationsService
-import expo.modules.notifications.service.delegates.ExpoHandlingDelegate
-import expo.modules.notifications.service.delegates.ExpoPresentationDelegate
 import expo.modules.notifications.service.delegates.SharedPreferencesNotificationCategoriesStore
-import expo.modules.notifications.service.interfaces.HandlingDelegate
-import expo.modules.notifications.service.interfaces.PresentationDelegate
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 
 class SchoolNotificationsService : NotificationsService() {
-  override fun getPresentationDelegate(context: Context): PresentationDelegate =
-    SchoolPresentationDelegate(context)
+  companion object {
+    private val notificationLock = Any()
+  }
 
-  override fun getHandlingDelegate(context: Context): HandlingDelegate {
-    val expo = ExpoHandlingDelegate(context)
-    return object : HandlingDelegate by expo {
-      override fun handleNotification(notification: Notification) {
-        val request = notification.notificationRequest
-        val source = request.content.body?.optString("source")
-        if ((source == "school-exam" || source == "school-class") &&
-          request.identifier.startsWith("$source:")) {
-          // Scheduled school reminders have the same presentation in foreground and background.
-          getPresentationDelegate(context).presentNotification(notification, NotificationBehaviorRecord.ALLOW_ALL)
-        } else {
-          expo.handleNotification(notification)
-        }
+  override fun handleIntent(context: Context, intent: Intent) = synchronized(notificationLock) {
+    when (intent.action) {
+      SchoolNotificationPresentation.UPDATE_ACTION -> SchoolNotificationPresentation.update(context, intent)
+      SchoolNotificationPresentation.DISMISS_ACTION -> intent.data?.lastPathSegment?.let {
+        SchoolNotificationPresentation.cancelUpdate(context, it)
       }
+      else -> super.handleIntent(context, intent)
     }
+    Unit
   }
 
-  override fun handleIntent(context: Context, intent: Intent) {
-    if (intent.action == SchoolNotificationPresentation.UPDATE_ACTION) {
-      SchoolNotificationPresentation.update(context, intent)
-    } else {
-      super.handleIntent(context, intent)
+  override fun onNotificationTriggered(context: Context, intent: Intent) {
+    val tag = intent.getStringExtra(NotificationsService.IDENTIFIER_KEY)
+    if (tag == null || !(tag.startsWith("school-exam:") || tag.startsWith("school-class:"))) {
+      super.onNotificationTriggered(context, intent)
+      return
     }
+    // Both school date triggers are one-shot. Complete delivery inside the same lock as
+    // Expo's schedule removal and dismissal, without a second asynchronous receive broadcast.
+    val scheduler = getSchedulingDelegate(context)
+    val request = scheduler.getScheduledNotification(tag) ?: return
+    val data = request.content.body
+    if (tag.startsWith("school-class:") && (data?.optLong("startAt") ?: 0L) <= System.currentTimeMillis()) {
+      scheduler.removeScheduledNotifications(listOf(tag))
+      return
+    }
+    val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+    val notification = runBlocking {
+      SchoolNotificationPresentation.build(context, Notification(request), NotificationBehaviorRecord.ALLOW_ALL)
+    }
+    manager.notify(tag, 0, notification)
+    scheduler.removeScheduledNotifications(listOf(tag))
   }
-}
 
-private class SchoolPresentationDelegate(context: Context) : ExpoPresentationDelegate(context) {
-  override fun presentNotification(notification: Notification, behavior: NotificationBehaviorRecord?) {
-    val content = notification.notificationRequest.content
-    if (content.body?.optString("source") == "school-class" &&
-      content.body?.optLong("startAt")?.let { it > 0 && it <= System.currentTimeMillis() } == true) return
-    super.presentNotification(notification, behavior)
+  override fun onDismissNotifications(context: Context, intent: Intent) {
+    super.onDismissNotifications(context, intent)
+    intent.getStringArrayExtra(NotificationsService.IDENTIFIERS_KEY)?.forEach { SchoolNotificationPresentation.cancelUpdate(context, it) }
   }
 
-  override suspend fun createNotification(
-    notification: Notification,
-    notificationBehavior: NotificationBehaviorRecord?
-  ): android.app.Notification = SchoolNotificationPresentation.build(context, notification, notificationBehavior)
+  override fun onDismissAllNotifications(context: Context, intent: Intent) {
+    val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+    val tags = manager.activeNotifications.mapNotNull { it.tag }
+    super.onDismissAllNotifications(context, intent)
+    tags.forEach { SchoolNotificationPresentation.cancelUpdate(context, it) }
+  }
 }
 
 internal object SchoolNotificationPresentation {
   const val UPDATE_ACTION = "expo.modules.schoolreminderjob.UPDATE_CLASS_NOTIFICATION"
+  const val DISMISS_ACTION = "expo.modules.schoolreminderjob.DISMISS_CLASS_NOTIFICATION"
   private const val UPDATE_INTERVAL = 60_000L
   private const val NOTIFICATION_ID = 0
 
@@ -99,6 +105,7 @@ internal object SchoolNotificationPresentation {
       builder.setContentTitle(data.optString("course", content.title.orEmpty()))
       if (startAt > at && at > 0) {
         applyProgress(builder, at, startAt, now)
+        builder.setDeleteIntent(classIntent(context, request.identifier, DISMISS_ACTION, PendingIntent.FLAG_UPDATE_CURRENT))
         if (now < startAt) scheduleUpdate(context, request.identifier, startAt, now)
       }
     }
@@ -114,11 +121,7 @@ internal object SchoolNotificationPresentation {
   }
 
   private fun scheduleUpdate(context: Context, tag: String, startAt: Long, now: Long) {
-    val intent = Intent(context, SchoolNotificationsService::class.java)
-      .setAction(UPDATE_ACTION)
-      .setData(Uri.parse("xmuc-notification://class").buildUpon().appendPath(tag).build())
-    val pending = PendingIntent.getBroadcast(context, 0, intent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val pending = checkNotNull(classIntent(context, tag, UPDATE_ACTION, PendingIntent.FLAG_UPDATE_CURRENT))
     val alarm = checkNotNull(context.getSystemService(AlarmManager::class.java))
     val next = minOf(now + UPDATE_INTERVAL, startAt)
     if (Build.VERSION.SDK_INT < 31 || alarm.canScheduleExactAlarms()) {
@@ -130,10 +133,30 @@ internal object SchoolNotificationPresentation {
     alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
   }
 
+  private fun classIntent(context: Context, tag: String, action: String, flags: Int): PendingIntent? {
+    val intent = Intent(context, SchoolNotificationsService::class.java)
+      .setAction(action)
+      .setData(Uri.parse("xmuc-notification://class").buildUpon().appendPath(tag).build())
+    return PendingIntent.getBroadcast(context, 0, intent, flags or PendingIntent.FLAG_IMMUTABLE)
+  }
+
+  fun cancelUpdate(context: Context, tag: String) {
+    if (!tag.startsWith("school-class:")) return
+    val pending = classIntent(context, tag, UPDATE_ACTION, PendingIntent.FLAG_NO_CREATE) ?: return
+    checkNotNull(context.getSystemService(AlarmManager::class.java)).cancel(pending)
+    pending.cancel()
+  }
+
   fun update(context: Context, intent: Intent) {
     val tag = intent.data?.lastPathSegment ?: return
+    // Dismissal invalidates the update token even if Android still reports the old notification.
+    if (classIntent(context, tag, UPDATE_ACTION, PendingIntent.FLAG_NO_CREATE) == null) return
     val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
-    val active = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == NOTIFICATION_ID } ?: return
+    val active = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == NOTIFICATION_ID }
+    if (active == null) {
+      cancelUpdate(context, tag)
+      return
+    }
     val original = active.notification
     val data = JSONObject(original.extras.getString(ExpoNotificationBuilder.EXTRAS_BODY_KEY) ?: return)
     val at = data.optLong("at")
@@ -142,6 +165,7 @@ internal object SchoolNotificationPresentation {
     val now = System.currentTimeMillis()
     if (now >= startAt) {
       manager.cancel(tag, NOTIFICATION_ID)
+      cancelUpdate(context, tag)
       return
     }
     val builder = NotificationCompat.Builder(context, original)

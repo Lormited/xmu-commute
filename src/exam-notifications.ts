@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { examReminderPlan, examRevision, reconcileExamSchedules } from './exams';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
-import { createScheduledReminderQueue } from './scheduled-reminder-queue';
+import { createScheduledReminderQueue, prepareReminderChannel } from './scheduled-reminder-queue';
 
 const channelId = 'school-exam';
 const { serialize, clear: clearExamReminders } = createScheduledReminderQueue(channelId);
@@ -17,14 +17,8 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
     const { account, exams, examReminders, examOffsets } = snapshot;
     const accountId = account?.lntId ?? null;
     const plan = examReminderPlan(accountId, exams?.rows ?? [], examReminders ? examOffsets : [], Date.now());
-    if (examReminders) await api.setNotificationChannelAsync(channelId, {
-      name: '考试提醒', importance: api.AndroidImportance.HIGH, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
-    });
+    const permitted = await prepareReminderChannel(api, channelId, '考试提醒', examReminders, prompt);
     const current = await api.getAllScheduledNotificationsAsync();
-    let permission = await api.getPermissionsAsync();
-    if (prompt && !permission.granted && examReminders) permission = await api.requestPermissionsAsync();
-    const channel = examReminders ? await api.getNotificationChannelAsync(channelId) : null;
-    const permitted = permission.granted && !!channel && channel.importance !== api.AndroidImportance.NONE;
     await reconcileExamSchedules(plan, current.map(item => ({
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
     })), api.cancelScheduledNotificationAsync, async item => {
