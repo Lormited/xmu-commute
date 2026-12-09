@@ -74,7 +74,7 @@ test('reconciliation cancels changed and foreign-account schedules without affec
   assert.deepEqual(calls, [['cancel', 'school-exam:41:1:60'], ['cancel', 'school-exam:42:1:60'], ['schedule', 'school-exam:42:1:60']]);
 });
 
-test('account switch waits for an in-flight exam reminder and removes it before selection', async () => {
+test('account switch waits for an in-flight exam reminder before selection', async () => {
   const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
   const target = { ...account, lntId: 42 };
   const settings = defaultSettings();
@@ -86,12 +86,11 @@ test('account switch waits for an in-flight exam reminder and removes it before 
   const pending = new Promise(resolve => { release = () => { scheduled.add('school-exam:41:exam:60'); resolve(); }; });
   const device = {
     load: async () => snapshot(account, exams),
-    select: async () => { selected = true; assert.equal(scheduled.size, 0); return snapshot(target, null); },
+    select: async () => { selected = true; assert.equal(scheduled.size, 1); return snapshot(target, null); },
     read: async () => { throw Error('OFFLINE'); },
   };
   const learning = createLearning(device, Date.now, () => false, async () => {}, async () => {
     await pending;
-    scheduled.clear();
   });
   await learning.restore();
   const switching = learning.selectAccount(42);
@@ -100,7 +99,7 @@ test('account switch waits for an in-flight exam reminder and removes it before 
   release();
   assert.equal(await switching, true);
   assert.equal(selectedEarly, false);
-  assert.equal(scheduled.size, 0);
+  assert.equal(scheduled.size, 1);
 });
 
 test('rapid exam offset updates compose inside the settings write queue', async () => {

@@ -5,8 +5,8 @@ import { logRuntime } from './runtime-logger';
 import { createScheduledReminderQueue, prepareReminderChannel } from './scheduled-reminder-queue';
 
 const channelId = 'school-class';
-const { serialize, clear: clearClassReminders } = createScheduledReminderQueue(channelId);
-export { clearClassReminders };
+const { serialize, prepareAccountChange: prepareClassAccountChange } = createScheduledReminderQueue(channelId);
+export { prepareClassAccountChange };
 
 export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
@@ -38,7 +38,7 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
     }
     for (const item of desired.values()) {
       const latest = getSnapshot();
-      if (!permitted || latest.loggingIn || latest.account?.lntId !== accountId || !latest.classReminders
+      if (!permitted || latest.account?.lntId !== accountId || !latest.classReminders
         || latest.classReminderMinutes !== classReminderMinutes || latest.schedule !== schedule) break;
       if (item.trigger.date <= Date.now()) continue;
       await api.scheduleNotificationAsync(item);
