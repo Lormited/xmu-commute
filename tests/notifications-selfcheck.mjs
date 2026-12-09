@@ -1044,6 +1044,8 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   const notices = () => [...pending.values()].filter(item => item.identifier.startsWith('school-class:')).sort((a, b) => a.trigger.date - b.trigger.date);
   assert.equal(await sync(), true);
   assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 50), monday(13, 50), monday(7, 50) + 604800000]);
+  assert.equal(notices()[0].content.title, '合成课程');
+  assert.equal(notices()[0].content.data.room, '101、102');
   assert.equal(notices()[0].content.data.startAt, monday(8));
   assert.equal(notices()[0].content.data.at, monday(7, 50));
   assert.match(notices()[0].content.body, /合成课程.*08:00.*101、102.*教师甲、教师乙/);

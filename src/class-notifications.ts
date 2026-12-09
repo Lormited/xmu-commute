@@ -26,7 +26,7 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
     const permitted = permission.granted && !!channel && channel.importance !== api.AndroidImportance.NONE;
     const desired = new Map(plan.map(item => [item.identifier, {
       identifier: item.identifier, content: {
-        title: '课前提醒',
+        title: item.course,
         body: [item.course, item.time, item.rooms.join('、') || '地点待定', item.teachers.join('、')].filter(Boolean).join(' · '),
         data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.startAt,
           course: item.course, room: item.rooms.join('、'), teacher: item.teachers.join('、') },
@@ -36,7 +36,7 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
     for (const item of await api.getAllScheduledNotificationsAsync()) {
       if (!item.identifier.startsWith(channelId + ':')) continue;
       const next = desired.get(item.identifier);
-      if (next && item.content.data?.at === next.content.data.at && item.content.body === next.content.body) desired.delete(item.identifier);
+      if (next && item.content.data?.at === next.content.data.at && item.content.title === next.content.title && item.content.body === next.content.body) desired.delete(item.identifier);
       else await api.cancelScheduledNotificationAsync(item.identifier);
     }
     for (const item of desired.values()) {

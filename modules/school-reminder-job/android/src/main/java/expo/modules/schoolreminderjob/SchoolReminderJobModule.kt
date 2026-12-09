@@ -10,9 +10,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.notifications.notifications.model.Notification
 import expo.modules.notifications.notifications.model.NotificationContent
 import expo.modules.notifications.notifications.model.NotificationRequest
-import expo.modules.notifications.notifications.presentation.builders.ExpoNotificationBuilder
 import expo.modules.notifications.notifications.triggers.ChannelAwareTrigger
-import expo.modules.notifications.service.delegates.SharedPreferencesNotificationCategoriesStore
 import org.json.JSONObject
 
 class SchoolReminderJobModule : Module() {
@@ -74,7 +72,7 @@ class SchoolReminderJobModule : Module() {
       .setAutoDismiss(false)
       .build()
     val request = NotificationRequest(identifier, content, ChannelAwareTrigger("school-attendance"))
-    val notification = ExpoNotificationBuilder(context, Notification(request), SharedPreferencesNotificationCategoriesStore(context)).build()
+    val notification = SchoolNotificationPresentation.build(context, Notification(request), null)
     if (!SchoolReminderJobService.isCurrent(token) || endAt <= System.currentTimeMillis()) return false
     manager.notify(identifier, 0, notification)
     RuntimeLog.append(context.filesDir, "notification", "success")
