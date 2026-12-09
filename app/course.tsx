@@ -20,7 +20,7 @@ export default function CourseDetail() {
       {arrangements.length === 0 ? <Note>暂无本学期排课</Note> : arrangements.map(item =>
         <View key={JSON.stringify([item.day, item.start, item.length, item.time, item.room])} style={s.detailLine}>
           <Text selectable style={s.rowLabel}>{'周' + ['一', '二', '三', '四', '五', '六', '日'][item.day] + ' ' + item.time}</Text>
-          <Text selectable style={s.body}>{'第 ' + (item.start + 1) + '—' + (item.start + item.length) + ' 节 · ' + (item.room || '教室未提供')}</Text>
+          <Text selectable style={s.body}>{'第 ' + (item.start + 1) + '-' + (item.start + item.length) + ' 节 · ' + (item.room || '教室未提供')}</Text>
           <Text selectable style={s.small}>{item.weeks.join('、')}</Text>
         </View>
       )}

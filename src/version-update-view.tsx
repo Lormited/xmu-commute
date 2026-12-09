@@ -3,7 +3,7 @@ import { Alert, Linking, Platform, Switch } from 'react-native';
 import Constants from 'expo-constants';
 import { withLightFeedback } from './haptics';
 import { checkLatestRelease, createVersionUpdateChecks, type AvailableUpdate } from './version-updates';
-import { SettingRow } from './ui';
+import { SettingRow, settingSwitchColors } from './ui';
 
 const UpdateContext = createContext<(() => void) | null>(null);
 
@@ -40,7 +40,7 @@ export function VersionUpdateSettings({ automatic, onAutomaticChange, preview = 
     else Alert.alert(message);
   } : check;
   return <>
-    {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />}
+    {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} {...settingSwitchColors} />} />}
     <SettingRow icon="cloud-download-outline" title="检查更新" value={Constants.expoConfig?.version} onPress={checkUpdate} />
   </>;
 }

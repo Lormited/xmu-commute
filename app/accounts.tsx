@@ -34,7 +34,7 @@ export default function Accounts() {
         selected={selectedIds.includes(account.lntId)} onPress={() => {
           if (!disabled) setSelected(selectedIds.includes(account.lntId) ? selectedIds.filter(id => id !== account.lntId) : [...selectedIds, account.lntId]);
         }} />)}
-      <Note>退出账号会清除此账号厦课缓存</Note>
+      <Note>退出会清除账号厦课缓存</Note>
       <Button label="确定" busy={disabled} disabled={!selectedIds.length} onPress={confirm} />
     </> : <>
       {accounts.length > 0 && <RowGroup>{accounts.map((account, index) =>

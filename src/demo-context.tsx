@@ -6,7 +6,7 @@ import { createLearning, todoView, type GlobalSettings, type LearningSnapshot } 
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders } from './school-reminder-device';
 import { demoCourseArrangements, schoolScheduleView } from './schedule';
 
-type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; historySyncResult: Demo['syncResult']; reducedMotion: boolean;
+type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; historyRefreshing: boolean; historySyncResult: Demo['syncResult']; reducedMotion: boolean;
   timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; login: () => Promise<boolean>; logout: (ids?: number[]) => Promise<boolean>;
   schoolRemindersAvailable: boolean; changeSchoolReminders: (enabled: boolean) => Promise<boolean>;
   changeExamReminders: (enabled: boolean) => Promise<boolean>;
@@ -14,21 +14,23 @@ type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => vo
   submitNumber: ReturnType<typeof createLearning>['submitNumber']; submitLocation: ReturnType<typeof createLearning>['submitLocation']; submitQr: ReturnType<typeof createLearning>['submitQr']; };
 const Context = createContext<Demo | null>(null);
 
-function useSyncFeedback() {
-  const [result, setResult] = useState<Demo['syncResult']>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clear = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    setResult(null);
-  }, []);
-  const show = useCallback((value: NonNullable<Demo['syncResult']>) => {
-    clear();
-    setResult(value);
-    timer.current = setTimeout(() => { setResult(null); timer.current = null; }, 1000);
-  }, [clear]);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  return { result, clear, show };
+type SyncFeedback = { refreshing: boolean; result: Demo['syncResult'] };
+const idleFeedback: SyncFeedback = { refreshing: false, result: null };
+const pendingFeedback: SyncFeedback = { refreshing: true, result: null };
+
+function useSyncFeedback(refreshing?: boolean, message?: string | null) {
+  const [previous, setFeedback] = useState(idleFeedback);
+  let feedback = previous;
+  if (refreshing !== undefined && refreshing !== previous.refreshing) {
+    feedback = refreshing ? pendingFeedback : { refreshing: false, result: message ? 'offline' : 'success' };
+    setFeedback(feedback);
+  }
+  useEffect(() => {
+    if (!feedback.result) return;
+    const timer = setTimeout(() => setFeedback(current => current === feedback ? idleFeedback : current), 1000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  return [feedback, setFeedback] as const;
 }
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [preview, previewDispatch] = useReducer(demoReducer, undefined, initialState);
@@ -100,18 +102,15 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     if (real && ['scenario', 'reset', 'login', 'logout', 'refresh', 'start-rollcall', 'attendance', 'attendance-result', 'attendance-dismissed', 'permission', 'reminders'].includes(event.type)) return;
     previewDispatch(event);
   }, [real, learning, data.schedule, timetable.minWeek, timetable.weeks]);
-  const [refreshing, setRefreshing] = useState(false);
-  const { result: syncResult, clear: clearResult, show: showResult } = useSyncFeedback();
-  const { result: historySyncResult, clear: clearHistoryResult, show: showHistoryResult } = useSyncFeedback();
+  const [syncFeedback, setSyncFeedback] = useSyncFeedback(real ? data.refreshing : undefined, data.message);
+  const [historyFeedback, setHistoryFeedback] = useSyncFeedback();
+  const historyTask = useRef<Promise<boolean> | null>(null);
+  const clearHistoryResult = useCallback(() => {
+    historyTask.current = null;
+    setHistoryFeedback(idleFeedback);
+  }, [setHistoryFeedback]);
   const [reducedMotion, setReducedMotion] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wasRefreshing = useRef(false);
-  useEffect(() => {
-    if (!real) return;
-    if (data.refreshing) clearResult();
-    else if (wasRefreshing.current) showResult(data.message ? 'offline' : 'success');
-    wasRefreshing.current = data.refreshing;
-  }, [real, data.refreshing, data.message, clearResult, showResult]);
   useEffect(() => {
     if (real) void learning.restore().then(learning.refresh);
   }, [learning, real]);
@@ -127,22 +126,26 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (timer.current || !state.loggedIn) return;
-    clearResult();
-    setRefreshing(true);
+    setSyncFeedback(pendingFeedback);
     timer.current = setTimeout(() => {
       dispatch({ type: 'refresh' });
-      showResult(state.scenario === 'offline' ? 'offline' : 'success');
-      setRefreshing(false); timer.current = null;
+      setSyncFeedback({ refreshing: false, result: state.scenario === 'offline' ? 'offline' : 'success' });
+      timer.current = null;
     }, 850);
   }
   const refreshHistory = useCallback(() => {
     const accountId = learning.getSnapshot().account?.lntId;
-    clearHistoryResult();
-    void learning.refreshHistory().then(success => {
+    setHistoryFeedback(pendingFeedback);
+    const task = learning.refreshHistory();
+    historyTask.current = task;
+    void task.then(success => {
+      if (historyTask.current !== task) return;
+      historyTask.current = null;
       const latest = learning.getSnapshot();
-      if (success && latest.account?.lntId === accountId && latest.authenticated && !latest.loggingIn) showHistoryResult('success');
+      setHistoryFeedback(success && latest.account?.lntId === accountId && latest.authenticated && !latest.loggingIn
+        ? { refreshing: false, result: 'success' } : idleFeedback);
     });
-  }, [learning, clearHistoryResult, showHistoryResult]);
+  }, [learning, setHistoryFeedback]);
   async function login() {
     clearHistoryResult();
     if (real) {
@@ -152,7 +155,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     return true;
   }
   async function logout(ids?: number[]) {
-    clearResult();
+    setSyncFeedback(idleFeedback);
     clearHistoryResult();
     setSelectedWeek(null);
     if (real) return learning.logout(ids);
@@ -166,8 +169,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     return learning.selectAccount(id);
   }
   const todos = useMemo(() => real ? data.todos.map(item => todoView(item, now)) : todoFixtures(preview.longText), [real, data.todos, preview.longText, now]);
-  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: real ? data.refreshing : refreshing,
-    syncResult: real && data.message ? 'offline' : syncResult, historySyncResult, reducedMotion, timetable, real, data, todayDate: now, todos,
+  return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: syncFeedback.refreshing,
+    syncResult: real && data.message ? 'offline' : syncFeedback.result, historyRefreshing: data.historyRefreshing || historyFeedback.refreshing,
+    historySyncResult: historyFeedback.result, reducedMotion, timetable, real, data, todayDate: now, todos,
     login, logout,
     schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings, selectAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;

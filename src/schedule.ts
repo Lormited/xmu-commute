@@ -148,6 +148,8 @@ export function demoCourseArrangements(id: string, longText: boolean) {
 
 export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'schedule'>, now = new Date()) {
   const schedule = data.schedule;
+  const term = /^(\d{4})([123])$/.exec(schedule?.jwTermCode ?? '');
+  const name = term ? `${term[1]}—${Number(term[1]) + 1} 学年 · 第${['一', '二', '三'][Number(term[2]) - 1]}学期` : schedule?.name ?? '当前学期';
   const grouped = new Map<string, SchoolScheduleRow[]>();
   for (const row of schedule?.rows ?? []) {
     const ranges = teachingWeeks(row.ZCMC);
@@ -177,7 +179,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
   const courseIds = [...new Set([...data.courses.map(course => String(course.id)), ...sessions.map(session => session.courseId)])];
   return {
     sessions, periods,
-    name: schedule?.name ?? '当前学期', currentWeek: weekFor(now), weekFor, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
+    name, currentWeek: weekFor(now), weekFor, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
     sessionsForWeek(week: number): Session[] {
       if (!schedule?.weeks.includes(week)) return [];
       return sessions.filter(session => matchesTeachingWeek(teachingWeeks(session.weeks!), week));

@@ -55,6 +55,15 @@ test('a school Monday anchor before midnight in America uses the same exact remi
   });
 });
 
+test('semester display uses the validated school code even with an English cached name', () => {
+  const { schedule } = makeData();
+  for (const [jwTermCode, name] of [['20261', '第一'], ['20262', '第二'], ['20263', '第三']]) {
+    const cached = { ...schedule, jwTermCode, name: 'Fall semester of the 2026-2027 academic year' };
+    assert.equal(scheduleModule.schoolScheduleView({ courses, schedule: cached }, new Date(at)).name, '2026—2027 学年 · ' + name + '学期');
+  }
+  assert.equal(scheduleModule.schoolScheduleView({ courses, schedule: null }, new Date(at)).name, '当前学期');
+});
+
 test('schedule needs only arrangement rows, keeps late sections, and validates their bounds', () => {
   const view = scheduleModule.schoolScheduleView(makeData([{ ...row, KSJCDM: 11, JSJCDM: 12 }]), new Date(at));
   assert.deepEqual(view.periods, [...defaultPeriods, ['', '']]);

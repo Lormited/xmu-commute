@@ -62,7 +62,7 @@ function advance(ms) {
 const context = { Provider: 'PageScrollProvider' };
 const dependencies = {
   react, 'react/jsx-runtime': { jsx, jsxs },
-  'react-native': { View: 'View', Text: 'Text', StyleSheet: { create: styles => styles } },
+  'react-native': { Platform: { OS: 'android' }, View: 'View', Text: 'Text', StyleSheet: { create: styles => styles } },
   'react-native-reanimated': reanimated,
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
   './demo-context': { useDemo: () => demo },
@@ -82,11 +82,11 @@ function find(element, predicate) {
     if (found) return found;
   }
 }
-function render(next = {}) {
+function render(next = {}, passes = 2) {
   demo = { ...demo, ...next };
   let tree;
   // A second render reflects any state update scheduled by an effect.
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     cursor = 0;
     effects = [];
     const page = exports.Screen({ title: '今日', tab: true, resource: 'jw', children: null });
@@ -105,7 +105,9 @@ for (let attempt = 0; attempt < 2; attempt++) {
   pending.pull.rotation.set(0); // A pull gesture can finalize after the header starts spinning.
   advance(425);
   assert.equal(pending.icon().transform[0].rotate, '180deg', 'refresh spins forward');
-  const success = render({ refreshing: false, syncResult: 'success' });
+  const success = render({ refreshing: false, syncResult: 'success' }, 1);
+  assert.equal(success.feedback.props.active, true, 'the check is ready in the first completed render');
+  assert.equal(success.icon().transform[0].rotate, '180deg', 'the refreshing angle is preserved when success begins');
   advance(160);
   assert.equal(success.result().opacity, 1);
   assert.equal(success.feedback.props.active, true);

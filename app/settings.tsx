@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Alert, Linking, Switch, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
-import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
+import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
 import { withLightFeedback } from '@/haptics';
 import { ClassReminderSettingsRows } from '@/class-reminder-settings';
 
@@ -37,10 +37,10 @@ export default function Settings() {
         if (real) void toggleReminder(enabled);
         else if (enabled && state.notificationPermission !== 'granted') setAsking(true);
         else dispatch({ type: 'reminders', enabled });
-      })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+      })} {...settingSwitchColors} />} />
       <SettingRow icon="calendar-outline" title="考试提醒" trailing={<Switch
         accessibilityLabel="考试提醒" disabled={changingExam || data.loggingIn} value={data.examReminders}
-        onValueChange={withLightFeedback((enabled: boolean) => { void toggleExam(enabled); })} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+        onValueChange={withLightFeedback((enabled: boolean) => { void toggleExam(enabled); })} {...settingSwitchColors} />} />
       {data.examReminders && <SettingRow haptic icon="time-outline" title="提前时间" value={`已选 ${data.examOffsets.length} 项`} onPress={() => router.push('/exam-reminder-settings')} />}
       <ClassReminderSettingsRows />
     </RowGroup>
@@ -50,8 +50,8 @@ export default function Settings() {
     {state.notificationPermission === 'denied' && !asking && <Note tone="warning" action="重新允许" onPress={() => setAsking(true)}>模拟通知权限未允许</Note>}
     <Text accessibilityRole="header" style={s.sectionTitle}>通用</Text>
     <RowGroup>
-      <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={state.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'refresh-schedule', enabled }))} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
-      <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'weekends', enabled }))} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />
+      <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={state.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'refresh-schedule', enabled }))} {...settingSwitchColors} />} />
+      <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'weekends', enabled }))} {...settingSwitchColors} />} />
       <SettingRow haptic icon="flask-outline" title="调试设置" last onPress={() => router.push('/lab')} />
     </RowGroup>
   </DetailScreen>;

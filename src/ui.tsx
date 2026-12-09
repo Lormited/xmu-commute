@@ -15,6 +15,7 @@ import { DrawnCheck } from './status-motion';
 import { withLightFeedback } from './haptics';
 
 export const c = { ink: '#343434', secondary: '#555555', muted: '#666666', accent: '#5f5f5f', icon: '#8c7c9b', pale: '#eee7f4', line: 'rgba(185,171,196,0.18)', green: '#648b73', red: '#ae6565', amber: '#8b6d42' };
+export const settingSwitchColors = { trackColor: { false: '#ded6e4', true: c.icon }, thumbColor: Platform.OS === 'android' ? '#fff' : undefined };
 export type IconName = keyof typeof Ionicons.glyphMap;
 export function Icon({ name, size = 21, color = c.icon }: { name: IconName; size?: number; color?: string }) {
   return <Ionicons name={name} size={size} color={color} />;
@@ -39,7 +40,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   const { state, reducedMotion, real, data } = demo;
   const history = real && resource === 'history';
   const refresh = history ? demo.refreshHistory : demo.refresh;
-  const refreshing = history ? data.historyRefreshing : demo.refreshing;
+  const refreshing = history ? demo.historyRefreshing : demo.refreshing;
   const message = history ? data.historyMessage : data.message;
   const syncResult = history ? (message ? 'offline' : demo.historySyncResult) : demo.syncResult;
   const enabled = allowRefresh && Boolean(tab || resource) && state.loggedIn;
@@ -49,7 +50,9 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   const rotation = useSharedValue(0);
   const spin = useSharedValue(0);
   const result = useSharedValue(0);
-  const [displayResult, setDisplayResult] = useState(syncResult);
+  const [lastResult, setLastResult] = useState(syncResult);
+  const displayResult = refreshing ? null : syncResult ?? lastResult;
+  if (displayResult !== lastResult) setLastResult(displayResult);
   useEffect(() => {
     cancelAnimation(spin);
     if (refreshing && !reducedMotion) {
@@ -61,7 +64,6 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
     return () => cancelAnimation(spin);
   }, [refreshing, reducedMotion, rotation, spin]);
   useEffect(() => {
-    if (refreshing || syncResult) setDisplayResult(refreshing ? null : syncResult);
     result.set(withTiming(!refreshing && syncResult ? 1 : 0, { duration: reducedMotion ? 0 : 160 }));
   }, [refreshing, reducedMotion, syncResult, result]);
   const iconStyle = useAnimatedStyle(() => ({ opacity: 1 - result.get(), transform: [{ rotate: (reducedMotion ? 0 : refreshing || syncResult ? spin.get() : rotation.get()) + 'deg' }, { scale: reducedMotion ? 1 : 1 - result.get() * 0.12 }] }));
