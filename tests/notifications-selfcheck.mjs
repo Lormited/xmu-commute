@@ -894,8 +894,9 @@ test('cold and warm taps wait for readiness and accept only the current account 
   assert.equal(routes.length, 3);
 });
 
-for (const action of ['switch', 'logout', 'login']) {
+for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switch', 'failed-logout']) {
   test(`exam reminders drain an in-flight native schedule before ${action}`, async () => {
+    const fails = action.startsWith('cancel-') || action.startsWith('failed-');
     const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
     const other = { ...account, lntId: 42 };
     const settings = { ...learning.defaultSettings(), examReminders: true };
@@ -930,7 +931,8 @@ for (const action of ['switch', 'logout', 'login']) {
     const transition = async selected => {
       transitionStarted = true;
       assert.equal(pending.size, 0);
-      assert.deepEqual([...presented], ['school-attendance:41:old']);
+      assert.deepEqual([...presented], ['school-exam:41:old:60', 'school-attendance:41:old']);
+      if (fails) throw Object.assign(Error('synthetic failure'), { code: action === 'cancel-login' ? 'CANCELLED' : 'CACHE_STORAGE' });
       return state(selected);
     };
     const store = learning.createLearning({
@@ -944,15 +946,19 @@ for (const action of ['switch', 'logout', 'login']) {
     const scheduling = examNotifications.syncExamReminders(store.getSnapshot);
     await flush();
     assert.equal(typeof release, 'function');
-    const changing = action === 'switch' ? store.selectAccount(42) : action === 'logout' ? store.logout() : store.login();
+    const changing = action.endsWith('switch') ? store.selectAccount(42) : action.endsWith('logout') ? store.logout() : store.login();
     await flush();
     const committedEarly = transitionStarted;
     release();
     await scheduling;
-    assert.equal(await changing, true);
+    assert.equal(await changing, !fails);
     assert.equal(committedEarly, false);
     assert.equal(pending.size, 0);
-    assert.deepEqual([...presented], ['school-attendance:41:old']);
+    assert.deepEqual([...presented], ['school-exam:41:old:60', 'school-attendance:41:old']);
+    api.scheduleNotificationAsync = async item => { pending.set(item.identifier, item); };
+    await examNotifications.syncExamReminders(store.getSnapshot);
+    assert.deepEqual([...presented], fails ? ['school-exam:41:old:60', 'school-attendance:41:old'] : ['school-attendance:41:old']);
+    assert.equal(pending.size, fails ? settings.examOffsets.length : 0);
   });
 }
 
@@ -1026,6 +1032,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   const now = monday(7);
   const row = { ...lesson('course', '08:00', '09:40'), KCMC: '合成课程', JASMC: '101', JSXM: '教师甲', ZCMC: '9-10周' };
   const pending = new Map();
+  const delivered = new Set(['school-class:41:delivered']);
   const other = { identifier: 'school-exam:41:x', content: { data: {} } };
   pending.set(other.identifier, other);
   const api = {
@@ -1035,7 +1042,8 @@ test('class reminders schedule each future arrangement across weeks and reconcil
     getAllScheduledNotificationsAsync: async () => [...pending.values()],
     scheduleNotificationAsync: async item => { pending.set(item.identifier, item); },
     cancelScheduledNotificationAsync: async id => { pending.delete(id); },
-    getPresentedNotificationsAsync: async () => [], dismissNotificationAsync: async () => {},
+    getPresentedNotificationsAsync: async () => [...delivered].map(identifier => ({ request: { identifier, content: { data: { accountId: 41 } } } })),
+    dismissNotificationAsync: async id => { delivered.delete(id); },
   };
   const notifications = load('../src/class-notifications.ts', {
     'react-native': { Platform: { OS: 'android' } }, 'expo-notifications': api,
@@ -1063,7 +1071,13 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   snapshot = { ...snapshot, loggingIn: true };
   await sync();
   assert.deepEqual(notices().map(item => item.identifier), previous.map(item => item.identifier), 'an account operation does not cancel the current plan in advance');
+  await notifications.clearClassReminders();
+  assert.equal(notices().length, 0);
+  assert.equal(delivered.size, 1, 'account staging pauses schedules and retains active progress');
   snapshot = { ...snapshot, loggingIn: false };
+  await sync();
+  assert.deepEqual(notices().map(item => item.identifier), previous.map(item => item.identifier));
+  assert.equal(delivered.size, 1);
   snapshot = { ...snapshot, classReminderMinutes: 45 };
   await sync();
   assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 15), monday(13, 15), monday(7, 15) + 604800000]);
@@ -1071,6 +1085,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   snapshot = { ...snapshot, account: { lntId: 42 } };
   await sync();
   assert.ok(notices().every(item => item.content.data.accountId === 42));
+  assert.equal(delivered.size, 0, 'old delivered progress is dismissed after account selection commits');
   snapshot = { ...snapshot, classReminders: false };
   assert.equal(await sync(), true);
   assert.equal(notices().length, 0);

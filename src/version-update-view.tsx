@@ -31,11 +31,16 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
   return <UpdateContext.Provider value={() => { void checks.manual(); }}>{children}</UpdateContext.Provider>;
 }
 
-export function VersionUpdateSettings({ automatic, onAutomaticChange }: { automatic?: boolean; onAutomaticChange?: (enabled: boolean) => void }) {
+export function VersionUpdateSettings({ automatic, onAutomaticChange, preview = false }: { automatic?: boolean; onAutomaticChange?: (enabled: boolean) => void; preview?: boolean }) {
   const check = useContext(UpdateContext);
-  if (!check || Platform.OS !== 'android') return null;
+  if (!check || (!preview && Platform.OS !== 'android')) return null;
+  const checkUpdate = preview ? () => {
+    const message = '请在正式版检查更新';
+    if (Platform.OS === 'web') globalThis.alert(message);
+    else Alert.alert(message);
+  } : check;
   return <RowGroup>
     {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} trackColor={{ false: '#ded6e4', true: '#b09cbf' }} />} />}
-    <SettingRow icon="cloud-download-outline" title="检查更新" value={Constants.expoConfig?.version} last onPress={check} />
+    <SettingRow icon="cloud-download-outline" title="检查更新" value={Constants.expoConfig?.version} last onPress={checkUpdate} />
   </RowGroup>;
 }

@@ -2630,6 +2630,19 @@ test('history page entry, toolbar and pull context refresh history independently
   const tree = app.pageTree(screen), button = app.find(tree, props => props?.label === '刷新历史签到');
   assert.ok(button); f.calls.length = 0; button.props.onPress(); await tick();
   assert.equal(f.calls.length, 1); assert.match(f.calls[0].url, /rollcalls/);
+  assert.equal(app.render().historySyncResult, 'success');
+  assert.equal(app.todoClock.timer.delay, 1000);
+  app.todoClock.timer.callback();
+  assert.equal(app.render().historySyncResult, null);
+  const savedHandler = f.handler;
+  f.handler = async url => url.includes('/rollcalls') ? response(url, {}, 500) : savedHandler(url);
+  button.props.onPress(); await tick();
+  const failed = app.render();
+  assert.equal(failed.historySyncResult, null);
+  assert.match(failed.data.historyMessage, /历史签到读取失败/);
+  f.handler = savedHandler;
+  button.props.onPress(); await tick();
+  assert.equal(app.render().historySyncResult, 'success');
   const scroll = app.find(tree, props => props?.value?.refresh);
   assert.ok(scroll, 'pull-to-refresh receives the same history-specific action');
   const priorPulses = app.pulses;
@@ -2674,6 +2687,16 @@ test('the settings page writes the global automatic update preference before reo
   assert.equal(setting().automatic, false);
   const reopened = fixture(f.files); await reopened.learning.restore();
   assert.equal(reopened.learning.getSnapshot().autoCheckUpdates, false);
+  for (const platform of ['web', 'android']) {
+    const previewFixture = fixture();
+    const preview = pages(previewFixture, true, true, null, platform); preview.render();
+    const previewSetting = () => preview.find(preview.about(), props => typeof props?.onAutomaticChange === 'function').props;
+    assert.equal(previewSetting().preview, true);
+    assert.equal(previewSetting().automatic, true);
+    previewSetting().onAutomaticChange(false); await tick(); preview.render();
+    assert.equal(previewSetting().automatic, false);
+    assert.equal(previewFixture.files.size, 0);
+  }
 });
 
 

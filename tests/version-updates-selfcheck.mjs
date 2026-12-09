@@ -107,10 +107,11 @@ try {
   const alerts = [], opened = [];
   let feedbackCount = 0;
   const automaticChanges = [];
+  let manualChecks = 0;
   const modules = {
     react: {
       createContext: () => ({ Provider: 'UpdateContext' }),
-      useContext: () => () => {},
+      useContext: () => () => { manualChecks++; },
       useState: initialize => [initialize()],
       useEffect: effect => effect(),
     },
@@ -133,11 +134,20 @@ try {
   const source = ts.transpileModule(readFileSync(new URL('../src/version-update-view.tsx', import.meta.url), 'utf8'), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  runInNewContext(source, { exports, require: name => modules[name] });
+  runInNewContext(source, { exports, require: name => modules[name], alert: message => alerts.push([message]) });
   const settings = exports.VersionUpdateSettings({ automatic: true, onAutomaticChange: enabled => automaticChanges.push(enabled) });
   settings.props.children[0].props.trailing.props.onValueChange(false);
   assert.deepEqual(automaticChanges, [false]);
   assert.equal(feedbackCount, 1);
+  settings.props.children[1].props.onPress();
+  assert.equal(manualChecks, 1);
+  modules['react-native'].Platform.OS = 'web';
+  const previewSettings = exports.VersionUpdateSettings({ automatic: false, onAutomaticChange: enabled => automaticChanges.push(enabled), preview: true });
+  assert.equal(previewSettings.props.children[0].props.trailing.props.value, false);
+  previewSettings.props.children[1].props.onPress();
+  assert.equal(alerts.at(-1)[0], '请在正式版检查更新');
+  assert.equal(manualChecks, 1);
+  modules['react-native'].Platform.OS = 'android';
   const provider = exports.VersionUpdateProvider({ automatic: false, children: null });
   const manual = async () => {
     provider.props.value();
