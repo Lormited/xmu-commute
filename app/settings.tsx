@@ -12,7 +12,7 @@ export default function Settings() {
   const [changingReminder, setChangingReminder] = useState(false);
   const [reminderError, setReminderError] = useState(false);
   const [changingExam, setChangingExam] = useState(false);
-  const [examPermissionError, setExamPermissionError] = useState(false);
+  const [examRetry, setExamRetry] = useState<boolean | null>(null);
   async function toggleReminder(enabled: boolean) {
     if (changingReminder) return;
     setChangingReminder(true);
@@ -20,10 +20,11 @@ export default function Settings() {
     setChangingReminder(false);
   }
   async function toggleExam(enabled: boolean) {
+    if (changingExam) return;
     setChangingExam(true);
-    setExamPermissionError(false);
+    setExamRetry(null);
     const updated = await changeExamReminders(enabled);
-    if (enabled && real) setExamPermissionError(!updated);
+    setExamRetry(updated ? null : enabled);
     setChangingExam(false);
   }
   return <DetailScreen title="设置">
@@ -43,7 +44,7 @@ export default function Settings() {
       <ClassReminderSettingsRows />
     </RowGroup>
     {real && reminderError && <Note tone="warning">提醒设置未能更新。请检查系统通知权限后重试。</Note>}
-    {real && data.examReminders && examPermissionError && <Note tone="warning">请在系统设置中允许厦课发送考试提醒。</Note>}
+    {examRetry !== null && <Note tone="warning" action="重试" onPress={() => void toggleExam(examRetry)}>考试提醒设置未能更新或通知权限未允许，请重试。</Note>}
     {asking && <View style={s.detailBox}><Text style={s.rowLabel}>允许提醒？</Text><Text style={s.body}>模拟权限，不开启真实通知。</Text><Button label="允许（演示）" onPress={() => { dispatch({ type: 'permission', value: 'granted' }); setAsking(false); }} /><Button secondary label="暂不允许" onPress={() => { dispatch({ type: 'permission', value: 'denied' }); setAsking(false); }} /></View>}
     {state.notificationPermission === 'denied' && !asking && <Note tone="warning" action="重新允许" onPress={() => setAsking(true)}>模拟通知权限未允许</Note>}
     <RowGroup>

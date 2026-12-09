@@ -130,3 +130,25 @@ test('exam reminder defaults and migration keep the selected offsets independent
   assert.equal(disabled.examReminders, false);
   assert.deepEqual(settingsFrom({ ...disabled, examReminders: true }).examOffsets, [15, 30]);
 });
+
+test('removing an inactive account preserves current scheduled reminders', async () => {
+  const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
+  const other = { ...account, lntId: 42 };
+  const settings = defaultSettings();
+  let accounts = [account, other], current = account, cleared = 0;
+  const state = () => ({ account: current, selected: current, accounts, settings, learning: null });
+  const store = createLearning({
+    load: async () => state(),
+    remove: async ids => {
+      accounts = accounts.filter(item => !ids.includes(item.lntId));
+      if (ids.includes(current.lntId)) current = accounts[0] ?? null;
+      return state();
+    },
+  }, Date.now, () => false, async () => {}, async () => { cleared++; });
+  await store.restore();
+  assert.equal(await store.logout([42]), true);
+  assert.equal(cleared, 0);
+  assert.equal(store.getSnapshot().account.lntId, 41);
+  assert.equal(await store.logout([41]), true);
+  assert.equal(cleared, 1);
+});

@@ -2,37 +2,20 @@ import { Platform } from 'react-native';
 import { examReminderPlan, examRevision, reconcileExamSchedules } from './exams';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
+import { createScheduledReminderQueue } from './scheduled-reminder-queue';
 
 const channelId = 'school-exam';
-let pending = Promise.resolve();
-
-function serialize<T>(work: () => Promise<T>): Promise<T> {
-  const task = pending.then(work);
-  pending = task.then(() => {}, () => {});
-  return task;
-}
-
-export function clearExamReminders() {
-  if (Platform.OS !== 'android') return Promise.resolve();
-  return serialize(async () => {
-    const api = await import('expo-notifications');
-    for (const item of await api.getAllScheduledNotificationsAsync()) {
-      if (item.identifier.startsWith('school-exam:')) await api.cancelScheduledNotificationAsync(item.identifier);
-    }
-    for (const item of await api.getPresentedNotificationsAsync()) {
-      if (item.request.identifier.startsWith('school-exam:')) await api.dismissNotificationAsync(item.request.identifier);
-    }
-  });
-}
+const { serialize, clear: clearExamReminders } = createScheduledReminderQueue(channelId);
+export { clearExamReminders };
 
 export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
   return serialize(async () => {
     const api = await import('expo-notifications');
     const snapshot = getSnapshot();
-    if (!snapshot.ready || snapshot.metadataRestoreFailed) return false;
-    const { account, exams, examReminders, examOffsets, loggingIn } = snapshot;
-    const accountId = loggingIn ? null : account?.lntId ?? null;
+    if (!snapshot.ready || snapshot.metadataRestoreFailed || snapshot.loggingIn) return false;
+    const { account, exams, examReminders, examOffsets } = snapshot;
+    const accountId = account?.lntId ?? null;
     const plan = examReminderPlan(accountId, exams?.rows ?? [], examReminders ? examOffsets : [], Date.now());
     if (examReminders) await api.setNotificationChannelAsync(channelId, {
       name: '考试提醒', importance: api.AndroidImportance.HIGH, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
@@ -62,6 +45,6 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
       const { identifier, content: { data } } = item.request;
       if (identifier.startsWith('school-exam:') && data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
     }
-    return !!permitted;
+    return !examReminders || !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });
 }

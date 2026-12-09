@@ -14,10 +14,6 @@ function showAvailableUpdate(release: AvailableUpdate) {
   ], { cancelable: true });
 }
 
-export function simulateAvailableUpdate() {
-  showAvailableUpdate({ version: '9.9.9', url: 'https://github.com/Lormited/xmu-commute/releases' });
-}
-
 export function VersionUpdateProvider({ automatic, children }: { automatic: boolean | undefined; children: ReactNode }) {
   const [checks] = useState(() => createVersionUpdateChecks(
     () => checkLatestRelease(Constants.expoConfig?.version ?? ''),

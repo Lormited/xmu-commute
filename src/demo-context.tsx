@@ -19,7 +19,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const demoAttendanceClosing = useRef(false);
   const real = Platform.OS === 'android' && (!__DEV__ || process.env.EXPO_PUBLIC_PREVIEW !== '1');
   const learning = schoolLearning;
-  const data = useSyncExternalStore(learning.subscribe, learning.getSnapshot, learning.getSnapshot);
+  const schoolData = useSyncExternalStore(learning.subscribe, learning.getSnapshot, learning.getSnapshot);
+  const { examReminders, examOffsets, classReminders, classReminderMinutes, autoCheckUpdates } = preview;
+  const data = real ? schoolData : { ...schoolData, examReminders, examOffsets, classReminders, classReminderMinutes, autoCheckUpdates };
   const now = useMemo(() => data.homeRefreshAt ?? new Date(), [data.homeRefreshAt]);
   useEffect(() => {
     if (!real || !schoolRemindersAvailable || !data.ready) return;
@@ -40,11 +42,14 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
   }
+  const setSettings: Demo['setSettings'] = async change => {
+    if (real) return learning.setSettings(change);
+    previewDispatch({ type: 'settings', change });
+    return true;
+  };
   async function changeExamReminders(enabled: boolean) {
-    if (!await learning.setSettings({ examReminders: enabled })) return false;
-    if (!real) return true;
-    const permitted = await syncExamReminders(enabled);
-    return !enabled || permitted;
+    if (!await setSettings({ examReminders: enabled })) return false;
+    return !real || await syncExamReminders(enabled);
   }
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
   const { courses, schedule } = data;
@@ -57,7 +62,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     courseArrangements: id => preview.load === 'empty' ? [] : demoCourseArrangements(id, preview.longText),
   }, [real, courses, schedule, timetableDay, preview.load, preview.longText]);
   const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : timetable.currentWeek;
-  const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: [], refreshSchedule: data.refreshSchedule, reminders: data.reminders, showWeekends: data.showWeekends, listStyle: data.listStyle, courseStyle: data.courseStyle, accountCardStyle: data.accountCardStyle, conflictStyle: data.conflictStyle, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;
+  const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: [], refreshSchedule: data.refreshSchedule, reminders: data.reminders, examReminders: data.examReminders, examOffsets: data.examOffsets, classReminders: data.classReminders, classReminderMinutes: data.classReminderMinutes, autoCheckUpdates: data.autoCheckUpdates, showWeekends: data.showWeekends, listStyle: data.listStyle, courseStyle: data.courseStyle, accountCardStyle: data.accountCardStyle, conflictStyle: data.conflictStyle, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;
   const dispatch = useCallback<Dispatch<DemoEvent>>(event => {
     if (real && event.type === 'week') {
       if (data.schedule) setSelectedWeek({ term: data.schedule.jwTermCode, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, event.week)) });
@@ -145,7 +150,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: real ? data.refreshing : refreshing,
     syncResult: real && data.message ? 'offline' : syncResult, reducedMotion, timetable, real, data, todayDate: now, todos,
     demoRollcall: preview.rollcalls.at(-1), demoAttendance: preview.attendance, demoPendingAttendance: preview.pendingAttendance, login, logout,
-    schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings: learning.setSettings, selectAccount, submitNumber: learning.submitNumber,
+    schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings, selectAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;
 }
 export function useDemo() {

@@ -2,37 +2,20 @@ import { Platform } from 'react-native';
 import { classReminderPlan } from './schedule';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
+import { createScheduledReminderQueue } from './scheduled-reminder-queue';
 
 const channelId = 'school-class';
-let pending = Promise.resolve();
-
-function serialize<T>(work: () => Promise<T>): Promise<T> {
-  const task = pending.then(work);
-  pending = task.then(() => {}, () => {});
-  return task;
-}
-
-export function clearClassReminders() {
-  if (Platform.OS !== 'android') return Promise.resolve();
-  return serialize(async () => {
-    const api = await import('expo-notifications');
-    for (const item of await api.getAllScheduledNotificationsAsync()) {
-      if (item.identifier.startsWith(channelId + ':')) await api.cancelScheduledNotificationAsync(item.identifier);
-    }
-    for (const item of await api.getPresentedNotificationsAsync()) {
-      if (item.request.identifier.startsWith(channelId + ':')) await api.dismissNotificationAsync(item.request.identifier);
-    }
-  });
-}
+const { serialize, clear: clearClassReminders } = createScheduledReminderQueue(channelId);
+export { clearClassReminders };
 
 export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
   return serialize(async () => {
     const api = await import('expo-notifications');
     const snapshot = getSnapshot();
-    if (!snapshot.ready || snapshot.metadataRestoreFailed) return false;
-    const { account, schedule, classReminders, classReminderMinutes, loggingIn } = snapshot;
-    const accountId = loggingIn ? null : account?.lntId ?? null;
+    if (!snapshot.ready || snapshot.metadataRestoreFailed || snapshot.loggingIn) return false;
+    const { account, schedule, classReminders, classReminderMinutes } = snapshot;
+    const accountId = account?.lntId ?? null;
     const plan = classReminderPlan(classReminders ? accountId : null, schedule, classReminderMinutes, Date.now());
     if (classReminders) await api.setNotificationChannelAsync(channelId, {
       name: '课前提醒', importance: api.AndroidImportance.HIGH, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
