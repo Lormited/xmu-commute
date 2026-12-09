@@ -40,13 +40,23 @@ class SchoolNotificationsService : NotificationsService() {
 
   override fun onScheduleNotification(context: Context, intent: Intent) {
     val request = intent.getParcelableExtra<NotificationRequest>(NotificationsService.NOTIFICATION_REQUEST_KEY)
-    if (request != null && SchoolNotificationPresentation.hasDeliveredClass(context, request.identifier)) return
+    if (request != null && isSchoolReminder(request.identifier)) {
+      if (SchoolNotificationPresentation.hasDeliveredClass(context, request.identifier)) return
+      val at = request.content.body?.optLong("at") ?: 0L
+      val now = System.currentTimeMillis()
+      if (at > 0L && at <= now) {
+        // Replace a delayed request only while the original alarm is still pending.
+        val pending = getSchedulingDelegate(context).getScheduledNotification(request.identifier)
+        if (pending?.content?.body?.optLong("at") == at) postScheduled(context, request, now)
+        return
+      }
+    }
     super.onScheduleNotification(context, intent)
   }
 
   override fun onNotificationTriggered(context: Context, intent: Intent) {
     val tag = intent.getStringExtra(NotificationsService.IDENTIFIER_KEY)
-    if (tag == null || !(tag.startsWith("school-exam:") || tag.startsWith("school-class:"))) {
+    if (tag == null || !isSchoolReminder(tag)) {
       super.onNotificationTriggered(context, intent)
       return
     }
@@ -54,20 +64,36 @@ class SchoolNotificationsService : NotificationsService() {
     // Expo's schedule removal and dismissal, without a second asynchronous receive broadcast.
     val scheduler = getSchedulingDelegate(context)
     val request = scheduler.getScheduledNotification(tag) ?: return
-    val data = request.content.body
     val now = System.currentTimeMillis()
-    if ((data?.optLong("at") ?: 0L) > now) return
+    if ((request.content.body?.optLong("at") ?: 0L) > now) return
+    postScheduled(context, request, now)
+  }
+
+  private fun isSchoolReminder(tag: String) = tag.startsWith("school-exam:") || tag.startsWith("school-class:")
+
+  private fun postScheduled(context: Context, request: NotificationRequest, now: Long) {
+    val tag = request.identifier
+    val data = request.content.body
+    val scheduler = getSchedulingDelegate(context)
     val classReminder = tag.startsWith("school-class:")
-    val startAt = data?.optLong("startAt") ?: 0L
-    if (classReminder && (startAt <= now || SchoolNotificationPresentation.hasDeliveredClass(context, tag))) {
+    // Existing exam alarms encode their selected offset in the identifier.
+    val startAt = data?.optLong("startAt")?.takeIf { it > 0 } ?: if (classReminder) 0L else
+      (data?.optLong("at") ?: 0L) + (tag.substringAfterLast(':').toLongOrNull() ?: 0L) * 60_000L
+    if (startAt <= now || (classReminder && SchoolNotificationPresentation.hasDeliveredClass(context, tag))) {
       scheduler.removeScheduledNotifications(listOf(tag))
       return
     }
-    val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
-    val notification = runBlocking {
-      SchoolNotificationPresentation.build(context, Notification(request), NotificationBehaviorRecord.ALLOW_ALL)
+    try {
+      val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+      val notification = runBlocking {
+        SchoolNotificationPresentation.build(context, Notification(request), NotificationBehaviorRecord.ALLOW_ALL)
+      }
+      manager.notify(tag, 0, notification)
+      RuntimeLog.append(context.filesDir, "notification", "success")
+    } catch (error: Exception) {
+      RuntimeLog.append(context.filesDir, "notification", "failed")
+      throw error
     }
-    manager.notify(tag, 0, notification)
     if (classReminder) SchoolNotificationPresentation.recordDeliveredClass(context, tag, startAt)
     scheduler.removeScheduledNotifications(listOf(tag))
   }

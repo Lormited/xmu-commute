@@ -28,19 +28,20 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
       },
       trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
     }]));
+    const replacements = new Set<string>();
     for (const item of await api.getAllScheduledNotificationsAsync()) {
       if (!item.identifier.startsWith(channelId + ':')) continue;
       const next = desired.get(item.identifier);
-      if (next && item.content.data?.at === next.content.data.at
-        && item.content.title === next.content.title && item.content.body === next.content.body
+      if (!next || item.content.data?.at !== next.content.data.at) await api.cancelScheduledNotificationAsync(item.identifier);
+      else if (item.content.title === next.content.title && item.content.body === next.content.body
         && "autoDismiss" in item.content && item.content.autoDismiss === false) desired.delete(item.identifier);
-      else await api.cancelScheduledNotificationAsync(item.identifier);
+      else replacements.add(item.identifier);
     }
     for (const item of desired.values()) {
       const latest = getSnapshot();
       if (!permitted || latest.account?.lntId !== accountId || !latest.classReminders
         || latest.classReminderMinutes !== classReminderMinutes || latest.schedule !== schedule) break;
-      if (item.trigger.date <= Date.now()) continue;
+      if (item.trigger.date <= Date.now() && !replacements.has(item.identifier)) continue;
       await api.scheduleNotificationAsync(item);
     }
     for (const item of await api.getPresentedNotificationsAsync()) {

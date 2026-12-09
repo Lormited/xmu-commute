@@ -21,16 +21,16 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
     const current = await api.getAllScheduledNotificationsAsync();
     await reconcileExamSchedules(plan, current.map(item => ({
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
-    })), api.cancelScheduledNotificationAsync, async item => {
+    })), api.cancelScheduledNotificationAsync, async (item, replace) => {
       const latest = getSnapshot();
-      if (!permitted || item.at <= Date.now() || latest.account?.lntId !== item.accountId ||
+      if (!permitted || (!replace && item.at <= Date.now()) || latest.account?.lntId !== item.accountId ||
         !latest.examReminders || !latest.examOffsets.includes(item.offset)) return;
       await api.scheduleNotificationAsync({
         identifier: item.identifier,
         content: {
           title: item.exam.course, body: item.exam.date + ' ' + item.exam.time + ' · ' + (item.exam.room || '地点待定'),
           autoDismiss: false,
-          data: { source: 'school-exam', accountId: item.accountId, at: item.at, revision: examRevision(item.exam) },
+          data: { source: 'school-exam', accountId: item.accountId, at: item.at, startAt: item.exam.startAt, revision: examRevision(item.exam) },
         },
         trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
       });
