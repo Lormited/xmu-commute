@@ -1067,6 +1067,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   snapshot = { ...snapshot, classReminderMinutes: 45 };
   await sync();
   assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 15), monday(13, 15), monday(7, 15) + 604800000]);
+  assert.deepEqual(notices().map(item => item.identifier), previous.map(item => item.identifier), "changing lead time keeps the occurrence identity");
   snapshot = { ...snapshot, account: { lntId: 42 } };
   await sync();
   assert.ok(notices().every(item => item.content.data.accountId === 42));
