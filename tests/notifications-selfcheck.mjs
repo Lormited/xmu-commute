@@ -704,6 +704,22 @@ test('a cold sync dismisses only presented attendance notifications from other a
   assert.equal(fixture.dismissed.length, 2);
 });
 
+test('unreadable account metadata preserves attendance notifications until ownership is restored', async () => {
+  const fixture = schoolFixture();
+  fixture.presented.push({ request: { identifier: 'school-attendance:41:81', content: { data: { source: 'school', accountId: 41, rollcallId: '81' } } } });
+  const loadLearning = fixture.loadLearning;
+  fixture.loadLearning = async () => { throw Error('CACHE_STORAGE'); };
+  assert.equal(await fixture.schoolLearning.restore(), false);
+  assert.equal(fixture.schoolLearning.getSnapshot().metadataRestoreFailed, true);
+  await fixture.syncSchoolReminders();
+  assert.deepEqual(fixture.dismissed, []);
+  fixture.loadLearning = loadLearning;
+  assert.equal(await fixture.schoolLearning.restore(), true);
+  await fixture.syncSchoolReminders();
+  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
+  assert.deepEqual(fixture.dismissed, []);
+});
+
 test('a failed disable write leaves the running Job and enabled setting intact', async () => {
   const fixture = schoolFixture();
   await fixture.schoolLearning.restore();

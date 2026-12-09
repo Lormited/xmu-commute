@@ -547,30 +547,34 @@ async function answerRollcall(rollcallId: string, kind: 'number' | 'qr' | 'locat
   check(version);
   return receipt(response.httpStatus, body);
 }
+async function restoreCache(data: LocalCache, version: number) {
+  check(version);
+  let reminderCleanupFailed = false;
+  try { await clearUnownedReminderData(data.accounts.map(entry => entry.account)); }
+  catch (error) {
+    reminderCleanupFailed = true;
+    void logRuntime('cache-clear', 'failed', error);
+  }
+  check(version);
+  const entry = selectedEntry(data);
+  const session = entry?.session;
+  if (!restored && !authenticating) {
+    if (session && entry?.learning) {
+      try { active = { account: session.account, jar: schoolJarFrom(session.cookies) }; }
+      catch { sessionFailure = 'COOKIE_STORAGE'; }
+    }
+    restored = true;
+  }
+  return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: entry?.account.lntId === active?.account.lntId ? active?.account ?? null : null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
+}
+
 export const schoolDevice: SchoolDevice = {
   async load() {
     if (logoutMarker().exists || mustClear) await clear();
     const version = generation;
     await persistence;
-    const data = await readCache();
-    check(version);
-    let reminderCleanupFailed = false;
-    try { await clearUnownedReminderData(data.accounts.map(entry => entry.account)); }
-    catch (error) {
-      reminderCleanupFailed = true;
-      void logRuntime('cache-clear', 'failed', error);
-    }
-    check(version);
-    const entry = selectedEntry(data);
-    const session = entry?.session;
-    if (!restored && !authenticating) {
-      if (session && entry?.learning) {
-        try { active = { account: session.account, jar: schoolJarFrom(session.cookies) }; }
-        catch { sessionFailure = 'COOKIE_STORAGE'; }
-      }
-      restored = true;
-    }
-    return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: entry?.account.lntId === active?.account.lntId ? active?.account ?? null : null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
+    return restoreCache(await readCache(), version);
+
   },
   async readExams(account, currentTerm) {
     const version = generation;
@@ -635,8 +639,8 @@ export const schoolDevice: SchoolDevice = {
     const version = generation;
     await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
-    await persistCache(previous => ({ ...previous, pending: undefined }), version);
-    return schoolDevice.load();
+    const saved = await persistCache(previous => ({ ...previous, pending: undefined }), version);
+    return restoreCache(saved, version);
   },
   async saveSettings(patch) {
     const saved = await persistCache(previous => ({ ...previous, settings: settingsFrom({ ...previous.settings, ...patch }) }), generation);
@@ -648,12 +652,12 @@ export const schoolDevice: SchoolDevice = {
     await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
     const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
     if (!await cookies.clearAllStores()) throw fail('COOKIE_STORAGE');
-    await persistCache(previous => {
+    const saved = await persistCache(previous => {
       if (!previous.accounts.some(entry => entry.account.lntId === id)) throw fail('AUTH_REQUIRED');
       return { ...previous, pending: undefined, selectedId: id };
     }, version);
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
-    return schoolDevice.load();
+    return restoreCache(saved, version);
   },
   async remove(ids) {
     const browserClosed = stopSession();
@@ -666,13 +670,13 @@ export const schoolDevice: SchoolDevice = {
       const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
       if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
     }
-    await persistCache(cache => {
+    const saved = await persistCache(cache => {
       const accounts = cache.accounts.filter(entry => !ids.includes(entry.account.lntId));
       return { ...cache, pending: undefined, accounts,
         selectedId: removingSelected ? accounts[0]?.account.lntId ?? null : cache.selectedId };
     }, version);
     if (removingSelected) { active = null; restored = false; sessionFailure = 'AUTH_REQUIRED'; }
-    return schoolDevice.load();
+    return restoreCache(saved, version);
   },
   clear: () => trackRuntime('cache-clear', clear), read,
   async answerNumber(rollcallId, numberCode, account) {

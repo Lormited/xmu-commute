@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import expo.modules.notifications.notifications.model.Notification
 import expo.modules.notifications.notifications.model.NotificationBehaviorRecord
@@ -14,6 +15,7 @@ import expo.modules.notifications.notifications.model.NotificationRequest
 import expo.modules.notifications.notifications.presentation.builders.ExpoNotificationBuilder
 import expo.modules.notifications.service.NotificationsService
 import expo.modules.notifications.service.delegates.SharedPreferencesNotificationCategoriesStore
+import expo.modules.notifications.service.delegates.SharedPreferencesNotificationsStore
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -44,12 +46,14 @@ class SchoolNotificationsService : NotificationsService() {
       if (SchoolNotificationPresentation.hasDeliveredClass(context, request.identifier)) return
       val at = request.content.body?.optLong("at") ?: 0L
       val now = System.currentTimeMillis()
-      if (at > 0L && at <= now) {
-        // Replace a delayed request only while the original alarm is still pending.
-        val pending = getSchedulingDelegate(context).getScheduledNotification(request.identifier)
-        if (pending?.content?.body?.optLong("at") == at) postScheduled(context, request, now)
+      val pending = getSchedulingDelegate(context).getScheduledNotification(request.identifier)
+      if (at > 0L && pending?.content?.body?.optLong("at") == at) {
+        // Preserve the existing alarm when only its stored notification content changes.
+        if (at <= now) postScheduled(context, request, now)
+        else SharedPreferencesNotificationsStore(context).saveNotificationRequest(request)
         return
       }
+      if (at > 0L && at <= now) return
     }
     super.onScheduleNotification(context, intent)
   }
@@ -79,23 +83,24 @@ class SchoolNotificationsService : NotificationsService() {
     // Existing exam alarms encode their selected offset in the identifier.
     val startAt = data?.optLong("startAt")?.takeIf { it > 0 } ?: if (classReminder) 0L else
       (data?.optLong("at") ?: 0L) + (tag.substringAfterLast(':').toLongOrNull() ?: 0L) * 60_000L
-    if (startAt <= now || (classReminder && SchoolNotificationPresentation.hasDeliveredClass(context, tag))) {
-      scheduler.removeScheduledNotifications(listOf(tag))
-      return
-    }
+    val started = SystemClock.elapsedRealtime()
     try {
+      if (startAt <= now || (classReminder && SchoolNotificationPresentation.hasDeliveredClass(context, tag))) {
+        scheduler.removeScheduledNotifications(listOf(tag))
+        return
+      }
       val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
       val notification = runBlocking {
         SchoolNotificationPresentation.build(context, Notification(request), NotificationBehaviorRecord.ALLOW_ALL)
       }
       manager.notify(tag, 0, notification)
-      RuntimeLog.append(context.filesDir, "notification", "success")
+      if (classReminder) SchoolNotificationPresentation.recordDeliveredClass(context, tag, startAt)
+      scheduler.removeScheduledNotifications(listOf(tag))
+      RuntimeLog.append(context.filesDir, "notification", "success", SystemClock.elapsedRealtime() - started)
     } catch (error: Exception) {
-      RuntimeLog.append(context.filesDir, "notification", "failed")
+      RuntimeLog.append(context.filesDir, "notification", "failed", SystemClock.elapsedRealtime() - started)
       throw error
     }
-    if (classReminder) SchoolNotificationPresentation.recordDeliveredClass(context, tag, startAt)
-    scheduler.removeScheduledNotifications(listOf(tag))
   }
 
   override fun onDismissNotifications(context: Context, intent: Intent) {
