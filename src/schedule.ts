@@ -226,25 +226,24 @@ export function classReminderPlan(accountId: number | null, schedule: SchoolSche
       else days.set(key, [occurrence]);
     }
   }
-  const blocks: { row: SchoolScheduleRow; startAt: number; endAt: number; endSection: number; rooms: string[]; teachers: string[] }[] = [];
+  const blocks: { row: SchoolScheduleRow; startAt: number; endAt: number; endSection: number; rooms: string[] }[] = [];
   for (const occurrences of days.values()) {
     occurrences.sort((a, b) => a.startAt - b.startAt || a.row.KSJCDM - b.row.KSJCDM);
     let block: typeof blocks[number] | undefined;
     for (const { row, startAt, endAt } of occurrences) {
       // Adjacent sections can include a normal break, while separate morning/afternoon/evening lessons have longer gaps.
       if (!block || row.KSJCDM > block.endSection + 1 || startAt - block.endAt > 30 * 60000) {
-        block = { row, startAt, endAt, endSection: row.JSJCDM, rooms: [], teachers: [] };
+        block = { row, startAt, endAt, endSection: row.JSJCDM, rooms: [] };
         blocks.push(block);
       } else {
         block.endAt = Math.max(block.endAt, endAt);
         block.endSection = Math.max(block.endSection, row.JSJCDM);
       }
       if (row.JASMC && !block.rooms.includes(row.JASMC)) block.rooms.push(row.JASMC);
-      if (row.JSXM && !block.teachers.includes(row.JSXM)) block.teachers.push(row.JSXM);
     }
   }
-  return blocks.map(({ row, startAt, endAt, endSection, rooms, teachers }) => ({
+  return blocks.map(({ row, startAt, endAt, endSection, rooms }) => ({
     identifier: 'school-class:' + JSON.stringify([accountId, schedule.jwTermCode, row.BJDM, startAt, endAt, row.KSJCDM, endSection, row.JCFADM]),
-    accountId, startAt, at: startAt - minutes * 60000, course: row.KCMC, time: row.KSSJ, rooms, teachers,
+    accountId, startAt, at: startAt - minutes * 60000, course: row.KCMC, time: row.KSSJ, rooms,
   })).filter(item => item.startAt > now).sort((a, b) => a.at - b.at);
 }

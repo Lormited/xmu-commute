@@ -19,10 +19,14 @@ export function NotificationBridge() {
       void api.getAllScheduledNotificationsAsync().then(items => Promise.all(items.filter(item => item.identifier.startsWith('school-attendance:')).map(item => api.cancelScheduledNotificationAsync(item.identifier)))).catch(error => { void logRuntime('notification', 'failed', error); });
       const seen = new Set<string>();
       function handle(response: NotificationResponse | null) {
-        if (!active || response?.actionIdentifier !== api.DEFAULT_ACTION_IDENTIFIER) return;
+        if (!active || !response) return;
         const { date, request: { identifier, content: { data } } } = response.notification;
-        const key = `${identifier}:${date}`;
-        if (seen.has(key)) return;
+        if (response.actionIdentifier !== api.DEFAULT_ACTION_IDENTIFIER &&
+          !(response.actionIdentifier === 'school-attendance-open' && data?.source === 'school')) return;
+        const key = `${identifier}:${date}:${response.actionIdentifier}`;
+        const sameResponse = (latest: NotificationResponse | null) => latest?.notification.request.identifier === identifier
+          && latest.notification.date === date && latest.actionIdentifier === response.actionIdentifier;
+        if (seen.has(key) && !sameResponse(api.getLastNotificationResponse())) return;
         seen.add(key);
         const { source, rollcallId, accountId } = data ?? {};
         try {
@@ -31,9 +35,10 @@ export function NotificationBridge() {
             router.push({ pathname: '/attendance', params: { id: rollcallId } });
           } else if (source === 'school-exam' && !snapshot.loggingIn && snapshot.account && accountId === snapshot.account.lntId) {
             router.push('/exams');
+          } else if (source === 'school-class') {
+            void api.dismissNotificationAsync(identifier).catch(error => { void logRuntime('notification', 'failed', error); });
           }
-          const latest = active ? api.getLastNotificationResponse()?.notification : undefined;
-          if (latest?.request.identifier === identifier && latest.date === date) {
+          if (active && sameResponse(api.getLastNotificationResponse())) {
             api.clearLastNotificationResponse();
           }
         } catch {}

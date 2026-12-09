@@ -30,7 +30,8 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
         content: {
           title: item.exam.course, body: item.exam.date + ' ' + item.exam.time + ' · ' + (item.exam.room || '地点待定'),
           autoDismiss: false,
-          data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.exam.startAt, revision: examRevision(item.exam) },
+          data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.exam.startAt,
+            room: item.exam.room, time: item.exam.time, revision: examRevision(item.exam) },
         },
         trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
       });

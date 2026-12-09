@@ -204,7 +204,6 @@ test('class reminders merge contiguous sections before excluding classes that ha
   const local = (hour, minute = 0) => Date.UTC(2026, 9, 26, hour - 8, minute);
   const plan = scheduleModule.classReminderPlan(42, current, 10, local(7));
   assert.deepEqual(plan.map(item => item.at), [local(7, 50), local(14, 20)]);
-  assert.deepEqual(new Set(plan[0].teachers), new Set(['张老师', '王老师', '李老师']));
   assert.deepEqual(scheduleModule.classReminderPlan(42, current, 10, local(7, 55)).map(item => item.at), [local(7, 50), local(14, 20)]);
   assert.deepEqual(scheduleModule.classReminderPlan(42, current, 10, local(8, 30)).map(item => item.at), [local(14, 20)]);
 });

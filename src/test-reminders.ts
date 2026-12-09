@@ -17,10 +17,11 @@ export async function sendTestReminder(kind: TestReminder) {
   const content = kind === 'attendance' ? {
     title: '测试签到课程', body: methodLabel.number, data: { source: 'school' },
   } : kind === 'exam' ? {
-    title: '测试考试科目', body: start.slice(0, 10) + ' ' + time + '—' + endTime + ' · 测试考场', data: { source: channelId },
+    title: '测试考试科目', body: start.slice(0, 10) + ' ' + time + '-' + endTime + ' · 测试考场',
+    data: { source: channelId, room: '测试考场', time: time + '-' + endTime },
   } : {
-    title: '测试课程', body: '测试课程 · ' + time + ' · 测试教室 · 测试教师',
-    data: { source: channelId, course: '测试课程', room: '测试教室', teacher: '测试教师' },
+    title: '测试课程', body: '测试教室 ' + time.replace(/^0(?=\d:)/, ''),
+    data: { source: channelId, room: '测试教室' },
   };
   await api.scheduleNotificationAsync({
     identifier: 'test-reminder:' + kind + ':' + at,

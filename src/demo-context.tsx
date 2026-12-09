@@ -3,7 +3,7 @@ import { AccessibilityInfo, AppState, Platform } from 'react-native';
 import { demoReducer, initialState, type DemoEvent, type DemoState } from './demo-state';
 import { TERM, courseFor, historyDate, periods, sessionsForWeek, weekDays, todoFixtures, type Todo } from './demo-data';
 import { createLearning, todoView, type GlobalSettings, type LearningSnapshot } from './learning';
-import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders } from './school-reminder-device';
+import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
 import { demoCourseArrangements, schoolScheduleView } from './schedule';
 
 type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; historyRefreshing: boolean; historySyncResult: Demo['syncResult']; reducedMotion: boolean;
@@ -48,15 +48,21 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!real || !data.ready) return;
     void syncExamReminders();
-    const subscription = AppState.addEventListener('change', status => { if (status === 'active') void syncExamReminders(); });
-    return () => subscription.remove();
   }, [real, data.ready, data.account?.lntId, data.loggingIn, data.exams]);
   useEffect(() => {
     if (!real || !data.ready) return;
     void syncClassReminders();
-    const subscription = AppState.addEventListener('change', status => { if (status === 'active') void syncClassReminders(); });
-    return () => subscription.remove();
   }, [real, data.ready, data.account?.lntId, data.loggingIn, data.schedule]);
+  useEffect(() => {
+    if (!real || !data.ready) return;
+    const subscription = AppState.addEventListener('change', status => {
+      if (status !== 'active') return;
+      void refreshAttendanceNotices();
+      void syncExamReminders();
+      void syncClassReminders();
+    });
+    return () => subscription.remove();
+  }, [real, data.ready]);
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
   }

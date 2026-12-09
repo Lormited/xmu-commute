@@ -23,6 +23,9 @@ class SchoolReminderJobModule : Module() {
 
     OnCreate { SchoolReminderJobService.stopListeners.add(stopListener) }
     OnDestroy { SchoolReminderJobService.stopListeners.remove(stopListener) }
+    OnActivityEntersForeground {
+      appContext.reactContext?.let { SchoolNotificationsService.dismissClassNotifications(it) }
+    }
 
     AsyncFunction("schedule") { at: Double ->
       SchoolReminderJobService.schedule(checkNotNull(appContext.reactContext), at)

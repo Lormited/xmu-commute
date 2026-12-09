@@ -1767,6 +1767,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     './schedule': schedule, './learning': learningViews, './school-device': f, './exam-notifications': { syncExamReminders: async () => true },
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
       stopSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
+      refreshAttendanceNotices: f.refreshAttendanceNotices ?? (async () => {}),
       setSchoolReminders: remindersEnabled?.set },
   }, { Date: TodoDate,
     setTimeout(callback, delay) {
@@ -2151,7 +2152,8 @@ test('account sheets fit content and keep scrolling bounded for different accoun
 test('notification settings show background permission guidance until the battery exemption is granted', async () => {
   const f = fixture();
   await f.learning.restore();
-  let opened = 0, syncs = 0;
+  let opened = 0, syncs = 0, attendanceChecks = 0;
+  f.refreshAttendanceNotices = async () => { attendanceChecks++; };
   f.openApplicationSettings = () => { opened++; };
   f.syncExamReminders = f.syncClassReminders = async () => { syncs++; return true; };
   const app = pages(f, false, true, { set: enabled => f.learning.setSettings({ reminders: enabled }) });
@@ -2180,13 +2182,14 @@ test('notification settings show background permission guidance until the batter
   assert.equal(setting().props.value, false);
   assert.ok(details());
   const reminderListeners = [...app.todoClock.listeners];
-  assert.equal(reminderListeners.length, 2);
+  assert.equal(reminderListeners.length, 1);
   const unfocus = app.focusSettings();
-  assert.equal(app.todoClock.listeners.size, 3);
+  assert.equal(app.todoClock.listeners.size, 2);
   f.batteryExempt = true;
   app.todoClock.emit('background');
   assert.ok(details());
   app.todoClock.emit('active');
+  assert.equal(attendanceChecks, 1);
   assert.equal(details(), undefined);
   setting().props.onValueChange(true);
   await tick(); app.render();
@@ -2199,7 +2202,8 @@ test('notification settings show background permission guidance until the batter
   assert.deepEqual([...app.todoClock.listeners], reminderListeners);
   const previousSyncs = syncs;
   app.todoClock.emit('active');
-  assert.equal(syncs, previousSyncs + 2, 'reminder listeners still run after leaving settings');
+  assert.equal(syncs, previousSyncs + 2, 'exam and class reminders still sync after leaving settings');
+  assert.equal(attendanceChecks, 3, 'foreground attendance checks share the reminder listener');
   f.batteryExempt = true;
   app.settings();
   const leave = app.focusSettings();

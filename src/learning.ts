@@ -283,7 +283,7 @@ function cacheFrom(value: unknown): SavedLearning | null {
 const reminderCleanupFailure = '账号提醒清理失败，请重试';
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
-export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}, settleReminderAccount = async (_accountId?: number | null) => {}) {
+export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = (_account: Account) => false, stopReminders = async (_accountId: number) => {}, settleReminderAccount = async (_accountId?: number | null) => {}) {
   const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, exams: null, examRefreshing: false, examMessage: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, message: null, metadataRestoreFailed: false, reminderCleanupFailed: false };
   let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
@@ -328,7 +328,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     if (state.message === attendanceSaveFailure) publish({ message: null });
   }
   function canNotifyRollcall(id: string) {
-    return !Object.hasOwn(state.attendance, id) && !Object.hasOwn(state.pendingAttendance, id) && !submissions.has(id);
+    return state.rollcalls.some(item => item.id === id)
+      && !Object.hasOwn(state.attendance, id) && !Object.hasOwn(state.pendingAttendance, id) && !submissions.has(id);
   }
   async function refreshPendingRollcalls(account: Account, signal: AbortSignal, valid: () => boolean) {
     const version = identity;
@@ -571,7 +572,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             await updateHistory(next.courses, state.schedule, state.term?.id === next.term?.id);
         })();
         const rollcallsRead = (async () => {
-          if (!fullBatch && pollingRollcalls()) return;
+          if (!fullBatch && pollingRollcalls(account)) return;
           const reading = { identity, accountId: account.lntId, at: now(), result: device.read('rollcalls', undefined, account).then(rollcallsFrom) };
           foregroundRollcalls = reading;
           try {

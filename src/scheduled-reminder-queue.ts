@@ -11,7 +11,7 @@ export const reminderChannels = {
 export async function prepareReminderChannel(api: Notifications, id: string, name: string, enabled: boolean, prompt: boolean) {
   if (!enabled) return false;
   await api.setNotificationChannelAsync(id, {
-    name, importance: api.AndroidImportance.HIGH, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
+    name, importance: api.AndroidImportance.DEFAULT, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
   });
   let permission = await api.getPermissionsAsync();
   if (prompt && !permission.granted) permission = await api.requestPermissionsAsync();

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import expo.modules.notifications.notifications.model.Notification
+import expo.modules.notifications.notifications.model.NotificationAction
 import expo.modules.notifications.notifications.model.NotificationBehaviorRecord
 import expo.modules.notifications.notifications.model.NotificationRequest
 import expo.modules.notifications.notifications.presentation.builders.ExpoNotificationBuilder
@@ -19,6 +20,10 @@ import expo.modules.notifications.service.delegates.SharedPreferencesNotificatio
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class SchoolNotificationsService : NotificationsService() {
   companion object {
@@ -26,6 +31,10 @@ class SchoolNotificationsService : NotificationsService() {
 
     fun retainClassReminderDeliveries(context: Context, owners: Set<Long>) = synchronized(notificationLock) {
       SchoolNotificationPresentation.retainClassReminderDeliveries(context, owners)
+    }
+
+    fun dismissClassNotifications(context: Context) = synchronized(notificationLock) {
+      SchoolNotificationPresentation.dismissClassNotifications(context)
     }
   }
 
@@ -95,12 +104,31 @@ class SchoolNotificationsService : NotificationsService() {
         return
       }
       val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+      // Offset identifiers belong to alarms; one visible notification belongs to the exam.
+      val examKey = if (scheduled && tag.startsWith("school-exam:")) tag.substringBeforeLast(':') else null
+      val displayTag = examKey?.replaceFirst("school-exam:", "school-exam:display:") ?: tag
+      val displayedRequest = if (displayTag == tag) request else NotificationRequest(displayTag, request.content, request.trigger)
       val notification = runBlocking {
-        SchoolNotificationPresentation.build(context, Notification(request), NotificationBehaviorRecord.ALLOW_ALL)
+        SchoolNotificationPresentation.build(context, Notification(displayedRequest), NotificationBehaviorRecord.ALLOW_ALL, startAt)
       }
-      manager.notify(tag, 0, notification)
+      manager.notify(displayTag, 0, notification)
       val recorded = !classReminder || SchoolNotificationPresentation.recordDeliveredClass(context, tag, startAt)
-      scheduler?.removeScheduledNotifications(listOf(tag))
+      if (scheduler != null) {
+        val obsolete = if (examKey == null) emptyList() else scheduler.getAllScheduledNotifications().filter {
+          it.identifier.substringBeforeLast(':') == examKey &&
+            (it.content.body?.optLong("at") ?: 0L) < (data?.optLong("at") ?: 0L)
+        }.map { it.identifier }
+        scheduler.removeScheduledNotifications(obsolete + tag)
+      }
+      if (examKey != null) {
+        // Clear notifications already displayed by older app versions under offset tags.
+        for (active in manager.activeNotifications) {
+          val previous = active.tag ?: continue
+          if (previous.substringBeforeLast(':') == examKey && previous.substringAfterLast(':').toLongOrNull() != null) {
+            manager.cancel(previous, active.id)
+          }
+        }
+      }
       RuntimeLog.append(context.filesDir, "notification", if (recorded) "success" else "failed",
         SystemClock.elapsedRealtime() - started, code = if (recorded) null else "REMINDER_STORAGE")
     } catch (error: Exception) {
@@ -171,7 +199,8 @@ internal object SchoolNotificationPresentation {
   suspend fun build(
     context: Context,
     notification: Notification,
-    behavior: NotificationBehaviorRecord?
+    behavior: NotificationBehaviorRecord?,
+    startAt: Long = notification.notificationRequest.content.body?.optLong("startAt") ?: 0L
   ): android.app.Notification {
     val original = ExpoNotificationBuilder(context, notification, SharedPreferencesNotificationCategoriesStore(context)).apply {
       setAllowedBehavior(behavior)
@@ -179,32 +208,75 @@ internal object SchoolNotificationPresentation {
     val request = notification.notificationRequest
     val content = request.content
     val data = content.body ?: return original
-    val capsule = when (data.optString("source")) {
-      "school", "school-exam" -> content.title.orEmpty()
-      "school-class" -> data.optString("room").ifBlank { "地点待定" }
+    val source = data.optString("source")
+    val (title, body, capsule) = when (source) {
+      "school" -> {
+        val method = content.text.orEmpty()
+        Triple("正在签到：${content.title.orEmpty()}", method, "正在$method")
+      }
+      "school-exam" -> {
+        // Older persisted requests contain the date, time range and room in their text.
+        val text = content.text.orEmpty()
+        val room = data.optString("room", text.substringAfter(" · ", "")).ifBlank { "地点待定" }
+        val time = data.optString("time", text.substringBefore(" · ").substringAfter(' ')).replace('—', '-')
+        val offset = (startAt - data.optLong("at")) / 60_000L
+        val lead = when (offset) {
+          1440L -> "1天"
+          60L -> "1小时"
+          else -> "${offset}分钟"
+        }
+        Triple("考试：${content.title.orEmpty()} $room", "${schoolTime(startAt, "M月d日")} $time", "${lead}后考试")
+      }
+      "school-class" -> {
+        val room = data.optString("room").ifBlank { "地点待定" }
+        Triple("下一节：${content.title.orEmpty()}", "$room ${schoolTime(startAt, "H:mm")}", room)
+      }
       else -> return original
     }
+    if (Build.VERSION.SDK_INT >= 26) {
+      val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+      val channel = manager.getNotificationChannel(original.channelId)
+      // Android permits lowering existing channels whose settings have not been changed by the user.
+      if (channel != null && channel.importance > NotificationManager.IMPORTANCE_DEFAULT) {
+        channel.importance = NotificationManager.IMPORTANCE_DEFAULT
+        manager.createNotificationChannel(channel)
+      }
+    }
     val builder = NotificationCompat.Builder(context, original)
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setSubText(null)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setShortCriticalText(capsule)
       .setRequestPromotedOngoing(true)
       // Older Android versions forbid swiping ongoing notifications.
       .setOngoing(Build.VERSION.SDK_INT >= 34)
-      .setOnlyAlertOnce(true)
+      .setColorized(false)
+      .setOnlyAlertOnce(source == "school-class")
+    val now = System.currentTimeMillis()
+    if (source != "school-class" && startAt > 0) builder.setTimeoutAfter((startAt - now).coerceAtLeast(1L))
 
-    if (data.optString("source") == "school-class") {
-      val at = data.optLong("at")
-      val startAt = data.optLong("startAt")
-      val now = System.currentTimeMillis()
-      builder.setContentTitle(data.optString("course", content.title.orEmpty()))
-      if (startAt > at && at > 0) {
-        applyProgress(builder, at, startAt, now)
-        builder.setDeleteIntent(classIntent(context, request.identifier, DISMISS_ACTION, PendingIntent.FLAG_UPDATE_CURRENT))
-        if (now < startAt) scheduleUpdate(context, request.identifier, startAt, now)
+    when (source) {
+      "school" -> {
+        val action = NotificationAction("school-attendance-open", "去签到", true)
+        builder.addAction(original.icon, action.title, NotificationsService.createNotificationResponseIntent(context, notification, action))
+      }
+      "school-class" -> {
+        val at = data.optLong("at")
+        if (startAt > at && at > 0) {
+          applyProgress(builder, at, startAt, now)
+          builder.setDeleteIntent(classIntent(context, request.identifier, DISMISS_ACTION, PendingIntent.FLAG_UPDATE_CURRENT))
+          if (now < startAt) scheduleUpdate(context, request.identifier, startAt, now)
+        }
       }
     }
     return builder.build()
   }
+
+  private fun schoolTime(at: Long, pattern: String) = SimpleDateFormat(pattern, Locale.CHINA).apply {
+    timeZone = TimeZone.getTimeZone("GMT+08:00")
+  }.format(Date(at))
 
   private fun applyProgress(builder: NotificationCompat.Builder, at: Long, startAt: Long, now: Long) {
     val progress = ((now - at).coerceIn(0L, startAt - at) * 100 / (startAt - at)).toInt()
@@ -244,6 +316,13 @@ internal object SchoolNotificationPresentation {
     val pending = classIntent(context, tag, UPDATE_ACTION, PendingIntent.FLAG_NO_CREATE) ?: return
     checkNotNull(context.getSystemService(AlarmManager::class.java)).cancel(pending)
     pending.cancel()
+  }
+
+  fun dismissClassNotifications(context: Context) {
+    val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+    val active = manager.activeNotifications.mapNotNull { it.tag }.filter(::isClassReminder)
+    val delivered = deliveredClasses(context).all.filter { (_, value) -> value is Long && value > 0 }.keys
+    (active + delivered).distinct().forEach { dismissClassNotification(context, it) }
   }
 
   fun dismissClassNotification(context: Context, tag: String) {

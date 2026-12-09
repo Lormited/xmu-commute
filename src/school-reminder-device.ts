@@ -9,7 +9,7 @@ import { schoolDevice } from './school-device';
 import { settleExamAccount, syncExamReminders as syncExams } from './exam-notifications';
 import { settleClassAccount, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
-import { reminderChannels } from './scheduled-reminder-queue';
+import { prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
 
 type JobData = { token: string };
 type NativeJob = {
@@ -30,7 +30,9 @@ export function isBatteryOptimizationExempt() {
   try { return job?.isBatteryOptimizationExempt?.() === true; }
   catch { return false; }
 }
-export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, settleReminderAccount);
+let foregroundAttendanceAccount: Account | null = null;
+export const schoolLearning = createLearning(schoolDevice, Date.now,
+  account => running?.scope?.valid() === true || foregroundAttendanceAccount === account, stopSchoolReminders, settleReminderAccount);
 export const syncExamReminders = (prompt = false) => syncExams(schoolLearning.getSnapshot, prompt);
 export const syncClassReminders = (prompt = false) => syncClasses(schoolLearning.getSnapshot, prompt);
 const file = (id: number) => new File(Paths.document, `school-reminders-${id}.json`);
@@ -67,13 +69,7 @@ async function save(value: SavedReminders) {
   } finally { if (temporary.exists) temporary.delete(); }
 }
 async function permitted(prompt = false) {
-  const api = await notifications();
-  if (prompt) await api.setNotificationChannelAsync(channelId, { name: channelName, importance: api.AndroidImportance.HIGH,
-    lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE });
-  const permission = await api.getPermissionsAsync();
-  if (!permission.granted && (!prompt || !(await api.requestPermissionsAsync()).granted)) return false;
-  const channel = await api.getNotificationChannelAsync(channelId);
-  return !!channel && channel.importance !== api.AndroidImportance.NONE;
+  return prepareReminderChannel(await notifications(), channelId, channelName, true, prompt);
 }
 function nextAt(now = Date.now()) {
   const window = nextReminderWindow(schoolLearning.getSnapshot().schedule, now);
@@ -86,7 +82,7 @@ async function schedule(enabled: boolean) {
   else await job.schedule(at);
 }
 
-async function dismissAttendanceNotices(matches: (id: number) => boolean) {
+async function dismissAttendanceNotices(matches: (accountId: number, rollcallId: string) => boolean) {
   const api = await notifications();
   for (const { request: { identifier, content: { data } } } of await api.getPresentedNotificationsAsync()) {
     const { source, accountId, rollcallId } = data ?? {};
@@ -94,9 +90,57 @@ async function dismissAttendanceNotices(matches: (id: number) => boolean) {
     const legacyAccountId = Number(identifier.split(':')[1]);
     const legacy = accountId === undefined && Number.isSafeInteger(legacyAccountId) && legacyAccountId > 0
       && identifier === `${channelId}:${legacyAccountId}:${rollcallId}`;
-    if (legacy || typeof accountId === 'number' && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId)) {
+    if (legacy || typeof accountId === 'number' && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId, rollcallId)) {
       await api.dismissNotificationAsync(identifier);
     }
+  }
+}
+
+async function reconcileAttendanceNotices() {
+  const snapshot = schoolLearning.getSnapshot();
+  if (!snapshot.ready || snapshot.metadataRestoreFailed || snapshot.loggingIn) return;
+  const { account, rollcalls, rollcallsAt, attendance, pendingAttendance } = snapshot;
+  const active = new Set(rollcalls.map(item => item.id));
+  await dismissAttendanceNotices((id, rollcallId) => id !== account?.lntId
+    || Object.hasOwn(attendance, rollcallId) || Object.hasOwn(pendingAttendance, rollcallId)
+    || rollcallsAt !== null && !active.has(rollcallId));
+}
+
+if (schoolRemindersAvailable) {
+  let previous = schoolLearning.getSnapshot();
+  schoolLearning.subscribe(() => {
+    const current = schoolLearning.getSnapshot();
+    const changed = previous.ready !== current.ready || previous.loggingIn !== current.loggingIn
+      || previous.metadataRestoreFailed !== current.metadataRestoreFailed
+      || previous.account !== current.account
+      || (!running?.scope?.valid() && foregroundAttendanceAccount !== current.account && previous.rollcalls !== current.rollcalls)
+      || previous.attendance !== current.attendance || previous.pendingAttendance !== current.pendingAttendance;
+    previous = current;
+    if (changed && current.ready && !current.metadataRestoreFailed && !current.loggingIn) {
+      void serialize(reconcileAttendanceNotices).catch(error => { void logRuntime('notification', 'failed', error); });
+    }
+  });
+}
+
+export async function refreshAttendanceNotices() {
+  const account = currentAccount();
+  if (!schoolRemindersAvailable || !account || foregroundAttendanceAccount || running?.scope?.valid()
+    || schoolLearning.getSnapshot().refreshing) return;
+  try {
+    const api = await notifications();
+    const valid = () => currentAccount()?.lntId === account.lntId && !running?.scope?.valid();
+    const presented = await api.getPresentedNotificationsAsync();
+    if (!valid() || foregroundAttendanceAccount || schoolLearning.getSnapshot().refreshing || !presented.some(({ request }) => request.identifier.startsWith(`${channelId}:${account.lntId}:`))) return;
+    // The ordinary batch already defers its activity read to an active reminder read.
+    foregroundAttendanceAccount = account;
+    try {
+      await schoolLearning.refreshPendingRollcalls(account, new AbortController().signal, valid);
+      await serialize(reconcileAttendanceNotices);
+    } finally {
+      foregroundAttendanceAccount = null;
+    }
+  } catch (error) {
+    void logRuntime('notification', 'failed', error);
   }
 }
 
@@ -125,8 +169,7 @@ export function syncSchoolReminders() {
         await schedule(allowed && accountId === account?.lntId);
       }
     } finally {
-      const latest = schoolLearning.getSnapshot();
-      if (latest.ready && !latest.metadataRestoreFailed && !latest.loggingIn) await dismissAttendanceNotices(id => id !== latest.account?.lntId);
+      await reconcileAttendanceNotices();
     }
     return enabled;
   }).catch(error => {
@@ -223,7 +266,10 @@ export function runSchoolReminderJob(token: string): Promise<void> {
         let delay = pollInterval;
         try {
           const rollcalls = await untilAborted(schoolLearning.refreshPendingRollcalls(account, signal, valid), signal);
-          if (rollcalls?.length) await untilAborted(notifyRollcalls(job, token, account, rollcalls, window.end, valid), signal);
+          if (rollcalls && valid()) {
+            await untilAborted(serialize(reconcileAttendanceNotices), signal);
+            if (rollcalls.length) await untilAborted(notifyRollcalls(job, token, account, rollcalls, window.end, valid), signal);
+          }
         } catch (error) {
           void logRuntime('background-job-work', 'failed', error);
           delay *= 2;

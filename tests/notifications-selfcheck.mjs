@@ -52,6 +52,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   const fixture = { files, scheduled, finished, notices, dismissed, calls, runtimeRecords, account, presented, permission: true, isCurrent: job.isCurrent,
     readFile: uri => files.get(uri),
     deleteFile: uri => files.delete(uri),
+    async dismissNotice(identifier) { dismissed.push(identifier); },
     async moveFile({ from, to }) { files.set(to, files.get(from)); files.delete(from); },
     getPermissions: async () => ({ granted: fixture.permission }),
     loadLearning: async () => {
@@ -108,11 +109,11 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     'react-native': { Platform: { OS: 'android' } }, expo: { requireOptionalNativeModule: () => job },
     'expo-file-system': { File, Paths: { document: '' } },
     'expo-file-system/legacy': { moveAsync: options => fixture.moveFile(options) },
-    'expo-notifications': { AndroidImportance: { HIGH: 4, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
+    'expo-notifications': { AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
       setNotificationChannelAsync: async () => ({ importance: 4 }), getNotificationChannelAsync: async () => ({ importance: 4 }),
       getPermissionsAsync: () => fixture.getPermissions(), requestPermissionsAsync: async () => ({ granted: fixture.permission }),
       getPresentedNotificationsAsync: async () => presented.filter(notice => !dismissed.includes(notice.request.identifier)),
-      dismissNotificationAsync: async identifier => { dismissed.push(identifier); } },
+      dismissNotificationAsync: identifier => fixture.dismissNotice(identifier) },
     './class-notifications': { settleClassAccount: async () => {}, syncClassReminders: async () => true },
     './exam-notifications': { settleExamAccount: async () => {}, syncExamReminders: async () => true }, './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
     './runtime-logger': { logRuntime: createRuntimeLogger((...fields) => runtimeRecords.push(fields)) },
@@ -419,7 +420,7 @@ test('the persisted enabled Job reads only pending LNT activities and dedupes af
   assert.deepEqual(restarted.finished, [['job-1', null]]);
 });
 
-test('an attendance notice identifies the course and activity and survives successful attendance', async () => {
+for (const result of ['success', 'ended', 'failed']) test(`an attendance notice follows the ${result} receipt`, async () => {
   const fixture = schoolFixture();
   await fixture.schoolLearning.restore();
   assert.equal(fixture.schoolLearning.getSnapshot().reminders, false);
@@ -437,16 +438,100 @@ test('an attendance notice identifies the course and activity and survives succe
   const running = fixture.runSchoolReminderJob('job-1');
   await flush();
   assert.deepEqual(fixture.notices, ['school-attendance:41:81']);
-  fixture.answerNumber = async () => ({ result: 'success', message: '签到成功' });
-  assert.equal((await fixture.schoolLearning.submitNumber('81', '0206')).result, 'success');
+  fixture.answerNumber = async () => ({ result, message: '模拟回执' });
+  assert.equal((await fixture.schoolLearning.submitNumber('81', '0206')).result, result);
+  await flush();
+  const expected = result === 'failed' ? [] : ['school-attendance:41:81'];
+  assert.deepEqual(fixture.dismissed, expected, 'confirmed receipts clear the notice while its sheet is open');
   fixture.schoolLearning.attendanceDismissed({ ids: ['81'] });
-  await fixture.syncSchoolReminders();
   await fixture.advance(monday(10, 1));
-  assert.deepEqual(fixture.dismissed, []);
+  assert.deepEqual(fixture.dismissed, expected);
   assert.equal(fixture.notices.length, 1);
   await fixture.advance(monday(11));
   await running;
+  assert.deepEqual(fixture.dismissed, expected);
+});
+
+test('a pending activity is dismissed only after a successful poll confirms its disappearance', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  await fixture.setSchoolReminders(true);
+  await fixture.advance(monday(10));
+  const running = fixture.runSchoolReminderJob('job-1');
+  await flush();
+  const identifier = 'school-attendance:41:81';
+  assert.deepEqual(fixture.notices, [identifier]);
+  fixture.presented.push({ request: { identifier, content: { data: { source: 'school', accountId: 41, rollcallId: '81' } } } });
+  fixture.read = async () => { throw Error('synthetic read failure'); };
+  await fixture.advance(monday(10, 1));
+  assert.deepEqual(fixture.dismissed, [], 'a failed read preserves the activity and its notification');
+  fixture.read = async () => ({ rollcalls: [] });
+  const dismiss = fixture.dismissNotice;
+  fixture.dismissNotice = async () => { throw Error('synthetic dismissal failure'); };
+  await fixture.advance(monday(10, 3));
+  assert.deepEqual(fixture.dismissed, [], 'system dismissal failure remains retryable');
+  fixture.dismissNotice = dismiss;
+  await fixture.advance(monday(10, 5));
+  assert.deepEqual(fixture.dismissed, [identifier], 'an unchanged successful poll retries dismissal');
+  assert.deepEqual(fixture.schoolLearning.getSnapshot().rollcalls, []);
+  assert.equal(fixture.notices.length, 1);
+  fixture.stop();
+  await running;
+});
+
+test('foreground rechecks a presented activity outside its polling window', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  await fixture.setSchoolReminders(true);
+  await fixture.advance(monday(10));
+  const task = fixture.runSchoolReminderJob('job-1');
+  await flush();
+  const identifier = 'school-attendance:41:81';
+  fixture.presented.push({ request: { identifier, content: { data: { source: 'school', accountId: 41, rollcallId: '81' } } } });
+  await fixture.refreshAttendanceNotices();
+  assert.equal(fixture.calls.length, 1, 'foreground shares the active Job rather than starting another read');
+  await fixture.advance(monday(11));
+  await task;
   assert.deepEqual(fixture.dismissed, []);
+  fixture.read = async () => { throw Error('synthetic read failure'); };
+  await fixture.refreshAttendanceNotices();
+  assert.deepEqual(fixture.dismissed, []);
+  let confirm;
+  fixture.read = () => new Promise(resolve => { confirm = resolve; });
+  const clearing = fixture.refreshAttendanceNotices();
+  await flush();
+  assert.equal(typeof confirm, 'function');
+  const concurrentCheck = fixture.refreshAttendanceNotices();
+  const ordinary = fixture.schoolLearning.refresh();
+  await flush();
+  assert.equal(fixture.calls.filter(([action]) => action === 'rollcalls').length, 3, 'manual refresh defers to the existing foreground attendance read');
+  confirm({ rollcalls: [] });
+  await Promise.all([clearing, concurrentCheck, ordinary]);
+  assert.deepEqual(fixture.dismissed, [identifier]);
+  await fixture.refreshAttendanceNotices();
+  assert.equal(fixture.calls.filter(([action]) => action === 'rollcalls').length, 3, 'no further reads once the notice has gone');
+});
+
+test('foreground entry during an unfinished ordinary batch uses its activity result', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  await fixture.schoolLearning.refreshPendingRollcalls(fixture.account, new AbortController().signal, () => true);
+  const identifier = 'school-attendance:41:81';
+  fixture.presented.push({ request: { identifier, content: { data: { source: 'school', accountId: 41, rollcallId: '81' } } } });
+  fixture.read = async () => ({ rollcalls: [] });
+  let finishTerm;
+  fixture.readTerms = () => new Promise(resolve => { finishTerm = resolve; });
+  const ordinary = fixture.schoolLearning.refresh();
+  await flush();
+  assert.equal(typeof finishTerm, 'function');
+  assert.equal(fixture.schoolLearning.getSnapshot().refreshing, true);
+  assert.equal(fixture.calls.filter(([action]) => action === 'rollcalls').length, 2);
+  await fixture.refreshAttendanceNotices();
+  assert.equal(fixture.calls.filter(([action]) => action === 'rollcalls').length, 2);
+  finishTerm({ semesters: [{ id: 1, name: '本学期', is_active: true }] });
+  await ordinary;
+  await flush();
+  assert.deepEqual(fixture.dismissed, [identifier]);
 });
 
 test('one poll reads reminder records once and saves each posted activity before the next', async () => {
@@ -972,11 +1057,13 @@ for (const [action, stop] of [
 }
 
 test('cold and warm taps wait for readiness and accept only the current account identity', async () => {
-  const makeResponse = (identifier, data, date = monday(10)) => ({ actionIdentifier: 'default', notification: { date, request: { identifier, content: { data } } } });
+  const makeResponse = (identifier, data, date = monday(10), actionIdentifier = 'default') =>
+    ({ actionIdentifier, notification: { date, request: { identifier, content: { data } } } });
   const cold = makeResponse('cold', { source: 'school', rollcallId: '81', accountId: 41 });
   let last = cold, listener, cleanup, cleared = 0, removed = 0, cancelledSchedules = 0, ready = false, key;
-  const routes = [];
+  const routes = [], dismissed = [];
   const api = { DEFAULT_ACTION_IDENTIFIER: 'default',
+    dismissNotificationAsync: async identifier => { dismissed.push(identifier); },
     getAllScheduledNotificationsAsync: async () => [{ identifier: 'school-attendance:41:legacy' }, { identifier: 'school-exam:41:1:60' }],
     cancelScheduledNotificationAsync: async id => { assert.equal(id, 'school-attendance:41:legacy'); cancelledSchedules++; },
     addNotificationResponseReceivedListener(callback) { listener = callback; return { remove() { removed++; } }; },
@@ -1017,10 +1104,22 @@ test('cold and warm taps wait for readiness and accept only the current account 
   assert.equal(afterOriginal, reposted, 'an older response does not clear a newer delivery with the same identifier');
   assert.equal(last, null, 'the handled reposted response is cleared');
   assert.equal(cleared, 5);
+  listener(last = makeResponse('button', { source: 'school', rollcallId: '81', accountId: 41 }, monday(10), 'school-attendance-open'));
+  listener(last = makeResponse('foreign-button', { source: 'school', rollcallId: '82', accountId: 42 }, monday(10), 'school-attendance-open'));
+  listener(last = makeResponse('unknown-action', data, monday(10), 'other'));
+  listener(last = makeResponse('school-exam:display:41:synthetic', { source: 'school-exam', accountId: 41 }));
+  listener(last = makeResponse('school-class:41:synthetic', { source: 'school-class', accountId: 41 }));
+  await flush();
+  assert.equal(routes.length, 5);
+  assert.equal(routes[3].params.id, '81');
+  assert.equal(routes[4], '/exams');
+  listener(last = makeResponse('button', { source: 'school', rollcallId: '81', accountId: 41 }, monday(10), 'school-attendance-open'));
+  assert.equal(routes[5].params.id, '81', 'a new click on the same still-present notification reopens its sheet');
+  assert.deepEqual(dismissed, ['school-class:41:synthetic']);
   cleanup();
   assert.equal(removed, 1);
   listener(makeResponse('after-cleanup', { source: 'school', rollcallId: '100' })); await flush();
-  assert.equal(routes.length, 3);
+  assert.equal(routes.length, 6);
 });
 
 for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switch', 'failed-logout', 'cleanup-switch']) {
@@ -1037,7 +1136,7 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
     let release, transitionStarted = false, due, cancellationFails = false;
     let now = Date.parse('2027-01-01T08:00:00+08:00');
     const api = {
-      AndroidImportance: { HIGH: 4, NONE: 0 },
+      AndroidImportance: { DEFAULT: 3, NONE: 0 },
       AndroidNotificationVisibility: { PRIVATE: 0 },
       SchedulableTriggerInputTypes: { DATE: 'date' },
       setNotificationChannelAsync: async () => {},
@@ -1137,7 +1236,7 @@ test('exam reminder off cancels future alarms while delivered notices remain for
   const cancelled = [];
   let now = Date.parse('2027-01-01T08:00:00+08:00');
   const api = {
-    AndroidImportance: { HIGH: 4, NONE: 0 },
+    AndroidImportance: { DEFAULT: 3, NONE: 0 },
     AndroidNotificationVisibility: { PRIVATE: 0 },
     SchedulableTriggerInputTypes: { DATE: 'date' },
     setNotificationChannelAsync: async () => {},
@@ -1167,6 +1266,8 @@ test('exam reminder off cancels future alarms while delivered notices remain for
     assert.equal(item.content.body, '2027-01-05 08:00-10:00 · B101');
     assert.equal(item.content.autoDismiss, false);
     assert.equal(item.content.data.startAt, exam.startAt);
+    assert.equal(item.content.data.room, exam.room);
+    assert.equal(item.content.data.time, exam.time);
   }
   snapshot.loggingIn = true;
   await reminders.syncExamReminders(() => snapshot);
@@ -1222,7 +1323,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   const other = { identifier: 'school-exam:41:x', content: { data: {} } };
   pending.set(other.identifier, other);
   const api = {
-    AndroidImportance: { HIGH: 4, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 }, SchedulableTriggerInputTypes: { DATE: 'date' },
+    AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 }, SchedulableTriggerInputTypes: { DATE: 'date' },
     setNotificationChannelAsync: async () => {}, getNotificationChannelAsync: async () => ({ importance: 4 }),
     getPermissionsAsync: async () => ({ granted: true }), setNotificationHandler: () => {},
     getAllScheduledNotificationsAsync: async () => [...pending.values()],
@@ -1247,7 +1348,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   assert.equal(notices()[0].content.data.room, '101、102');
   assert.equal(notices()[0].content.data.startAt, monday(8));
   assert.equal(notices()[0].content.data.at, monday(7, 50));
-  assert.match(notices()[0].content.body, /合成课程.*08:00.*101、102.*教师甲、教师乙/);
+  assert.equal(notices()[0].content.body, '101、102 8:00');
   const previous = notices();
   assert.equal(await sync(), true);
   assert.deepEqual(notices(), previous, 'unchanged future arrangements remain scheduled');
@@ -1278,9 +1379,12 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   cancelled.length = 0;
   snapshot = { ...snapshot, schedule: { ...snapshot.schedule, rows: snapshot.schedule.rows.map(item => ({ ...item, JSXM: '教师丙' })) } };
   await sync();
+  assert.strictEqual(pending.get(due.identifier), due, 'teacher changes no longer affect the notice');
+  snapshot = { ...snapshot, schedule: { ...snapshot.schedule, rows: snapshot.schedule.rows.map(item => ({ ...item, JASMC: '103' })) } };
+  await sync();
   assert.deepEqual(cancelled, [], 'a content update replaces the existing alarm without cancellation');
   assert.equal(pending.get(due.identifier).trigger.date, due.trigger.date);
-  assert.match(pending.get(due.identifier).content.body, /教师丙/);
+  assert.equal(pending.get(due.identifier).content.body, '103 8:00');
   pending.delete(due.identifier);
   delivered.add(due.identifier);
   await sync();
@@ -1302,9 +1406,9 @@ test('debug reminder buttons deliver isolated synthetic system notifications on 
   const now = monday(8);
   class TestDate extends Date { static now() { return now; } }
   const api = {
-    AndroidImportance: { HIGH: 4, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
+    AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
     SchedulableTriggerInputTypes: { DATE: 'date' },
-    setNotificationChannelAsync: async (id, options) => { channels.push([id, options.name]); },
+    setNotificationChannelAsync: async (id, options) => { channels.push([id, options.name, options.importance]); },
     getNotificationChannelAsync: async () => ({ importance: 4 }),
     getPermissionsAsync: async () => ({ granted }),
     requestPermissionsAsync: async () => ({ granted }),
@@ -1315,6 +1419,7 @@ test('debug reminder buttons deliver isolated synthetic system notifications on 
   }, { Date: TestDate });
   for (const kind of ['attendance', 'exam', 'class']) assert.equal(await sendTestReminder(kind), true);
   assert.deepEqual(channels.map(item => item[0]), ['school-attendance', 'school-exam', 'school-class']);
+  assert.deepEqual(channels.map(item => item[2]), [3, 3, 3]);
   assert.equal(sent.length, 3);
   for (const item of sent) {
     assert.match(item.identifier, /^test-reminder:/);
@@ -1329,11 +1434,12 @@ test('debug reminder buttons deliver isolated synthetic system notifications on 
   assert.equal(sent[0].content.data.source, 'school');
   assert.equal(sent[0].content.body, '数字签到');
   assert.equal(sent[1].content.data.source, 'school-exam');
-  assert.match(sent[1].content.body, /09:00—10:30 · 测试考场/);
+  assert.equal(sent[1].content.data.time, '09:00-10:30');
+  assert.equal(sent[1].content.data.room, '测试考场');
   assert.equal(sent[2].content.data.source, 'school-class');
   assert.equal(sent[2].content.data.startAt - sent[2].content.data.at, 120000);
   assert.equal(sent[2].content.data.room, '测试教室');
-  assert.match(sent[2].content.body, /08:02.*测试教室.*测试教师/);
+  assert.equal(sent[2].content.body, '测试教室 8:02');
   granted = false;
   assert.equal(await sendTestReminder('attendance'), false);
   platform.OS = 'web';

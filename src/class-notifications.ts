@@ -22,9 +22,8 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
       identifier: item.identifier, content: {
         title: item.course,
         autoDismiss: false,
-        body: [item.course, item.time, item.rooms.join('、') || '地点待定', item.teachers.join('、')].filter(Boolean).join(' · '),
-        data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.startAt,
-          course: item.course, room: item.rooms.join('、'), teacher: item.teachers.join('、') },
+        body: (item.rooms.join('、') || '地点待定') + ' ' + item.time.replace(/^0(?=\d:)/, ''),
+        data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.startAt, room: item.rooms.join('、') },
       },
       trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
     }]));
