@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { jsx, jsxs } from 'react/jsx-runtime';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { checkLatestRelease, createVersionUpdateChecks, versionCode } from '../src/version-updates.ts';
 
@@ -115,7 +115,7 @@ try {
       useState: initialize => [initialize()],
       useEffect: effect => effect(),
     },
-    'react/jsx-runtime': { jsx, jsxs },
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
     'react-native': {
       Platform: { OS: 'android' },
       Switch: 'Switch',

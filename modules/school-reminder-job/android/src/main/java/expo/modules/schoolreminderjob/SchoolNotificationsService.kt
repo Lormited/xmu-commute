@@ -42,6 +42,11 @@ class SchoolNotificationsService : NotificationsService() {
 
   override fun onScheduleNotification(context: Context, intent: Intent) {
     val request = intent.getParcelableExtra<NotificationRequest>(NotificationsService.NOTIFICATION_REQUEST_KEY)
+    if (request != null && request.identifier.startsWith("test-reminder:")) {
+      // Deliver manual verification immediately, independent of exact alarm access.
+      postReminder(context, request, System.currentTimeMillis(), scheduled = false)
+      return
+    }
     if (request != null && isSchoolReminder(request.identifier)) {
       if (SchoolNotificationPresentation.hasDeliveredClass(context, request.identifier)) return
       val at = request.content.body?.optLong("at") ?: 0L
@@ -49,7 +54,7 @@ class SchoolNotificationsService : NotificationsService() {
       val pending = getSchedulingDelegate(context).getScheduledNotification(request.identifier)
       if (at > 0L && pending?.content?.body?.optLong("at") == at) {
         // Preserve the existing alarm when only its stored notification content changes.
-        if (at <= now) postScheduled(context, request, now)
+        if (at <= now) postReminder(context, request, now)
         else SharedPreferencesNotificationsStore(context).saveNotificationRequest(request)
         return
       }
@@ -70,23 +75,23 @@ class SchoolNotificationsService : NotificationsService() {
     val request = scheduler.getScheduledNotification(tag) ?: return
     val now = System.currentTimeMillis()
     if ((request.content.body?.optLong("at") ?: 0L) > now) return
-    postScheduled(context, request, now)
+    postReminder(context, request, now)
   }
 
   private fun isSchoolReminder(tag: String) = tag.startsWith("school-exam:") || tag.startsWith("school-class:")
 
-  private fun postScheduled(context: Context, request: NotificationRequest, now: Long) {
+  private fun postReminder(context: Context, request: NotificationRequest, now: Long, scheduled: Boolean = true) {
     val tag = request.identifier
     val data = request.content.body
-    val scheduler = getSchedulingDelegate(context)
-    val classReminder = tag.startsWith("school-class:")
+    val scheduler = if (scheduled) getSchedulingDelegate(context) else null
+    val classReminder = SchoolNotificationPresentation.isClassReminder(tag)
     // Existing exam alarms encode their selected offset in the identifier.
     val startAt = data?.optLong("startAt")?.takeIf { it > 0 } ?: if (classReminder) 0L else
       (data?.optLong("at") ?: 0L) + (tag.substringAfterLast(':').toLongOrNull() ?: 0L) * 60_000L
     val started = SystemClock.elapsedRealtime()
     try {
       if (startAt <= now || (classReminder && SchoolNotificationPresentation.hasDeliveredClass(context, tag))) {
-        scheduler.removeScheduledNotifications(listOf(tag))
+        scheduler?.removeScheduledNotifications(listOf(tag))
         return
       }
       val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
@@ -95,7 +100,7 @@ class SchoolNotificationsService : NotificationsService() {
       }
       manager.notify(tag, 0, notification)
       val recorded = !classReminder || SchoolNotificationPresentation.recordDeliveredClass(context, tag, startAt)
-      scheduler.removeScheduledNotifications(listOf(tag))
+      scheduler?.removeScheduledNotifications(listOf(tag))
       RuntimeLog.append(context.filesDir, "notification", if (recorded) "success" else "failed",
         SystemClock.elapsedRealtime() - started, code = if (recorded) null else "REMINDER_STORAGE")
     } catch (error: Exception) {
@@ -126,8 +131,10 @@ internal object SchoolNotificationPresentation {
   private fun deliveredClasses(context: Context) =
     context.getSharedPreferences("delivered-class-reminders", Context.MODE_PRIVATE)
 
+  fun isClassReminder(tag: String) = tag.startsWith("school-class:") || tag.startsWith("test-reminder:class:")
+
   fun hasDeliveredClass(context: Context, tag: String) =
-    tag.startsWith("school-class:") && kotlin.math.abs(deliveredClasses(context).getLong(tag, 0L)) > System.currentTimeMillis()
+    isClassReminder(tag) && kotlin.math.abs(deliveredClasses(context).getLong(tag, 0L)) > System.currentTimeMillis()
 
   // A positive start time marks a delivered class still eligible for updates.
   // A negative start time retains the delivery fact after dismissal until that class starts.
@@ -145,8 +152,12 @@ internal object SchoolNotificationPresentation {
     val preferences = deliveredClasses(context)
     val now = System.currentTimeMillis()
     val obsolete = preferences.all.filter { (tag, value) ->
-      val owner = runCatching { JSONArray(tag.removePrefix("school-class:")).getLong(0) }.getOrNull()
-      owner == null || owner !in owners || value !is Long || kotlin.math.abs(value) <= now
+      if (value !is Long || kotlin.math.abs(value) <= now) true
+      else if (tag.startsWith("test-reminder:class:")) false
+      else {
+        val owner = runCatching { JSONArray(tag.removePrefix("school-class:")).getLong(0) }.getOrNull()
+        owner == null || owner !in owners
+      }
     }.keys
     if (obsolete.isEmpty()) return
     val editor = preferences.edit()
@@ -224,7 +235,7 @@ internal object SchoolNotificationPresentation {
   }
 
   fun cancelUpdate(context: Context, tag: String) {
-    if (!tag.startsWith("school-class:")) return
+    if (!isClassReminder(tag)) return
     val preferences = deliveredClasses(context)
     val startAt = preferences.getLong(tag, 0L)
     if (startAt > 0 && !preferences.edit().putLong(tag, -startAt).commit()) {
@@ -236,7 +247,7 @@ internal object SchoolNotificationPresentation {
   }
 
   fun dismissClassNotification(context: Context, tag: String) {
-    if (!tag.startsWith("school-class:")) return
+    if (!isClassReminder(tag)) return
     checkNotNull(context.getSystemService(NotificationManager::class.java)).cancel(tag, NOTIFICATION_ID)
     cancelUpdate(context, tag)
   }

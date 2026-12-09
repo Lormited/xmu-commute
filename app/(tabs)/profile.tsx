@@ -17,7 +17,7 @@ export default function Profile() {
   const studentNumber = <Text selectable accessibilityLabel={state.loggedIn ? '学号，' + number : undefined} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ fontSize: original ? 22 : 24, lineHeight: 32, color: c.ink, fontWeight: '600', letterSpacing: 0.2, fontVariant: ['tabular-nums'] }}>{state.loggedIn ? number : '未登录'}</Text>;
   const name = <Text style={{ fontSize: 13, lineHeight: 20, color: c.muted }}>{real ? data.account?.name : '林同学'}</Text>;
   const badge = <Badge>{real ? '学校账号' : '演示账号'}</Badge>;
-  return <Screen tab title="我的" allowRefresh={false} headerAction={<Tap haptic label="设置" onPress={() => router.push('/settings')} style={s.iconButton}><Icon name="settings-outline" size={23} /></Tap>}>
+  return <Screen tab title="我的" allowRefresh={false} headerAction={<Tap haptic label="设置" onPress={() => router.push('/settings')} style={[s.iconButton, { backgroundColor: 'transparent' }]}><Icon name="settings-outline" size={23} /></Tap>}>
     <Glass style={{ marginHorizontal: 24, padding: 24, gap: 28, minHeight: 170, justifyContent: 'space-between' }}>
       <View style={[s.between, { gap: 12 }]}>
         {original ? <View style={{ flex: 1, minWidth: 0 }}>{studentNumber}</View> : <Icon name="sparkles-outline" size={32} color="#9d86ae" />}

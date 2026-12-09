@@ -351,6 +351,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(app.today().props.title, '11月16日 · 星期一');
   app.find(app.profile(), props => props?.title === '退出账号').props.onPress();
   assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/accounts', params: { mode: 'logout' } }]);
+  assert.equal(app.find(app.accountsPage(), props => props?.label === '新增账号').props.haptic, true);
   const exit = app.accountsPage(true, 'logout');
   assert.equal(app.find(exit, props => props?.label === '确定').props.disabled, true);
   const choices = React.Children.toArray(exit.props.children).flatMap(fragment => React.Children.toArray(fragment.props?.children)).filter(child => child.props?.multiple);
@@ -1807,7 +1808,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   }
   const profilePage = loadModule('../app/(tabs)/profile.tsx', pageMocks);
   function renderProfile() { cursor = 120; return profilePage.default(); }
-  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions, '@/style-options': styleOptions });
+  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions, '@/style-options': styleOptions, '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) } });
   const aboutPage = loadModule('../app/about.tsx', { ...pageMocks, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
@@ -1881,7 +1882,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     },
     stylePage: name => loadModule(`../app/${name}-styles.tsx`, { ...pageMocks,
       '@/style-options': styleOptions, '@/course-list': courseList }).default(),
-    lab: () => labPage.default(),
+    lab() { cursor = 160; return labPage.default(); },
     courseList: (preview = false) => courseList.CourseList({ preview }),
     courseDetail: (id, session, week) => { Object.assign(params, { id, session, week }); return courseDetail.default(); },
     todoDetail: (id, accountId) => { cursor = 70; Object.assign(params, { id, accountId }); return todoDetails.default(); },
@@ -2079,7 +2080,7 @@ test('cached home without a school session does not accept pull feedback', async
   assert.deepEqual(f.calls, []);
 });
 
-test('attendance reminder settings expand and open the app settings only when enabled', async () => {
+test('notification settings always show background permission guidance above the reminder switches', async () => {
   const f = fixture();
   await f.learning.restore();
   let opened = 0;
@@ -2089,32 +2090,43 @@ test('attendance reminder settings expand and open the app settings only when en
   const setting = () => app.find(app.settings(), props => props?.title === '签到提醒').props.trailing;
   const details = () => app.find(app.settings(), props => props?.action === '打开系统设置');
   assert.equal(setting().props.value, false);
-  assert.equal(details(), undefined);
-  setting().props.onValueChange(true);
-  await tick();
-  app.render();
-  assert.equal(setting().props.value, true);
+  const rows = React.Children.toArray(app.settings().props.children.props.children);
+  assert.equal(rows[0].props.children, '通知');
+  assert.equal(rows[1].props.action, '打开系统设置');
+  assert.equal(React.Children.toArray(rows[2].props.children)[0].props.title, '签到提醒');
+  assert.equal(rows[3].props.children, '通用');
+  assert.equal(React.Children.toArray(rows[4].props.children)[0].props.title, '刷新课表');
   assert.match(String(details()?.props.children), /允许自启动/);
   assert.match(String(details()?.props.children), /省电策略设为无限制/);
   await details().props.onPress();
   assert.equal(opened, 1);
+  setting().props.onValueChange(true);
+  await tick();
+  app.render();
+  assert.equal(setting().props.value, true);
+  assert.ok(details());
   setting().props.onValueChange(false);
   await tick();
   app.render();
   assert.equal(setting().props.value, false);
-  assert.equal(details(), undefined);
+  assert.ok(details());
 });
 
-test('attendance reminder preview keeps the instructions without a system settings action', () => {
+test('notification preview keeps the instructions without a system settings action', () => {
   for (const platform of ['android', 'web']) {
     const app = pages(fixture(), true, true, null, platform);
-    app.render().dispatch({ type: 'permission', value: 'granted' });
+    app.render().dispatch({ type: 'list-style', value: 'group' });
     app.render();
     const detail = app.find(app.settings(), props => typeof props?.children === 'string' && props.children.includes('允许自启动'));
     assert.ok(detail);
     assert.match(detail.props.children, /省电策略设为无限制/);
     assert.equal(detail.props.action, undefined);
     assert.equal(detail.props.onPress, undefined);
+    const reminder = app.find(app.settings(), props => props?.title === '签到提醒');
+    reminder.props.trailing.props.onValueChange(true);
+    const rows = React.Children.toArray(app.settings().props.children.props.children);
+    assert.ok(app.find(rows[3], props => props?.label === '允许（演示）'));
+    assert.equal(rows[4].props.children, '通用');
   }
 });
 
@@ -2152,7 +2164,7 @@ test('course cards vibrate once; bottom tabs and style choices retain their orig
   const math = JSON.stringify(app.courseDetail('math'));
   assert.match(math, /周三 08:00 — 09:40/);
   assert.match(math, /周五 10:10 — 11:50/);
-  assert.match(math, /第 1、3、5、7、9、11、13、15、17 周/);
+  assert.match(math, /1-18单周/);
   assert.equal(JSON.stringify(app.courseDetail('math', 'math-wed', 9)), math);
   const before = app.pulses, tabs = [];
   const bar = app.tabBar(key => tabs.push(key));
@@ -2546,7 +2558,8 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.match(details, /08:00 — 09:40/); assert.match(details, /10:10 — 11:50/); assert.match(details, /学校教室 101/); assert.match(details, /学校教室 102/); assert.match(details, /张老师/);
   assert.equal((details.match(/周一 08:00 — 09:40/g) ?? []).length, 1);
   assert.equal((details.match(/周三 10:10 — 11:50/g) ?? []).length, 1);
-  assert.equal((details.match(/第 8、10 周/g) ?? []).length, 2);
+  assert.equal((details.match(/8周、10周/g) ?? []).length, 1);
+  assert.equal((details.match(/8-10周，双周/g) ?? []).length, 1);
   assert.match(details, /第 1—2 节 · 学校教室 101/);
   assert.match(details, /第 3—4 节 · 学校教室 102/);
   assert.doesNotMatch(details, /教学班代码|001-A/);
@@ -2592,8 +2605,8 @@ test('course list details retain the original fields and linked teacher outside 
   const empty = app.find(schoolBlock.type(schoolBlock.props), props => props?.title === '今天没有课程');
   assert.ok(empty, 'a lesson-free today shows the empty card when the term has schedule rows');
   const details = JSON.stringify(app.courseDetail('3'));
-  assert.match(details, /周二 08:00 — 08:45/); assert.match(details, /1、3、5、7、9、11、13、15/);
-  assert.doesNotMatch(details, /授课周|1-15周，单周|教学班代码|001-A/);
+  assert.match(details, /周二 08:00 — 08:45/); assert.match(details, /1-15周，单周/);
+  assert.doesNotMatch(details, /授课周|1、3、5、7、9、11、13、15|教学班代码|001-A/);
   assert.match(JSON.stringify(app.courseList()), /王老师/);
   assert.match(details, /学校教室 301/);
   assert.match(details, /王老师/);
@@ -2846,19 +2859,37 @@ test('failed reminder renewal shows the homepage status and profile login withou
 });
 
 
-test('release debug settings show the account card choice without attendance controls', () => {
-  const f = fixture(), app = pages(f, true, false);
+test('release debug settings show appearance and local reminder tests without mock attendance controls', async () => {
+  const f = fixture(), sent = [];
+  f.sendTestReminder = async kind => { sent.push(kind); return true; };
+  const app = pages(f, true, false, { sync: async () => true, set: async () => true });
   const context = app.render();
   assert.equal(context.real, true, 'a release APK cannot switch to mock school data through preview configuration');
   assert.equal(context.state.loggedIn, false);
   assert.deepEqual(context.state.rollcalls, []);
   const lab = app.lab();
   for (const title of ['账号卡片', '课程样式', '作业样式', '冲突课程样式', '签到码服务测试']) assert.ok(app.find(lab, props => props?.title === title));
+  for (const [title, kind] of [['发起签到提醒', 'attendance'], ['发起考试提醒', 'exam'], ['发起课前提醒', 'class']]) {
+    const action = app.find(app.lab(), props => props?.title === title);
+    assert.equal(action.props.disabled, false);
+    action.props.onPress();
+    await tick();
+    assert.equal(sent.at(-1), kind);
+  }
+  assert.deepEqual(sent, ['attendance', 'exam', 'class']);
   assert.equal(app.learningPage().props.headerAction, undefined);
   assert.equal(app.find(lab, props => props?.title === '模拟发现新版本'), undefined);
   assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
   assert.ok(app.find(app.settings(), props => props?.title === '调试设置'));
   assert.equal(app.find(lab, props => props?.title === '运行日志'), undefined);
+  const aboutRows = React.Children.toArray(React.Children.toArray(app.about().props.children)[1].props.children);
+  assert.equal(aboutRows[0].props.title, 'GitHub 仓库');
+  assert.equal(typeof aboutRows[1].props.onAutomaticChange, 'function');
+  assert.equal(aboutRows[2].props.title, '查看日志');
+  const gear = app.profile().props.headerAction;
+  assert.equal(gear.props.children.props.name, 'settings-outline');
+  assert.equal(gear.props.children.props.size, 23);
+  assert.equal(gear.props.style[1].backgroundColor, 'transparent');
   const logEntry = app.find(app.about(), props => props?.title === '查看日志');
   assert.ok(logEntry);
   logEntry.props.onPress();

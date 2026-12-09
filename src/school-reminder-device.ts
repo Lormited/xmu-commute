@@ -9,6 +9,7 @@ import { schoolDevice } from './school-device';
 import { settleExamAccount, syncExamReminders as syncExams } from './exam-notifications';
 import { settleClassAccount, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
+import { reminderChannels } from './scheduled-reminder-queue';
 
 type JobData = { token: string };
 type NativeJob = {
@@ -20,7 +21,7 @@ type NativeJob = {
   addListener(event: 'onStop', listener: (data: JobData) => void): { remove(): void };
 };
 type SavedReminders = { accountId: number; sent: string[] };
-const channelId = 'school-attendance';
+const { id: channelId, name: channelName } = reminderChannels.attendance;
 const pollInterval = 60_000;
 const job = Platform.OS === 'android' ? requireOptionalNativeModule<NativeJob>('SchoolReminderJob') : null;
 export const schoolRemindersAvailable = !!job;
@@ -62,7 +63,7 @@ async function save(value: SavedReminders) {
 }
 async function permitted(prompt = false) {
   const api = await notifications();
-  if (prompt) await api.setNotificationChannelAsync(channelId, { name: '签到提醒', importance: api.AndroidImportance.HIGH,
+  if (prompt) await api.setNotificationChannelAsync(channelId, { name: channelName, importance: api.AndroidImportance.HIGH,
     lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE });
   const permission = await api.getPermissionsAsync();
   if (!permission.granted && (!prompt || !(await api.requestPermissionsAsync()).granted)) return false;

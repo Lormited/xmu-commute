@@ -38,8 +38,8 @@ export function sessionsForWeek(week: number): Session[] {
     { id: 'ecology-fri', courseId: 'ecology', day: 4, start: 4, length: 2 },
     { id: 'physics-conflict', courseId: 'physics', day: 3, start: 5, length: 2 },
     week % 2 === 1
-      ? { id: 'math-fri', courseId: 'math', day: 4, start: 2, length: 2 }
-      : { id: 'circuits-fri', courseId: 'circuits', day: 4, start: 2, length: 2 },
+      ? { id: 'math-fri', courseId: 'math', day: 4, start: 2, length: 2, weeks: '1-18单周' }
+      : { id: 'circuits-fri', courseId: 'circuits', day: 4, start: 2, length: 2, weeks: '2-18双周' },
   ];
   return list;
 }

@@ -37,11 +37,10 @@ export default function Accounts() {
       <Note>退出所选账号并清除其本机学习数据与学校会话。</Note>
       <Button label="确定" busy={disabled} disabled={!selectedIds.length} onPress={confirm} />
     </> : <>
-      <RowGroup>{accounts.map(account =>
-        <SettingRow key={account.lntId} haptic disabled={disabled} icon="person-outline" title={account.name || account.studentNumber} value={!real || account.lntId === data.account?.lntId ? '当前账号' : account.studentNumber} onPress={() => void choose(account.lntId)} />
-      )}
-        <SettingRow haptic disabled={disabled} icon="person-add-outline" title="新增账号" last onPress={() => void choose()} />
-      </RowGroup>
+      {accounts.length > 0 && <RowGroup>{accounts.map((account, index) =>
+        <SettingRow key={account.lntId} haptic disabled={disabled} icon="person-outline" title={account.name || account.studentNumber} value={!real || account.lntId === data.account?.lntId ? '当前账号' : account.studentNumber} last={index === accounts.length - 1} onPress={() => void choose(account.lntId)} />
+      )}</RowGroup>}
+      <Button haptic label="新增账号" busy={disabled} onPress={() => choose()} />
     </>}
     {real && data.message && <Note tone="warning">{data.message}</Note>}
   </SheetScreen>;

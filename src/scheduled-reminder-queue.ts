@@ -2,6 +2,12 @@ import { Platform } from 'react-native';
 
 type Notifications = typeof import('expo-notifications');
 
+export const reminderChannels = {
+  attendance: { id: 'school-attendance', name: '签到提醒' },
+  exam: { id: 'school-exam', name: '考试提醒' },
+  class: { id: 'school-class', name: '课前提醒' },
+} as const;
+
 export async function prepareReminderChannel(api: Notifications, id: string, name: string, enabled: boolean, prompt: boolean) {
   if (!enabled) return false;
   await api.setNotificationChannelAsync(id, {

@@ -2,9 +2,9 @@ import { Platform } from 'react-native';
 import { examReminderPlan, examRevision, reconcileExamSchedules } from './exams';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
-import { createScheduledReminderQueue, prepareReminderChannel } from './scheduled-reminder-queue';
+import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
 
-const channelId = 'school-exam';
+const { id: channelId, name: channelName } = reminderChannels.exam;
 const { serialize, settleAccount: settleExamAccount } = createScheduledReminderQueue(channelId);
 export { settleExamAccount };
 
@@ -17,7 +17,7 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
     const { account, exams, examReminders, examOffsets } = snapshot;
     const accountId = account?.lntId ?? null;
     const plan = examReminderPlan(accountId, exams?.rows ?? [], examReminders ? examOffsets : [], Date.now());
-    const permitted = await prepareReminderChannel(api, channelId, '考试提醒', examReminders, prompt);
+    const permitted = await prepareReminderChannel(api, channelId, channelName, examReminders, prompt);
     const current = await api.getAllScheduledNotificationsAsync();
     await reconcileExamSchedules(plan, current.map(item => ({
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
@@ -30,14 +30,14 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
         content: {
           title: item.exam.course, body: item.exam.date + ' ' + item.exam.time + ' · ' + (item.exam.room || '地点待定'),
           autoDismiss: false,
-          data: { source: 'school-exam', accountId: item.accountId, at: item.at, startAt: item.exam.startAt, revision: examRevision(item.exam) },
+          data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.exam.startAt, revision: examRevision(item.exam) },
         },
         trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
       });
     });
     for (const item of await api.getPresentedNotificationsAsync()) {
       const { identifier, content: { data } } = item.request;
-      if (identifier.startsWith('school-exam:') && data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
+      if (identifier.startsWith(channelId + ':') && data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
     }
     return !examReminders || !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });

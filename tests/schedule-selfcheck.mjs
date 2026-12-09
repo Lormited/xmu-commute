@@ -136,8 +136,8 @@ test('even-week Tuesday night classrooms share one session and keep real course 
   assert.equal(merged.room, '学校教室 101、学校教室 202');
   assert.equal(view.courseFor('3', merged).room, merged.room);
   assert.deepEqual(view.courseArrangements('3').map(({ room, weeks }) => ({ room, weeks })), [
-    { room: '学校教室 101', weeks: [2, 4, 6, 8, 10, 12, 14, 16] },
-    { room: '学校教室 202', weeks: [2, 4, 6, 8, 10, 12, 14, 16] },
+    { room: '学校教室 101', weeks: ['1-16周，双周'] },
+    { room: '学校教室 202', weeks: ['2-16周，双周'] },
   ]);
   assert.equal(groupSessions(sessions)[0].sessions.length, 2, 'the real conflicting course remains reachable');
   assert.deepEqual(view.sessionsForWeek(9), [], 'even-week classes never appear on odd weeks');

@@ -1283,3 +1283,48 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   assert.equal(notices().length, 0);
   assert.equal(pending.get(other.identifier), other);
 });
+
+test('debug reminder buttons deliver isolated synthetic system notifications on the real channels immediately', async () => {
+  const platform = { OS: 'android' }, sent = [], channels = [];
+  let granted = true;
+  const now = monday(8);
+  class TestDate extends Date { static now() { return now; } }
+  const api = {
+    AndroidImportance: { HIGH: 4, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
+    SchedulableTriggerInputTypes: { DATE: 'date' },
+    setNotificationChannelAsync: async (id, options) => { channels.push([id, options.name]); },
+    getNotificationChannelAsync: async () => ({ importance: 4 }),
+    getPermissionsAsync: async () => ({ granted }),
+    requestPermissionsAsync: async () => ({ granted }),
+    scheduleNotificationAsync: async item => { sent.push(item); },
+  };
+  const { sendTestReminder } = load('../src/test-reminders.ts', {
+    'react-native': { Platform: platform }, 'expo-notifications': api, './demo-data': demoData,
+  }, { Date: TestDate });
+  for (const kind of ['attendance', 'exam', 'class']) assert.equal(await sendTestReminder(kind), true);
+  assert.deepEqual(channels.map(item => item[0]), ['school-attendance', 'school-exam', 'school-class']);
+  assert.equal(sent.length, 3);
+  for (const item of sent) {
+    assert.match(item.identifier, /^test-reminder:/);
+    assert.equal(item.trigger.type, undefined);
+    assert.equal(item.trigger.date, undefined);
+    assert.equal(item.content.data.at, now);
+    assert.equal(item.content.autoDismiss, false);
+    assert.equal(item.content.data.accountId, undefined);
+    assert.equal(item.content.data.rollcallId, undefined);
+  }
+  assert.deepEqual(sent.map(item => item.trigger.channelId), channels.map(item => item[0]));
+  assert.equal(sent[0].content.data.source, 'school');
+  assert.equal(sent[0].content.body, '数字签到');
+  assert.equal(sent[1].content.data.source, 'school-exam');
+  assert.match(sent[1].content.body, /09:00—10:30 · 测试考场/);
+  assert.equal(sent[2].content.data.source, 'school-class');
+  assert.equal(sent[2].content.data.startAt - sent[2].content.data.at, 120000);
+  assert.equal(sent[2].content.data.room, '测试教室');
+  assert.match(sent[2].content.body, /08:02.*测试教室.*测试教师/);
+  granted = false;
+  assert.equal(await sendTestReminder('attendance'), false);
+  platform.OS = 'web';
+  assert.equal(await sendTestReminder('class'), false);
+  assert.equal(sent.length, 3);
+});

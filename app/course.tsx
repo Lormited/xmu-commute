@@ -21,7 +21,7 @@ export default function CourseDetail() {
         <View key={JSON.stringify([item.day, item.start, item.length, item.time, item.room])} style={s.detailLine}>
           <Text selectable style={s.rowLabel}>{'周' + ['一', '二', '三', '四', '五', '六', '日'][item.day] + ' ' + item.time}</Text>
           <Text selectable style={s.body}>{'第 ' + (item.start + 1) + '—' + (item.start + item.length) + ' 节 · ' + (item.room || '教室未提供')}</Text>
-          <Text selectable style={s.small}>{'第 ' + item.weeks.join('、') + ' 周'}</Text>
+          <Text selectable style={s.small}>{item.weeks.join('、')}</Text>
         </View>
       )}
     </View>
