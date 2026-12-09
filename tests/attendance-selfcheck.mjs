@@ -139,12 +139,6 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
   function render() {
     hooks = providerHooks; cursor = 0; effects = [];
     context = provider.DemoProvider({ children: null }).props.value;
-    if (!context.real || demoMode) context = {
-      ...context,
-      demoRollcall: state.rollcalls.at(-1),
-      demoAttendance: state.attendance,
-      demoPendingAttendance: state.pendingAttendance,
-    };
     for (const effect of effects) effect();
     hooks = screenHooks; cursor = 0; effects = []; tree = exports.default();
     for (const effect of effects) effect();
@@ -193,7 +187,6 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
     id,
     get state() { return learning ? context.state : state; },
     get context() { return context; },
-    get demoRollcall() { return context.demoRollcall; },
     rerender: render,
     async flush() { await new Promise(resolve => setImmediate(resolve)); render(); },
     find,
@@ -204,7 +197,6 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
     queries,
     enter(value) { find(node => node.type === 'TextInput').props.onChangeText(value); render(); },
     close() { find(node => node.props?.label === '关闭签到').props.onPress(); },
-    beforeRemove() { navigationListeners.get('beforeRemove')?.(); render(); },
     blur() { focused = false; navigationListeners.get('blur')?.(); render(); },
     focus() { focused = true; navigationListeners.get('focus')?.(); render(); },
     transitionEnd,
@@ -298,7 +290,7 @@ test('provider rerenders preserve submission and the result dismissal boundary',
 
 test('the demo query fills four digits one at a time, submits, and uploads only after success', async () => {
   const app = screen();
-  assert.equal(app.demoRollcall?.id, '00001');
+  assert.equal(app.state.rollcalls.at(-1)?.id, '00001');
   const queryButton = app.find(node => node.props?.label === '查询签到码');
   assert.equal(queryButton.props.disabled, false);
   queryButton.props.onPress();
@@ -544,33 +536,23 @@ test('the real number screen queries 0000, fills sequentially, and submits throu
   assert.equal(app.uploads.length, 1);
 });
 
-test('the real-APK demo route never calls school attendance APIs', async () => {
-  const success = await realScreen(undefined, 'number', '00001', {}, true);
-  assert.equal(success.app.find(node => node.type === 'TextInput').props.accessibilityLabel, '四位演示签到码');
-  success.app.enter('0000');
-  assert.deepEqual(success.answers, []);
-  success.app.advance(650);
-  assert.deepEqual(success.answers, []);
-  assert.equal(success.app.uploads.length, 1);
-  assert.ok(success.app.find(node => node.type === 'Text' && node.props.children === '签到成功（模拟）'));
-
-  const wrong = await realScreen(undefined, 'number', '00001', {}, true);
-  wrong.app.enter('1234');
-  wrong.app.advance(650);
-  assert.deepEqual(wrong.answers, []);
-  assert.equal(wrong.app.uploads.length, 0);
+test('the retired APK demo parameter cannot open a synthetic activity in school mode', async () => {
+  const { app, answers } = await realScreen(undefined, 'number', '00001', {}, true);
+  assert.equal(app.find(node => node.type === 'TextInput'), undefined);
+  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '签到不可用，请刷新后重试'));
+  assert.deepEqual(answers, []);
+  assert.equal(app.uploads.length, 0);
 });
 
-test('closing the real-APK demo route does not consume an existing school pending receipt', async () => {
+test('closing an unavailable activity preserves an underlying school receipt', async () => {
   const real = await realScreen();
   real.app.enter('0206');
   await real.app.flush();
   assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
 
-  const demo = screen('success', 'android', real.learning, '00001', {}, 'number', [], async () => '0000', async () => {}, true);
-  await demo.flush();
-  demo.beforeRemove();
-  demo.transitionEnd(true);
+  const invalid = screen('success', 'android', real.learning, '00001', {}, 'number', ['81'], async () => '0000', async () => {}, true);
+  await invalid.flush();
+  invalid.transitionEnd(true);
   assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
 });
 

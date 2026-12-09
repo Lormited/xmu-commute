@@ -94,6 +94,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
   const document = '/private/app/files';
   const f = { files, calls, cookieCalls, cacheMoves, cookies, logs, runtimeRecords, runtimeLogger, cookieLoads: 0, cookieUnavailable: false,
     failWrite: false, failMove: false, failClear: false, failCapture: false, failDelete: null,
+    classCleanupCalls: [], failClassCleanup: false,
     failCrypto: false, captureGate: null, writeGate: null, moveGate: null, beforeMove: null, handler: null,
     console: Object.fromEntries(['info', 'warn'].map(level => [level, (...args) => logs.push([level, ...args])])) };
   class File {
@@ -131,6 +132,13 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     throw Error('Unexpected request');
   };
   const deviceModule = loadModule('../src/school-device.ts', {
+    expo: { requireOptionalNativeModule: () => ({
+      retainClassReminderDeliveries: async ids => {
+        f.classCleanupCalls.push(Array.from(ids));
+        if (f.failClassCleanup) throw Error('CLEANUP_FAILED');
+      },
+    }) },
+    'react-native': { Platform: { OS: 'android' } },
     'expo/fetch': { fetch },
     get '@preeternal/react-native-cookie-manager'() {
       f.cookieLoads++;
@@ -403,6 +411,7 @@ test('batch logout removes only selected accounts and selects the first survivor
     f.files.set(cacheName, JSON.stringify(data));
     await f.learning.restore();
     assert.equal(await f.learning.logout(ids), true);
+    assert.deepEqual(f.classCleanupCalls.at(-1), remaining);
     const reopened = fixture(f.files);
     await reopened.learning.restore();
     const snapshot = reopened.learning.getSnapshot();
@@ -410,6 +419,18 @@ test('batch logout removes only selected accounts and selects the first survivor
     assert.equal(snapshot.account?.lntId ?? null, selected);
     assert.equal(snapshot.showWeekends, true);
   }
+});
+test('class delivery cleanup failure is retried after the account commit', async () => {
+  const f = await boundFixture(learningFixture());
+  await f.learning.restore();
+  f.failClassCleanup = true;
+  assert.equal(await f.learning.logout(), false);
+  assert.deepEqual(envelope(f).accounts, []);
+  assert.equal(f.learning.getSnapshot().reminderCleanupFailed, true);
+  f.failClassCleanup = false;
+  assert.equal(await f.learning.logout(), true);
+  assert.equal(f.learning.getSnapshot().reminderCleanupFailed, false);
+  assert.deepEqual(f.classCleanupCalls.at(-1), []);
 });
 test('failed logout keeps the reminder dedupe until the account commit and retries cleanup independently', async () => {
   for (const restart of [false, true]) {

@@ -41,6 +41,10 @@ class SchoolReminderJobModule : Module() {
 
     Function("isCurrent") { token: String -> SchoolReminderJobService.isCurrent(token) }
 
+    AsyncFunction("retainClassReminderDeliveries") { ids: List<Double> ->
+      SchoolNotificationsService.retainClassReminderDeliveries(checkNotNull(appContext.reactContext), ids.map { it.toLong() }.toSet())
+    }
+
     AsyncFunction("appendRuntimeLog") { operation: String, result: String, duration: Double?, status: Int?, code: String? ->
       RuntimeLog.append(checkNotNull(appContext.reactContext).filesDir, operation, result, duration?.toLong(), status, code)
     }

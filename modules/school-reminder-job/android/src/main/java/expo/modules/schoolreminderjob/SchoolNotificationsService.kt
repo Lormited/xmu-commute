@@ -15,11 +15,16 @@ import expo.modules.notifications.notifications.presentation.builders.ExpoNotifi
 import expo.modules.notifications.service.NotificationsService
 import expo.modules.notifications.service.delegates.SharedPreferencesNotificationCategoriesStore
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 
 class SchoolNotificationsService : NotificationsService() {
   companion object {
     private val notificationLock = Any()
+
+    fun retainClassReminderDeliveries(context: Context, owners: Set<Long>) = synchronized(notificationLock) {
+      SchoolNotificationPresentation.retainClassReminderDeliveries(context, owners)
+    }
   }
 
   override fun handleIntent(context: Context, intent: Intent) = synchronized(notificationLock) {
@@ -104,6 +109,22 @@ internal object SchoolNotificationPresentation {
     if (!editor.putLong(tag, startAt).commit()) {
       RuntimeLog.append(context.filesDir, "notification", "failed")
     }
+  }
+
+  fun retainClassReminderDeliveries(context: Context, owners: Set<Long>) {
+    val preferences = deliveredClasses(context)
+    val now = System.currentTimeMillis()
+    val obsolete = preferences.all.filter { (tag, value) ->
+      val owner = runCatching { JSONArray(tag.removePrefix("school-class:")).getLong(0) }.getOrNull()
+      owner == null || owner !in owners || value !is Long || kotlin.math.abs(value) <= now
+    }.keys
+    if (obsolete.isEmpty()) return
+    val editor = preferences.edit()
+    for (tag in obsolete) {
+      dismissClassNotification(context, tag)
+      editor.remove(tag)
+    }
+    check(editor.commit()) { "CLEANUP_FAILED" }
   }
 
   suspend fun build(
