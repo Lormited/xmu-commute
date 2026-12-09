@@ -294,7 +294,7 @@ function cacheFrom(value: unknown): SavedLearning | null {
 const reminderCleanupFailure = '已退出账号的提醒数据清理失败，请重试';
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
-export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}, clearScheduledReminders = async (_dismissPresented = false) => {}) {
+export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}, prepareScheduledReminders = async (_clearAll = false) => {}) {
   const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, exams: null, examRefreshing: false, examMessage: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, message: null, metadataRestoreFailed: false, reminderCleanupFailed: false };
   let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
@@ -462,7 +462,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         await writing;
         if (!current(version)) return false;
         if (login) {
-          await clearScheduledReminders();
+          await prepareScheduledReminders();
           if (!current(version)) return false;
           const authentication = device.authenticate();
           progress('正在验证学校登录');
@@ -815,7 +815,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     publish({ refreshing: false, historyRefreshing: false, examRefreshing: false, loggingIn: true });
     try {
       await writing;
-      if (changingSelected) await clearScheduledReminders();
+      if (changingSelected) await prepareScheduledReminders();
       if (remove) for (const id of ids) await stopReminders(id);
       const { account, selected, learning, accounts, settings, exams = null, reminderCleanupFailed = false } = await (remove ? device.remove(ids) : device.select(target));
       attendanceNeedsSave = false;
@@ -910,7 +910,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (state.account) return changeAccount([state.account.lntId]);
       if (!state.metadataRestoreFailed) return false;
       try {
-        await clearScheduledReminders(true);
+        await prepareScheduledReminders(true);
         await device.clear();
         publish({ ...empty, ...defaultSettings(), accounts: [] });
         return true;

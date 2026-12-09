@@ -5,8 +5,8 @@ import { logRuntime } from './runtime-logger';
 import { createScheduledReminderQueue, prepareReminderChannel } from './scheduled-reminder-queue';
 
 const channelId = 'school-exam';
-const { serialize, clear: clearExamReminders } = createScheduledReminderQueue(channelId);
-export { clearExamReminders };
+const { serialize, prepareAccountChange: prepareExamAccountChange } = createScheduledReminderQueue(channelId);
+export { prepareExamAccountChange };
 
 export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
@@ -23,7 +23,7 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
     })), api.cancelScheduledNotificationAsync, async item => {
       const latest = getSnapshot();
-      if (!permitted || item.at <= Date.now() || latest.loggingIn || latest.account?.lntId !== item.accountId ||
+      if (!permitted || item.at <= Date.now() || latest.account?.lntId !== item.accountId ||
         !latest.examReminders || !latest.examOffsets.includes(item.offset)) return;
       await api.scheduleNotificationAsync({
         identifier: item.identifier,

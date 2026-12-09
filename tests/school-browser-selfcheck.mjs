@@ -2655,6 +2655,30 @@ test('history page entry, toolbar and pull context refresh history independently
 });
 
 
+test('preview history uses the existing simulated refresh and feedback without school requests', async () => {
+  const f = fixture();
+  const app = pages(f, true);
+  await app.render().login();
+  app.render();
+  const tree = app.pageTree(app.historyPage());
+  const button = app.find(tree, props => props?.label === '同步所有学习数据');
+  assert.ok(button);
+  const refreshAndComplete = action => {
+    action();
+    assert.equal(app.render().refreshing, true);
+    assert.equal(app.todoClock.timer.delay, 850);
+    app.todoClock.timer.callback();
+    assert.equal(app.render().syncResult, 'success');
+    assert.equal(app.todoClock.timer.delay, 1000);
+    app.todoClock.timer.callback();
+    assert.equal(app.render().syncResult, null);
+  };
+  refreshAndComplete(button.props.onPress);
+  const scroll = app.find(tree, props => props?.value?.refresh);
+  refreshAndComplete(() => app.pull(scroll.props.value));
+  assert.equal(f.calls.length, 0);
+});
+
 test('settings timetable switch controls the real saved preference and preview stays local', async () => {
   for (const preview of [false, true]) {
     const raw = cacheEnvelope({ version: 1, refreshSchedule: false });

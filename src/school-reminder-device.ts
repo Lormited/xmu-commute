@@ -6,8 +6,8 @@ import { methodLabel, type Rollcall } from './demo-data';
 import { createLearning, type Account } from './learning';
 import { nextReminderWindow } from './schedule';
 import { schoolDevice } from './school-device';
-import { clearExamReminders, syncExamReminders as syncExams } from './exam-notifications';
-import { clearClassReminders, syncClassReminders as syncClasses } from './class-notifications';
+import { prepareExamAccountChange, syncExamReminders as syncExams } from './exam-notifications';
+import { prepareClassAccountChange, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
 
 type JobData = { token: string };
@@ -24,7 +24,7 @@ const channelId = 'school-attendance';
 const pollInterval = 60_000;
 const job = Platform.OS === 'android' ? requireOptionalNativeModule<NativeJob>('SchoolReminderJob') : null;
 export const schoolRemindersAvailable = !!job;
-export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, async dismissPresented => { await Promise.all([clearExamReminders(dismissPresented), clearClassReminders(dismissPresented)]); });
+export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, async clearAll => { await Promise.all([prepareExamAccountChange(clearAll), prepareClassAccountChange(clearAll)]); });
 export const syncExamReminders = (prompt = false) => syncExams(schoolLearning.getSnapshot, prompt);
 export const syncClassReminders = (prompt = false) => syncClasses(schoolLearning.getSnapshot, prompt);
 const file = (id: number) => new File(Paths.document, `school-reminders-${id}.json`);
@@ -129,10 +129,11 @@ export async function setSchoolReminders(enabled: boolean) {
 }
 
 export async function stopSchoolReminders(id: number) {
-  if (schoolLearning.getSnapshot().account?.lntId !== id) return;
-  running?.stop();
-  const cancellation = job?.cancel().catch(error => { void logRuntime('background-job-work', 'failed', error); });
-  await Promise.all([pending, cancellation]);
+  if (schoolLearning.getSnapshot().account?.lntId === id) {
+    running?.stop();
+    await job?.cancel().catch(error => { void logRuntime('background-job-work', 'failed', error); });
+  }
+  await pending;
 }
 
 function wait(ms: number, signal: AbortSignal) {
@@ -169,7 +170,6 @@ async function notifyRollcalls(job: NativeJob, token: string, account: Account, 
         void logRuntime('notification', 'failed', error);
         throw error;
       }
-      if (!valid()) { await (await notifications()).dismissNotificationAsync(identifier); return; }
       saved.sent.push(id);
       await save(saved);
     });
