@@ -119,7 +119,8 @@ export function syncSchoolReminders() {
         await schedule(allowed && accountId === account?.lntId);
       }
     } finally {
-      if (!schoolLearning.getSnapshot().loggingIn) await dismissAttendanceNotices(id => id !== schoolLearning.getSnapshot().account?.lntId);
+      const latest = schoolLearning.getSnapshot();
+      if (latest.ready && !latest.metadataRestoreFailed && !latest.loggingIn) await dismissAttendanceNotices(id => id !== latest.account?.lntId);
     }
     return enabled;
   }).catch(error => {

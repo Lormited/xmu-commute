@@ -93,7 +93,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
   const cookies = new Map(webCookies.map(cookie => [cookie.name, cookie]));
   const document = '/private/app/files';
   const f = { files, calls, cookieCalls, cacheMoves, cookies, logs, runtimeRecords, runtimeLogger, cookieLoads: 0, cookieUnavailable: false,
-    failWrite: false, failMove: false, failClear: false, failCapture: false, failDelete: null,
+    failWrite: false, failMove: false, failRead: false, failReadAfterMove: false, failClear: false, failCapture: false, failDelete: null,
     classCleanupCalls: [], failClassCleanup: false,
     failCrypto: false, captureGate: null, writeGate: null, moveGate: null, beforeMove: null, handler: null,
     console: Object.fromEntries(['info', 'warn'].map(level => [level, (...args) => logs.push([level, ...args])])) };
@@ -101,7 +101,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     constructor(root, name) { this.name = posix.relative(document, posix.resolve(root.uri ?? root, name)); }
     get uri() { return this.name; }
     get exists() { return files.has(this.name); }
-    async text() { return files.get(this.name); }
+    async text() { if (f.failRead && this.name === cacheName) throw Error('DISK'); return files.get(this.name); }
     async write(value) {
       if (this.name === 'school-learning.tmp' && f.writeGate) await f.writeGate.promise;
       if (f.failWrite) throw Error('DISK');
@@ -162,6 +162,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
       if (f.failMove) throw Error('DISK');
       files.set(to, files.get(from)); files.delete(from);
       cacheMoves.push(to);
+      if (f.failReadAfterMove && to === cacheName) f.failRead = true;
     } },
     'expo-crypto': { randomUUID, getRandomBytesAsync: async size => {
       if (f.prepareGate) await f.prepareGate.promise;
@@ -420,6 +421,26 @@ test('batch logout removes only selected accounts and selects the first survivor
     assert.equal(snapshot.showWeekends, true);
   }
 });
+test('account selection and removal publish the committed cache even if the next disk read fails', async () => {
+  for (const removing of [false, true]) {
+    const data = JSON.parse(cacheEnvelope(learningFixture()));
+    const account = { ...recoveryAccount, lntId: 43, studentNumber: '004343' };
+    data.accounts.push({ account, learning: learningFixture({ account }), session: null });
+    data.settings.showWeekends = true;
+    const f = fixture(new Map([[cacheName, JSON.stringify(data)]]));
+    await f.learning.restore();
+    f.failReadAfterMove = true;
+    assert.equal(await (removing ? f.learning.logout([42]) : f.learning.selectAccount(43)), true);
+    assert.equal(f.failRead, true);
+    const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.account.lntId, 43);
+    assert.deepEqual(Array.from(snapshot.accounts, item => item.lntId), removing ? [43] : [42, 43]);
+    assert.equal(envelope(f).selectedId, 43);
+    assert.equal(snapshot.showWeekends, true);
+    assert.equal(snapshot.reminderCleanupFailed, false);
+  }
+});
+
 test('class delivery cleanup failure is retried after the account commit', async () => {
   const f = await boundFixture(learningFixture());
   await f.learning.restore();
