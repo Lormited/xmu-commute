@@ -18,6 +18,7 @@ type NativeJob = {
   finish(token: string, nextAt: number | null): Promise<void>;
   post(token: string, identifier: string, endAt: number, rollcallId: string, accountId: number, course: string, method: string): Promise<boolean>;
   isCurrent(token: string): boolean;
+  isBatteryOptimizationExempt?(): boolean;
   addListener(event: 'onStop', listener: (data: JobData) => void): { remove(): void };
 };
 type SavedReminders = { accountId: number; sent: string[] };
@@ -25,6 +26,10 @@ const { id: channelId, name: channelName } = reminderChannels.attendance;
 const pollInterval = 60_000;
 const job = Platform.OS === 'android' ? requireOptionalNativeModule<NativeJob>('SchoolReminderJob') : null;
 export const schoolRemindersAvailable = !!job;
+export function isBatteryOptimizationExempt() {
+  try { return job?.isBatteryOptimizationExempt?.() === true; }
+  catch { return false; }
+}
 export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, settleReminderAccount);
 export const syncExamReminders = (prompt = false) => syncExams(schoolLearning.getSnapshot, prompt);
 export const syncClassReminders = (prompt = false) => syncClasses(schoolLearning.getSnapshot, prompt);

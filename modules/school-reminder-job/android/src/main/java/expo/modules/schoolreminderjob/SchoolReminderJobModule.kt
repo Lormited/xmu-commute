@@ -2,6 +2,7 @@ package expo.modules.schoolreminderjob
 
 import android.app.NotificationManager
 import android.content.Intent
+import android.os.PowerManager
 import androidx.core.content.FileProvider
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
@@ -40,6 +41,11 @@ class SchoolReminderJobModule : Module() {
     }).runOnQueue(Queues.MAIN)
 
     Function("isCurrent") { token: String -> SchoolReminderJobService.isCurrent(token) }
+
+    Function("isBatteryOptimizationExempt") {
+      val context = appContext.reactContext ?: return@Function false
+      context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }
 
     AsyncFunction("retainClassReminderDeliveries") { ids: List<Double> ->
       SchoolNotificationsService.retainClassReminderDeliveries(checkNotNull(appContext.reactContext), ids.map { it.toLong() }.toSet())

@@ -3,6 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Directory } from 'expo-file-system';
 import { useLocalSearchParams } from 'expo-router';
 import { useDemo } from '@/demo-context';
+import { fullTodoDeadline, todoFixtures } from '@/demo-data';
 import { downloadableHomeworkUpload, homeworkText, todoDetail, type HomeworkUpload } from '@/learning';
 import { schoolLearning } from '@/school-reminder-device';
 import { DetailScreen, Icon, Note, c, s } from '@/ui';
@@ -15,11 +16,12 @@ function attachmentSize(bytes: number) {
 
 export default function TodoDetail() {
   const { id, accountId } = useLocalSearchParams<{ id: string; accountId?: string }>();
-  const { state, real, data, todos } = useDemo();
+  const { state, real, data } = useDemo();
   const [downloading, setDownloading] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState('');
   const schoolTodo = real ? todoDetail(data, id, accountId) : undefined;
-  const todo = real ? schoolTodo : todos.find(item => item.id === id);
+  const demoTodo = real ? undefined : todoFixtures(state.longText).find(item => item.id === id);
+  const todo = real ? schoolTodo : demoTodo && { ...demoTodo, deadline: fullTodoDeadline(demoTodo.endTime) };
   const detail = schoolTodo?.detail;
   async function download(upload: HomeworkUpload) {
     setDownloading(true);

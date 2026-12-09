@@ -2,7 +2,11 @@
 export const DEMO_CODE = '0000';
 export const DEMO_STUDENT_ID = '00000000000000';
 export const DEMO_DAY = '2026-10-26';
-export const TERM = { name: '2026—2027 学年 · 第一学期', currentWeek: 8, weeks: 18 };
+export const TERM = { name: academicTermLabel('20261'), currentWeek: 8, weeks: 18 };
+export function academicTermLabel(code?: string) {
+  const term = /^(\d{4})([123])$/.exec(code ?? '');
+  return term ? `${term[1]}-${Number(term[1]) + 1}学年 第${term[2]}学期` : '当前学期';
+}
 export type Course = {
   id: string; title: string; teacher: string; room: string; color: string; tint: string;
 };
@@ -91,23 +95,24 @@ export function weekDays(week: number) {
   });
 }
 export type Todo = { id: string; title: string; course: string; type: string; deadline: string | null };
-export const todos: Todo[] = [
-  { id: 'reading', title: '阅读：设计中的设计', course: '设计思维与方法', type: 'homework', deadline: '明天 18:00' },
-  { id: 'writing', title: 'Unit 4 · A letter to the future', course: '大学英语', type: 'homework', deadline: '后天 23:59' },
-  { id: 'coding', title: '实验三：循环与数组', course: '程序设计基础', type: 'homework', deadline: '周四 22:00' },
-  { id: 'calculus', title: '第三章习题：导数的应用', course: '高等数学', type: 'homework', deadline: '周五 18:00' },
-  { id: 'physics-report', title: '实验报告：测量与误差分析', course: '大学物理', type: 'homework', deadline: '周五 23:59' },
-  { id: 'literature-notes', title: '《边城》阅读札记', course: '中国现当代文学', type: 'homework', deadline: '周六 18:00' },
-  { id: 'ecology-observation', title: '校园植物观察记录', course: '生态与环境', type: 'homework', deadline: '周日 20:00' },
-  { id: 'logic', title: '组合逻辑电路设计', course: '数字逻辑与电路', type: 'homework', deadline: '11月2日 23:59' },
-  { id: 'english-audio', title: 'Listening practice · Week 8', course: '大学英语', type: 'homework', deadline: '11月3日 18:00' },
-  { id: 'survey', title: '本周课堂学习反馈', course: '高等数学', type: 'questionnaire', deadline: null },
-];
-export function todoFixtures(longText: boolean): Todo[] {
+type DemoTodo = Todo & { endTime: string | null };
+export const todos: DemoTodo[] = [
+  { id: 'reading', title: '阅读：设计中的设计', course: '设计思维与方法', type: 'homework', endTime: '2026-10-27T18:00:00+08:00' },
+  { id: 'writing', title: 'Unit 4 · A letter to the future', course: '大学英语', type: 'homework', endTime: '2026-10-28T23:59:00+08:00' },
+  { id: 'coding', title: '实验三：循环与数组', course: '程序设计基础', type: 'homework', endTime: '2026-10-29T22:00:00+08:00' },
+  { id: 'calculus', title: '第三章习题：导数的应用', course: '高等数学', type: 'homework', endTime: '2026-10-30T18:00:00+08:00' },
+  { id: 'physics-report', title: '实验报告：测量与误差分析', course: '大学物理', type: 'homework', endTime: '2026-10-30T23:59:00+08:00' },
+  { id: 'literature-notes', title: '《边城》阅读札记', course: '中国现当代文学', type: 'homework', endTime: '2026-10-31T18:00:00+08:00' },
+  { id: 'ecology-observation', title: '校园植物观察记录', course: '生态与环境', type: 'homework', endTime: '2026-11-01T20:00:00+08:00' },
+  { id: 'logic', title: '组合逻辑电路设计', course: '数字逻辑与电路', type: 'homework', endTime: '2026-11-02T23:59:00+08:00' },
+  { id: 'english-audio', title: 'Listening practice · Week 8', course: '大学英语', type: 'homework', endTime: '2026-11-03T18:00:00+08:00' },
+  { id: 'survey', title: '本周课堂学习反馈', course: '高等数学', type: 'questionnaire', endTime: null },
+].map(item => ({ ...item, deadline: relativeTodoDeadline(item.endTime, new Date(DEMO_DAY + 'T00:00:00+08:00')) }));
+export function todoFixtures(longText: boolean): DemoTodo[] {
   return longText ? [
     { ...todos[0], title: '阅读与讨论：从以人为中心的设计到校园公共空间的可持续更新——小组资料整理与阶段性报告' },
     ...todos.slice(1),
-    { id: 'unknown', title: '课程新增活动', course: '跨学科课程与联合教学实践', type: 'new_activity_type', deadline: null },
+    { id: 'unknown', title: '课程新增活动', course: '跨学科课程与联合教学实践', type: 'new_activity_type', deadline: null, endTime: null },
   ] : todos;
 }
 export type Method = 'number' | 'qr' | 'radar';
@@ -141,6 +146,27 @@ export function schoolClock(date = new Date()) {
 }
 export function historyDate(date = new Date()) {
   return schoolClock(date).toISOString().slice(0, 10);
+}
+export function dateTimeLabel(date: string, time: string) {
+  const [year, month, day] = date.split('-');
+  const displayTime = time.split('-').map(part => part.replace(/^0(?=\d:)/, '')).join(' — ');
+  return `${year}年${Number(month)}月${Number(day)}日 ${displayTime}`;
+}
+export function fullTodoDeadline(endTime: string | null) {
+  if (!endTime) return null;
+  const end = schoolClock(new Date(endTime)).toISOString();
+  return dateTimeLabel(end.slice(0, 10), end.slice(11, 16));
+}
+export function relativeTodoDeadline(endTime: string | null, now = new Date()) {
+  if (!endTime) return null;
+  const end = schoolClock(new Date(endTime));
+  const today = new Date(historyDate(now));
+  const days = Math.floor((end.getTime() - today.getTime()) / 86_400_000);
+  const dayOfWeek = (today.getUTCDay() + 6) % 7;
+  const date = days >= 0 && days < 3 ? ['今天', '明天', '后天'][days]
+    : days >= -dayOfWeek && days < 7 - dayOfWeek ? '周' + '日一二三四五六'[end.getUTCDay()]
+    : end.getUTCMonth() + 1 + '月' + end.getUTCDate() + '日';
+  return date + ' ' + end.toISOString().slice(11, 16);
 }
 export function visibleHistory(items: HistoryItem[], filter: 'today' | 'all', day = historyDate()) {
   return items.filter(item => filter === 'all' || item.date === day).sort((a, b) => a.at != null && b.at != null ? b.at - a.at : (b.date + b.time).localeCompare(a.date + a.time));

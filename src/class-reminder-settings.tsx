@@ -28,7 +28,7 @@ export function ClassReminderSettingsRows() {
       trailing={<Switch accessibilityLabel="课前提醒" disabled={changing || (real && data.loggingIn)} value={data.classReminders}
         onValueChange={withLightFeedback((enabled: boolean) => { void toggle(enabled); })}
         {...settingSwitchColors} />} />
-    {data.classReminders && <SettingRow icon="alarm-outline" title="提前时间" last trailing={<View style={[s.inline, { alignItems: 'baseline' }]}>
+    {data.classReminders && <SettingRow icon="time-outline" title="提前时间" last trailing={<View style={[s.inline, { alignItems: 'baseline' }]}>
       <TextInput accessibilityLabel="课前提醒提前分钟数" value={draft ?? String(data.classReminderMinutes)}
         inputMode="numeric" keyboardType="number-pad" maxLength={3} selectTextOnFocus
         onChangeText={text => {

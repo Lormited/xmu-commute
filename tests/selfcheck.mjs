@@ -18,6 +18,11 @@ assert.deepEqual(sessionsForWeek(0), []);
 assert.deepEqual(sessionsForWeek(19), []);
 assert.equal(courses.length, 9);
 assert.equal(todos.length, 10);
+assert.equal(TERM.name, '2026-2027学年 第1学期');
+assert.deepEqual(todos.map(todo => todo.deadline), [
+  '明天 18:00', '后天 23:59', '周四 22:00', '周五 18:00', '周五 23:59',
+  '周六 18:00', '周日 20:00', '11月2日 23:59', '11月3日 18:00', null,
+]);
 assert.equal(sessionsForWeek(8).length, 12);
 assert.equal(periods.length, 11, 'there is no twelfth lesson period');
 assert.ok(sessionsForWeek(8).some(item => item.id === 'circuits-fri'));
@@ -98,7 +103,7 @@ assert.equal(state.showWeekends, false);
 assert.equal(state.learningPage, 0, 'new app sessions default to assignments');
 assert.equal('refreshStyle' in state, false, 'toolbar refresh is the only version');
 assert.equal('scheduleSpacing' in state, false, 'compact timetable spacing is permanent');
-assert.equal(state.courseStyle, 'grid', 'courses default to the two-column view');
+assert.equal(state.courseStyle, 'list', 'courses default to the spacious list');
 assert.equal('homeCourseInfo' in state, false, 'the old information-order setting stays removed');
 assert.equal('homeCardStyle' in state, false, 'the chosen today card has no layout setting');
 assert.equal(state.accountCardStyle, 'stacked');

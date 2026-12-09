@@ -1,7 +1,7 @@
 import { decodeHTMLStrict } from 'entities';
 import { readSchedule, scheduleRowsFrom, schoolScheduleView, schoolWeekday, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
-import { historyDate, methodLabel, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './demo-data.ts';
+import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './demo-data.ts';
 import { isPosition, type Position } from './location-attendance.ts';
 import { qrData } from './qr.ts';
 import { defaultExamOffsets, examOffsets, type ExamOffset, type ExamCache } from './exams.ts';
@@ -16,7 +16,7 @@ export type GlobalSettings = {
   classReminders: boolean; classReminderMinutes: number;
 };
 export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false,
-  listStyle: 'space', courseStyle: 'grid', accountCardStyle: 'stacked', conflictStyle: 'fold',
+  listStyle: 'space', courseStyle: 'list', accountCardStyle: 'stacked', conflictStyle: 'fold',
   autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets], classReminders: false, classReminderMinutes: 10 });
 export function settingsFrom(value: unknown): GlobalSettings {
   const settings = value as GlobalSettings;
@@ -79,25 +79,14 @@ export type SchoolDevice = {
 };
 export const todoKey = (item: SchoolTodo) => `${item.type}:${item.course_id}:${item.id}`;
 export function todoView(item: SchoolTodo, now = new Date()) {
-  let deadline: string | null = null;
-  if (item.end_time) {
-    const end = schoolClock(new Date(item.end_time));
-    const today = new Date(historyDate(now));
-    const days = Math.floor((end.getTime() - today.getTime()) / 86_400_000);
-    const dayOfWeek = (today.getUTCDay() + 6) % 7;
-    const date = days >= 0 && days < 3 ? ['今天', '明天', '后天'][days]
-      : days >= -dayOfWeek && days < 7 - dayOfWeek ? '周' + '日一二三四五六'[end.getUTCDay()]
-      : end.getUTCMonth() + 1 + '月' + end.getUTCDate() + '日';
-    deadline = date + ' ' + end.toISOString().slice(11, 16);
-  }
-  return { id: todoKey(item), title: item.title, course: item.course_name, type: item.type, deadline };
+  return { id: todoKey(item), title: item.title, course: item.course_name, type: item.type, deadline: relativeTodoDeadline(item.end_time, now) };
 }
 export function todoDetail(snapshot: Pick<LearningSnapshot, 'account' | 'todos'>, id: string, accountId: string | undefined) {
   if (!snapshot.account || String(snapshot.account.lntId) !== accountId) return;
   const item = snapshot.todos.find(todo => todoKey(todo) === id);
   if (!item) return;
   return { title: item.title, course: item.course_name,
-    deadline: item.end_time ? schoolClock(new Date(item.end_time)).toISOString().slice(0, 16).replace('T', ' ') : null,
+    deadline: fullTodoDeadline(item.end_time),
     ...(item.detail ? { detail: item.detail } : {}) };
 }
 function homeworkDetailFrom(value: unknown): HomeworkDetail {

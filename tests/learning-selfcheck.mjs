@@ -576,15 +576,16 @@ test('invalid learning data preserves the independently restored accounts and gl
   assert.equal(snapshot.authenticated, false);
   assert.equal(snapshot.todosAt, null);
   assert.match(snapshot.message, /读取失败/);
-  assert.equal(await f.learning.setSettings({ reminders: false, courseStyle: 'list' }), true);
+  assert.equal(snapshot.courseStyle, 'list');
+  assert.equal(await f.learning.setSettings({ reminders: false, courseStyle: 'grid' }), true);
   assert.equal(f.learning.getSnapshot().reminders, false);
-  assert.equal(f.learning.getSnapshot().courseStyle, 'list');
+  assert.equal(f.learning.getSnapshot().courseStyle, 'grid');
   assert.equal(f.stored(), raw);
   const reopened = createLearning(f.device);
   assert.equal(await reopened.restore(), true);
   assert.deepEqual(reopened.getSnapshot().accounts, [boundAccount, second]);
   assert.equal(reopened.getSnapshot().reminders, false);
-  assert.equal(reopened.getSnapshot().courseStyle, 'list');
+  assert.equal(reopened.getSnapshot().courseStyle, 'grid');
   assert.equal(reopened.getSnapshot().showWeekends, true);
   assert.match(reopened.getSnapshot().message, /读取失败/);
 });
@@ -1674,7 +1675,7 @@ test('todo details resolve the selected account cache and show the full school d
   await f.learning.restore();
   const snapshot = f.learning.getSnapshot();
   assert.deepEqual(todoDetail(snapshot, 'homework:3:7', '42'), {
-    title: '学校待办', course: '测试课程', deadline: '2027-01-01 00:05',
+    title: '学校待办', course: '测试课程', deadline: '2027年1月1日 0:05',
   });
   assert.equal(todoDetail(snapshot, 'homework:3:7', '99'), undefined);
   assert.equal(todoDetail(snapshot, 'homework:4:7', '42'), undefined);

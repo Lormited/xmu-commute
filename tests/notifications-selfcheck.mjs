@@ -47,6 +47,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   const job = { async schedule(at) { if (fixture.scheduleFailure) throw Error('JOB_SCHEDULE private-account'); scheduled.push(at); }, async cancel() { if (fixture.cancelFailure) throw Error('JOB_CANCEL private-account'); current = null; },
     async finish(token, at) { finished.push([token, at]); }, isCurrent: token => token === current,
     post: (...args) => fixture.post(...args),
+    isBatteryOptimizationExempt: () => fixture.batteryExempt?.(),
     addListener(_event, listener) { onStop = listener; return { remove() { onStop = undefined; } }; } };
   const fixture = { files, scheduled, finished, notices, dismissed, calls, runtimeRecords, account, presented, permission: true, isCurrent: job.isCurrent,
     readFile: uri => files.get(uri),
@@ -119,6 +120,17 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     setTimeout: (callback, ms) => { timers.set(callback, now + ms); return callback; }, clearTimeout: callback => timers.delete(callback) }));
   return fixture;
 }
+
+test('the battery exemption query reflects the native response and handles unavailability', () => {
+  const fixture = schoolFixture();
+  assert.equal(fixture.isBatteryOptimizationExempt(), false);
+  fixture.batteryExempt = () => true;
+  assert.equal(fixture.isBatteryOptimizationExempt(), true);
+  fixture.batteryExempt = () => false;
+  assert.equal(fixture.isBatteryOptimizationExempt(), false);
+  fixture.batteryExempt = () => { throw Error('UNAVAILABLE'); };
+  assert.equal(fixture.isBatteryOptimizationExempt(), false);
+});
 
 test('the Job saves and publishes changes before posting and skips unchanged lists', async () => {
   const fixture = schoolFixture();

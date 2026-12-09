@@ -57,9 +57,9 @@ test('a school Monday anchor before midnight in America uses the same exact remi
 
 test('semester display uses the validated school code even with an English cached name', () => {
   const { schedule } = makeData();
-  for (const [jwTermCode, name] of [['20261', '第一'], ['20262', '第二'], ['20263', '第三']]) {
+  for (const [jwTermCode, semester] of [['20261', 1], ['20262', 2], ['20263', 3]]) {
     const cached = { ...schedule, jwTermCode, name: 'Fall semester of the 2026-2027 academic year' };
-    assert.equal(scheduleModule.schoolScheduleView({ courses, schedule: cached }, new Date(at)).name, '2026—2027 学年 · ' + name + '学期');
+    assert.equal(scheduleModule.schoolScheduleView({ courses, schedule: cached }, new Date(at)).name, '2026-2027学年 第' + semester + '学期');
   }
   assert.equal(scheduleModule.schoolScheduleView({ courses, schedule: null }, new Date(at)).name, '当前学期');
 });

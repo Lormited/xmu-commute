@@ -1,15 +1,21 @@
 import { useCallback } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { groupSessions, type Session } from '@/demo-data';
-import { ResourceBlock, Screen, Tap, c } from '@/ui';
+import { Icon, ResourceBlock, Screen, Tap, c, s } from '@/ui';
 
 import { SwipePages } from '@/swipe-pages';
 
 const ROW = 68;
 export default function Schedule() {
-  const { state, dispatch, timetable } = useDemo();
+  const { state, dispatch, timetable, real, currentScheduleWeek, syncScheduleDay } = useDemo();
+  useFocusEffect(useCallback(() => {
+    if (!real) return;
+    syncScheduleDay();
+    const subscription = AppState.addEventListener('change', status => { if (status === 'active') syncScheduleDay(); });
+    return () => subscription.remove();
+  }, [real, syncScheduleDay]));
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'web') return;
     function key(event: KeyboardEvent) {
@@ -22,7 +28,9 @@ export default function Schedule() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [dispatch, state.week]));
-  return <Screen tab scroll={false} resource="jw" allowRefresh={false} headerGap={6} title={'第 ' + state.week + ' 周'} titleProps={Platform.OS === 'web' ? undefined : {
+  return <Screen tab scroll={false} resource="jw" allowRefresh={false} headerGap={6} title={'第 ' + state.week + ' 周'}
+    headerAction={state.loggedIn && state.week !== currentScheduleWeek && <Tap haptic label="回到当前周" onPress={() => dispatch({ type: 'week', week: currentScheduleWeek })} style={[s.iconButton, { backgroundColor: 'transparent' }]}><Icon name="today-outline" size={23} /></Tap>}
+    titleProps={Platform.OS === 'web' ? undefined : {
     accessibilityRole: 'adjustable', accessibilityLabel: '课表，第' + state.week + '周', accessibilityValue: { min: timetable.minWeek, max: timetable.weeks, now: state.week, text: '第' + state.week + '周' },
     accessibilityActions: [{ name: 'increment', label: '下一周' }, { name: 'decrement', label: '上一周' }],
     onAccessibilityAction: event => dispatch({ type: 'week', week: state.week + (event.nativeEvent.actionName === 'increment' ? 1 : -1) }),
@@ -33,9 +41,9 @@ export default function Schedule() {
   </Screen>;
 }
 function WeekGrid({ week }: { week: number }) {
-  const { state, timetable } = useDemo();
+  const { state, timetable, scheduleDay } = useDemo();
   const periods = timetable.periods;
-  const days = timetable.weekDays(week).slice(0, state.showWeekends ? 7 : 5);
+  const days = timetable.weekDays(week, scheduleDay).slice(0, state.showWeekends ? 7 : 5);
   const groups = groupSessions(timetable.sessionsForWeek(week));
   return <View style={{ marginRight: 8 }}>
         <View style={t.dayHeader}>

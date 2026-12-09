@@ -1,4 +1,4 @@
-import { TERM, courseFor as demoCourseFor, sessionsForWeek as demoSessionsForWeek, courses as courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
+import { TERM, academicTermLabel, courseFor as demoCourseFor, sessionsForWeek as demoSessionsForWeek, courses as courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
 import type { Account, LearningSnapshot, SchoolDevice } from './learning.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
@@ -148,8 +148,7 @@ export function demoCourseArrangements(id: string, longText: boolean) {
 
 export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'schedule'>, now = new Date()) {
   const schedule = data.schedule;
-  const term = /^(\d{4})([123])$/.exec(schedule?.jwTermCode ?? '');
-  const name = term ? `${term[1]}—${Number(term[1]) + 1} 学年 · 第${['一', '二', '三'][Number(term[2]) - 1]}学期` : schedule?.name ?? '当前学期';
+  const name = academicTermLabel(schedule?.jwTermCode);
   const grouped = new Map<string, SchoolScheduleRow[]>();
   for (const row of schedule?.rows ?? []) {
     const ranges = teachingWeeks(row.ZCMC);
@@ -198,10 +197,10 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
       const appearance = courseColors[courseIds.indexOf(id) % courseColors.length];
       return { id, title: row?.KCMC ?? course!.name, teacher: row?.JSXM ?? '', room: row?.JASMC ?? '', color: appearance.color, tint: appearance.tint };
     },
-    weekDays(week: number) {
+    weekDays(week: number, displayDay = schoolDay) {
       return Array.from({ length: 7 }, (_, day) => {
         const date = new Date(anchor); date.setUTCDate(date.getUTCDate() + (week - (schedule?.currentWeek ?? 1)) * 7 + day);
-        return { label: ['一', '二', '三', '四', '五', '六', '日'][day], date: date.getUTCDate(), month: date.getUTCMonth() + 1, today: date.toISOString().slice(0, 10) === schoolDay };
+        return { label: ['一', '二', '三', '四', '五', '六', '日'][day], date: date.getUTCDate(), month: date.getUTCMonth() + 1, today: date.toISOString().slice(0, 10) === displayDay };
       });
     },
   };

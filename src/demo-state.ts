@@ -20,7 +20,7 @@ export function initialState(): DemoState {
     longText: false, attendance: {}, pendingAttendance: {}, history: [...historyFixtures], method: 'number', outcome: 'success', rollcalls: [], rollcallSequence: 0,
     reminders: false, notificationPermission: 'undecided', examReminders: false, examOffsets: [...defaultExamOffsets],
     classReminders: false, classReminderMinutes: 10, autoCheckUpdates: true, listStyle: 'space', showWeekends: false, refreshSchedule: false,
-    courseStyle: 'grid', accountCardStyle: 'stacked', conflictStyle: 'fold', learningPage: 0,
+    courseStyle: 'list', accountCardStyle: 'stacked', conflictStyle: 'fold', learningPage: 0,
   };
 }
 export type DemoEvent =

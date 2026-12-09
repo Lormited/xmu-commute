@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from './demo-context';
 import { courseFor, courses } from './demo-data';
-import { Icon, Tap, c } from './ui';
+import { Icon, Tap, c, s } from './ui';
 
 export function CourseList({ preview = false }: { preview?: boolean }) {
   const { state, real, data, timetable } = useDemo();
@@ -15,6 +15,7 @@ export function CourseList({ preview = false }: { preview?: boolean }) {
   return <View style={[{ marginHorizontal: preview ? 0 : 24 }, grid && k.grid]}>{items.map(course => {
     const style = grid ? k.card : k.row;
     const content = <>
+      {!grid && <View style={s.todoIcon}><Icon name="book-outline" size={21} color="#8b759f" /></View>}
       <View style={{ flex: 1, minWidth: 0, gap: grid ? 16 : 7, justifyContent: 'space-between' }}>
         <Text style={[k.title, grid && k.gridTitle]} numberOfLines={grid ? 3 : 2}>{course.title}</Text>
         <Text style={k.teacher} numberOfLines={1}>{course.subtitle}</Text>

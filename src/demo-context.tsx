@@ -7,7 +7,8 @@ import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoo
 import { demoCourseArrangements, schoolScheduleView } from './schedule';
 
 type Demo = { state: DemoState; dispatch: Dispatch<DemoEvent>; refresh: () => void; refreshHistory: () => void; refreshExams: () => Promise<boolean>; refreshing: boolean; syncResult: 'success' | 'offline' | null; historyRefreshing: boolean; historySyncResult: Demo['syncResult']; reducedMotion: boolean;
-  timetable: ReturnType<typeof schoolScheduleView>; real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; login: () => Promise<boolean>; logout: (ids?: number[]) => Promise<boolean>;
+  timetable: ReturnType<typeof schoolScheduleView>; currentScheduleWeek: number; scheduleDay: string; syncScheduleDay: () => void;
+  real: boolean; data: LearningSnapshot; todayDate: Date; todos: Todo[]; login: () => Promise<boolean>; logout: (ids?: number[]) => Promise<boolean>;
   schoolRemindersAvailable: boolean; changeSchoolReminders: (enabled: boolean) => Promise<boolean>;
   changeExamReminders: (enabled: boolean) => Promise<boolean>;
   setSettings: ReturnType<typeof createLearning>['setSettings']; selectAccount: ReturnType<typeof createLearning>['selectAccount'];
@@ -76,6 +77,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   };
   const changeExamReminders = (enabled: boolean) => setSettings({ examReminders: enabled });
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
+  const scheduleDay = historyDate(new Date());
+  const [previousScheduleDay, setScheduleDay] = useState(scheduleDay);
+  const syncScheduleDay = useCallback(() => setScheduleDay(historyDate(new Date())), []);
+  if (previousScheduleDay !== scheduleDay) setScheduleDay(scheduleDay);
   const { courses, schedule } = data;
   const timetableDay = Date.parse(historyDate(now) + 'T00:00:00+08:00');
   const timetable = useMemo<ReturnType<typeof schoolScheduleView>>(() => real ? schoolScheduleView({ courses, schedule }, new Date(timetableDay)) : {
@@ -85,11 +90,15 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     courseFor: id => courseFor(id, preview.longText), weekDays,
     courseArrangements: id => preview.load === 'empty' ? [] : demoCourseArrangements(id, preview.longText),
   }, [real, courses, schedule, timetableDay, preview.load, preview.longText]);
-  const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : timetable.currentWeek;
+  const currentScheduleWeek = Math.max(timetable.minWeek, Math.min(timetable.weeks, timetable.weekFor(new Date(scheduleDay + 'T00:00:00+08:00'))));
+  const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : currentScheduleWeek;
   const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: [], refreshSchedule: data.refreshSchedule, reminders: data.reminders, examReminders: data.examReminders, examOffsets: data.examOffsets, classReminders: data.classReminders, classReminderMinutes: data.classReminderMinutes, autoCheckUpdates: data.autoCheckUpdates, showWeekends: data.showWeekends, listStyle: data.listStyle, courseStyle: data.courseStyle, accountCardStyle: data.accountCardStyle, conflictStyle: data.conflictStyle, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;
   const dispatch = useCallback<Dispatch<DemoEvent>>(event => {
     if (real && event.type === 'week') {
-      if (data.schedule) setSelectedWeek({ term: data.schedule.jwTermCode, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, event.week)) });
+      if (data.schedule) {
+        const week = Math.max(timetable.minWeek, Math.min(timetable.weeks, event.week));
+        setSelectedWeek(week === currentScheduleWeek ? null : { term: data.schedule.jwTermCode, week });
+      }
       return;
     }
     if (real && event.type === 'refresh-schedule') { void learning.setSettings({ refreshSchedule: event.enabled }); return; }
@@ -101,7 +110,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     if (real && event.type === 'attendance-dismissed') { learning.attendanceDismissed(event); return; }
     if (real && ['scenario', 'reset', 'login', 'logout', 'refresh', 'start-rollcall', 'attendance', 'attendance-result', 'attendance-dismissed', 'permission', 'reminders'].includes(event.type)) return;
     previewDispatch(event);
-  }, [real, learning, data.schedule, timetable.minWeek, timetable.weeks]);
+  }, [real, learning, data.schedule, timetable.minWeek, timetable.weeks, currentScheduleWeek]);
   const [syncFeedback, setSyncFeedback] = useSyncFeedback(real ? data.refreshing : undefined, data.message);
   const [historyFeedback, setHistoryFeedback] = useSyncFeedback();
   const historyTask = useRef<Promise<boolean> | null>(null);
@@ -171,7 +180,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const todos = useMemo(() => real ? data.todos.map(item => todoView(item, now)) : todoFixtures(preview.longText), [real, data.todos, preview.longText, now]);
   return <Context.Provider value={{ state, dispatch, refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: syncFeedback.refreshing,
     syncResult: real && data.message ? 'offline' : syncFeedback.result, historyRefreshing: data.historyRefreshing || historyFeedback.refreshing,
-    historySyncResult: historyFeedback.result, reducedMotion, timetable, real, data, todayDate: now, todos,
+    historySyncResult: historyFeedback.result, reducedMotion, timetable, currentScheduleWeek, scheduleDay, syncScheduleDay, real, data, todayDate: now, todos,
     login, logout,
     schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings, selectAccount, submitNumber: learning.submitNumber,
     submitQr: learning.submitQr, submitLocation: learning.submitLocation }}>{children}</Context.Provider>;
