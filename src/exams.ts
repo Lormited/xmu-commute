@@ -72,5 +72,5 @@ export async function reconcileExamSchedules(plan: ReturnType<typeof examReminde
 }
 
 export function examRevision(exam: Exam) {
-  return JSON.stringify([exam.course, exam.date, exam.time, exam.room]);
+  return JSON.stringify([2, exam.course, exam.date, exam.time, exam.room]);
 }

@@ -981,7 +981,11 @@ test('exam reminder off cancels future alarms while delivered notices remain for
     './runtime-logger': { logRuntime: () => {} },
   }, { Date: { now: () => Date.parse('2027-01-01T08:00:00+08:00') } });
   const snapshot = { ready: true, account, loggingIn: false, exams: { rows: [exam] }, examReminders: true, examOffsets: [15, 30] };
+  const old = { identifier: 'school-exam:41:exam:15', content: { title: '考试提醒', autoDismiss: true,
+    data: { at: exam.startAt - 15 * 60000, revision: JSON.stringify([exam.course, exam.date, exam.time, exam.room]) } } };
+  planned.set(old.identifier, old);
   await reminders.syncExamReminders(() => snapshot);
+  assert.notStrictEqual(planned.get(old.identifier), old, 'a future notification scheduled before the upgrade is replaced');
   assert.equal(planned.size, 2);
   for (const item of planned.values()) {
     assert.equal(item.content.title, exam.course);
@@ -1045,6 +1049,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   assert.equal(await sync(), true);
   assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 50), monday(13, 50), monday(7, 50) + 604800000]);
   assert.equal(notices()[0].content.title, '合成课程');
+  assert.equal(notices()[0].content.autoDismiss, false);
   assert.equal(notices()[0].content.data.room, '101、102');
   assert.equal(notices()[0].content.data.startAt, monday(8));
   assert.equal(notices()[0].content.data.at, monday(7, 50));
@@ -1052,9 +1057,12 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   const previous = notices();
   assert.equal(await sync(), true);
   assert.deepEqual(notices(), previous, 'unchanged future arrangements remain scheduled');
+  previous[0].content.autoDismiss = true;
+  await sync();
+  assert.equal(notices()[0].content.autoDismiss, false, 'an existing auto-dismiss plan is replaced');
   snapshot = { ...snapshot, loggingIn: true };
   await sync();
-  assert.deepEqual(notices(), previous, 'an account operation does not cancel the current plan in advance');
+  assert.deepEqual(notices().map(item => item.identifier), previous.map(item => item.identifier), 'an account operation does not cancel the current plan in advance');
   snapshot = { ...snapshot, loggingIn: false };
   snapshot = { ...snapshot, classReminderMinutes: 45 };
   await sync();

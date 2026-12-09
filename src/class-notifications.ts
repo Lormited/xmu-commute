@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { classReminderPlan } from './schedule';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
-import { createScheduledReminderQueue } from './scheduled-reminder-queue';
+import { createScheduledReminderQueue, prepareReminderChannel } from './scheduled-reminder-queue';
 
 const channelId = 'school-class';
 const { serialize, clear: clearClassReminders } = createScheduledReminderQueue(channelId);
@@ -17,16 +17,11 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
     const { account, schedule, classReminders, classReminderMinutes } = snapshot;
     const accountId = account?.lntId ?? null;
     const plan = classReminderPlan(classReminders ? accountId : null, schedule, classReminderMinutes, Date.now());
-    if (classReminders) await api.setNotificationChannelAsync(channelId, {
-      name: '课前提醒', importance: api.AndroidImportance.HIGH, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
-    });
-    let permission = await api.getPermissionsAsync();
-    if (prompt && !permission.granted && classReminders) permission = await api.requestPermissionsAsync();
-    const channel = classReminders ? await api.getNotificationChannelAsync(channelId) : null;
-    const permitted = permission.granted && !!channel && channel.importance !== api.AndroidImportance.NONE;
+    const permitted = await prepareReminderChannel(api, channelId, '课前提醒', classReminders, prompt);
     const desired = new Map(plan.map(item => [item.identifier, {
       identifier: item.identifier, content: {
         title: item.course,
+        autoDismiss: false,
         body: [item.course, item.time, item.rooms.join('、') || '地点待定', item.teachers.join('、')].filter(Boolean).join(' · '),
         data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.startAt,
           course: item.course, room: item.rooms.join('、'), teacher: item.teachers.join('、') },
@@ -36,7 +31,9 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
     for (const item of await api.getAllScheduledNotificationsAsync()) {
       if (!item.identifier.startsWith(channelId + ':')) continue;
       const next = desired.get(item.identifier);
-      if (next && item.content.data?.at === next.content.data.at && item.content.title === next.content.title && item.content.body === next.content.body) desired.delete(item.identifier);
+      if (next && item.content.data?.at === next.content.data.at
+        && item.content.title === next.content.title && item.content.body === next.content.body
+        && "autoDismiss" in item.content && item.content.autoDismiss === false) desired.delete(item.identifier);
       else await api.cancelScheduledNotificationAsync(item.identifier);
     }
     for (const item of desired.values()) {

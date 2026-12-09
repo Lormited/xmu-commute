@@ -1706,7 +1706,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
       providerEffects[index] = deps;
     } }, 'react-native': native, './demo-state': demoState, './demo-data': demoData,
     './schedule': schedule, './learning': learningViews, './school-device': f, './exam-notifications': { syncExamReminders: async () => true },
-    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null, syncClassReminders: async () => true, syncExamReminders: async () => true,
+    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
       stopSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
       setSchoolReminders: remindersEnabled?.set },
   }, { Date: TodoDate,
@@ -2765,6 +2765,7 @@ test('release debug settings show the account card choice without attendance con
   assert.deepEqual(context.state.rollcalls, []);
   const lab = app.lab();
   for (const title of ['账号卡片', '课程样式', '作业样式', '冲突课程样式', '签到码服务测试']) assert.ok(app.find(lab, props => props?.title === title));
+  assert.equal(app.learningPage().props.headerAction, undefined);
   assert.equal(app.find(lab, props => props?.title === '模拟发现新版本'), undefined);
   assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
   assert.ok(app.find(app.settings(), props => props?.title === '调试设置'));
@@ -3238,6 +3239,30 @@ test('full login waits for LNT, overlaps both JW resources and saves exams with 
   const page = readFileSync(new URL('../app/exams.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(page, /useFocusEffect|useEffect/);
   assert.match(page, /onPress=\{refreshExams\}/);
+});
+
+test('real reminder settings report failed scheduling and retry the saved preferences', async () => {
+  const f = fixture();
+  const calls = [];
+  let succeeds = false;
+  f.syncExamReminders = async prompt => { calls.push(['exam', prompt]); return succeeds; };
+  f.syncClassReminders = async prompt => { calls.push(['class', prompt]); return succeeds; };
+  const app = pages(f);
+  app.render();
+  await f.learning.restore();
+  const current = app.render();
+  calls.length = 0;
+  assert.equal(await current.changeExamReminders(true), false);
+  assert.equal(f.learning.getSnapshot().examReminders, true);
+  assert.equal(await current.setSettings({ examOffsets: [15, 30] }), false);
+  assert.equal(await current.setSettings({ classReminders: true }), false);
+  assert.equal(await current.setSettings({ classReminderMinutes: 25 }), false);
+  assert.deepEqual(calls, [['exam', true], ['exam', false], ['class', true], ['class', false]]);
+  succeeds = true;
+  assert.equal(await current.setSettings({ examOffsets: [15, 30] }), true);
+  assert.equal(await current.setSettings({ classReminderMinutes: 25 }), true);
+  assert.deepEqual(Array.from(f.learning.getSnapshot().examOffsets), [15, 30]);
+  assert.equal(f.learning.getSnapshot().classReminderMinutes, 25);
 });
 
 test('Web demo reminder preferences are local and retained while switching each reminder off', async () => {

@@ -1,5 +1,18 @@
 import { Platform } from 'react-native';
 
+type Notifications = typeof import('expo-notifications');
+
+export async function prepareReminderChannel(api: Notifications, id: string, name: string, enabled: boolean, prompt: boolean) {
+  if (!enabled) return false;
+  await api.setNotificationChannelAsync(id, {
+    name, importance: api.AndroidImportance.HIGH, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
+  });
+  let permission = await api.getPermissionsAsync();
+  if (prompt && !permission.granted) permission = await api.requestPermissionsAsync();
+  const channel = await api.getNotificationChannelAsync(id);
+  return permission.granted && !!channel && channel.importance !== api.AndroidImportance.NONE;
+}
+
 export function createScheduledReminderQueue(channelId: string) {
   let pending = Promise.resolve();
   function serialize<T>(work: () => Promise<T>): Promise<T> {

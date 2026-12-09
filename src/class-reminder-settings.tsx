@@ -1,20 +1,25 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Switch, Text, TextInput, View } from 'react-native';
 import { useDemo } from './demo-context';
 import { withLightFeedback } from './haptics';
-import { syncClassReminders } from './school-reminder-device';
+import type { GlobalSettings } from './learning';
 import { c, Note, SettingRow, s } from './ui';
 
 export function ClassReminderSettingsRows() {
   const { data, real, setSettings } = useDemo();
   const [draft, setDraft] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
-  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState<Partial<GlobalSettings> | null>(null);
+  const request = useRef(0);
+  async function save(change: Partial<GlobalSettings>) {
+    const version = ++request.current;
+    setRetry(null);
+    const ok = await setSettings(change);
+    if (version === request.current) setRetry(ok ? null : change);
+  }
   async function toggle(enabled: boolean) {
     setChanging(true);
-    const saved = await setSettings({ classReminders: enabled });
-    const synced = saved && (!real || await syncClassReminders(enabled));
-    setError(!synced);
+    await save({ classReminders: enabled });
     setChanging(false);
     setDraft(null);
   }
@@ -30,11 +35,11 @@ export function ClassReminderSettingsRows() {
           if (!/^\d{0,3}$/.test(text)) return;
           setDraft(text);
           const minutes = Number(text);
-          if (minutes >= 1 && minutes <= 999) void setSettings({ classReminderMinutes: minutes }).then(saved => setError(!saved));
+          if (minutes >= 1 && minutes <= 999) void save({ classReminderMinutes: minutes });
         }} onBlur={() => setDraft(null)}
         style={{ minWidth: 54, textAlign: 'right', color: c.ink, fontSize: 16, paddingVertical: 8 }} />
       <Text style={s.small}>分钟</Text>
     </View>} />}
-    {error && <Note tone="warning">课前提醒设置未能更新或通知权限未允许，请重试。</Note>}
+    {retry && <Note tone="warning" action="重试" onPress={() => void save(retry)}>课前提醒设置未能更新或通知权限未允许，请重试。</Note>}
   </>;
 }
