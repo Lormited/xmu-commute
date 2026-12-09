@@ -94,9 +94,10 @@ class SchoolNotificationsService : NotificationsService() {
         SchoolNotificationPresentation.build(context, Notification(request), NotificationBehaviorRecord.ALLOW_ALL)
       }
       manager.notify(tag, 0, notification)
-      if (classReminder) SchoolNotificationPresentation.recordDeliveredClass(context, tag, startAt)
+      val recorded = !classReminder || SchoolNotificationPresentation.recordDeliveredClass(context, tag, startAt)
       scheduler.removeScheduledNotifications(listOf(tag))
-      RuntimeLog.append(context.filesDir, "notification", "success", SystemClock.elapsedRealtime() - started)
+      RuntimeLog.append(context.filesDir, "notification", if (recorded) "success" else "failed",
+        SystemClock.elapsedRealtime() - started, code = if (recorded) null else "REMINDER_STORAGE")
     } catch (error: Exception) {
       RuntimeLog.append(context.filesDir, "notification", "failed", SystemClock.elapsedRealtime() - started)
       throw error
@@ -130,16 +131,14 @@ internal object SchoolNotificationPresentation {
 
   // A positive start time marks a delivered class still eligible for updates.
   // A negative start time retains the delivery fact after dismissal until that class starts.
-  fun recordDeliveredClass(context: Context, tag: String, startAt: Long) {
+  fun recordDeliveredClass(context: Context, tag: String, startAt: Long): Boolean {
     val preferences = deliveredClasses(context)
     val editor = preferences.edit()
     val now = System.currentTimeMillis()
     for ((identifier, expiresAt) in preferences.all) {
       if (expiresAt is Long && kotlin.math.abs(expiresAt) <= now) editor.remove(identifier)
     }
-    if (!editor.putLong(tag, startAt).commit()) {
-      RuntimeLog.append(context.filesDir, "notification", "failed")
-    }
+    return editor.putLong(tag, startAt).commit()
   }
 
   fun retainClassReminderDeliveries(context: Context, owners: Set<Long>) {
