@@ -38,7 +38,7 @@ export function examReminderPlan(accountId: number | null, exams: Exam[], offset
   return exams.flatMap(exam => offsets.map(offset => ({
     identifier: 'school-exam:' + accountId + ':' + exam.id + ':' + offset,
     accountId, exam, offset, at: exam.startAt - offset * 60000,
-  }))).filter(item => item.at > now).sort((a, b) => a.at - b.at);
+  }))).filter(item => item.exam.startAt > now).sort((a, b) => a.at - b.at);
 }
 
 export type ExamCache = { term: string; rows: Exam[] };

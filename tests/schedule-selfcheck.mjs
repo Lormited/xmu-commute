@@ -184,7 +184,7 @@ test('today advances at the actual lesson end, including gaps and overlapping le
   assert.equal(scheduleModule.currentCourseIndex([sessions[0]], new Date('2026-11-13T23:00:00+08:00')), 0);
 });
 
-test('class reminders merge contiguous sections before filtering elapsed reminders', () => {
+test('class reminders merge contiguous sections before excluding classes that have started', () => {
   const { schedule } = makeData([
     { ...row, KSJCDM: '1', JSJCDM: '1', JSSJ: '0845' },
     { ...row, WID: 'continuation', KSJCDM: '2', JSJCDM: '2', KSSJ: '0855', JSXM: '李老师' },
@@ -196,5 +196,6 @@ test('class reminders merge contiguous sections before filtering elapsed reminde
   const plan = scheduleModule.classReminderPlan(42, current, 10, local(7));
   assert.deepEqual(plan.map(item => item.at), [local(7, 50), local(14, 20)]);
   assert.deepEqual(new Set(plan[0].teachers), new Set(['张老师', '王老师', '李老师']));
+  assert.deepEqual(scheduleModule.classReminderPlan(42, current, 10, local(7, 55)).map(item => item.at), [local(7, 50), local(14, 20)]);
   assert.deepEqual(scheduleModule.classReminderPlan(42, current, 10, local(8, 30)).map(item => item.at), [local(14, 20)]);
 });

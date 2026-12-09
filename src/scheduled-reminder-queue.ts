@@ -20,17 +20,17 @@ export function createScheduledReminderQueue(channelId: string) {
     pending = task.then(() => {}, () => {});
     return task;
   }
-  function prepareAccountChange(clearAll = false) {
-    if (!clearAll || Platform.OS !== 'android') return pending;
+  function settleAccount(accountId?: number | null) {
+    if (accountId === undefined || Platform.OS !== 'android') return pending;
     return serialize(async () => {
       const api = await import('expo-notifications');
       for (const item of await api.getAllScheduledNotificationsAsync()) {
-        if (item.identifier.startsWith(channelId + ':')) await api.cancelScheduledNotificationAsync(item.identifier);
+        if (item.identifier.startsWith(channelId + ':') && (accountId === null || item.content.data?.accountId !== accountId)) await api.cancelScheduledNotificationAsync(item.identifier);
       }
       for (const item of await api.getPresentedNotificationsAsync()) {
-        if (item.request.identifier.startsWith(channelId + ':')) await api.dismissNotificationAsync(item.request.identifier);
+        if (item.request.identifier.startsWith(channelId + ':') && (accountId === null || item.request.content.data?.accountId !== accountId)) await api.dismissNotificationAsync(item.request.identifier);
       }
     });
   }
-  return { serialize, prepareAccountChange };
+  return { serialize, settleAccount };
 }

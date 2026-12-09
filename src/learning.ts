@@ -291,10 +291,10 @@ function cacheFrom(value: unknown): SavedLearning | null {
     todos: todosFrom({ todo_list: data.todos }), todosAt: data.todosAt, rollcalls, rollcallsAt: typeof data.rollcallsAt === 'number' && Number.isFinite(new Date(data.rollcallsAt).getTime()) ? data.rollcallsAt : null, attendance, history, historyAt };
 }
 
-const reminderCleanupFailure = '已退出账号的提醒数据清理失败，请重试';
+const reminderCleanupFailure = '账号提醒清理失败，请重试';
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
-export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}, prepareScheduledReminders = async (_clearAll = false) => {}) {
+export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = () => false, stopReminders = async (_accountId: number) => {}, settleReminderAccount = async (_accountId?: number | null) => {}) {
   const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, exams: null, examRefreshing: false, examMessage: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, message: null, metadataRestoreFailed: false, reminderCleanupFailed: false };
   let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
@@ -397,6 +397,15 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       });
     } else void update('normal');
   }
+  async function cleanReminderOwner(accountId: number | null) {
+    try {
+      await settleReminderAccount(accountId);
+      return true;
+    } catch (error) {
+      void logRuntime('cache-clear', 'failed', error);
+      return false;
+    }
+  }
   function restore(retryCleanup = false): Promise<boolean> {
     if (changingAccount) return Promise.resolve(false);
     if (restoring) return restoring;
@@ -405,16 +414,20 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const version = generation;
     const attempt = (async () => {
       try {
-        const { learning, account, selected, accounts, settings, exams = null, reminderCleanupFailed = false } = await device.load();
+        const { learning, account, selected, accounts, settings, exams = null, reminderCleanupFailed: deviceCleanupFailed = false } = await device.load();
         if (!current(version)) return false;
         let saved: SavedLearning | null = null;
         let message: string | null = null;
         try { saved = cacheFrom(learning); }
         catch (error) { void logRuntime('cache-read', 'failed', error); message = '学校本机数据读取失败，请重试或退出清理'; }
         const cachedAccount = saved?.account ?? null;
+        const selectedAccount = account ?? selected ?? cachedAccount;
+        const ownerCleaned = await cleanReminderOwner(selectedAccount?.lntId ?? null);
+        if (!current(version)) return false;
+        const reminderCleanupFailed = deviceCleanupFailed || !ownerCleaned;
         if (selected && !saved && !message) message = '学校学习数据缺失，请重新登录';
         attendanceNeedsSave = false;
-        publish({ ...empty, ...saved, ...settings, exams, accounts, account: account ?? selected ?? cachedAccount, ready: true, authenticated: !!account && !!saved, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null) });
+        publish({ ...empty, ...saved, ...settings, exams, accounts, account: selectedAccount, ready: true, authenticated: !!account && !!saved, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null) });
         return true;
       } catch {
         if (current(version)) {
@@ -452,6 +465,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const progress = (loginProgress: string) => { if (login && current(version)) publish({ loginProgress }); };
     publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : { homeRefreshAt: refreshAt }) });
     const active = { task: null! as Promise<boolean>, historySaved: false };
+    let remindersClean = true;
     active.task = (async () => {
       let failure = '学校登录失败，请重试';
       let authorized = !login;
@@ -462,7 +476,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         await writing;
         if (!current(version)) return false;
         if (login) {
-          await prepareScheduledReminders();
+          await settleReminderAccount();
           if (!current(version)) return false;
           const authentication = device.authenticate();
           progress('正在验证学校登录');
@@ -647,7 +661,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
               let cached: SavedLearning | null = null;
               try { cached = cacheFrom(restored.learning); } catch {}
               publish({ ...empty, ...cached, ...restored.settings, accounts: restored.accounts, account: restored.selected,
-                authenticated: !!restored.account, exams: restored.exams ?? null, loggingIn: true, message: failure });
+                authenticated: !!restored.account, exams: restored.exams ?? null, reminderCleanupFailed: restored.reminderCleanupFailed ?? false, loggingIn: true, message: failure });
             } else if (current(version)) publish({ ...empty, accounts: state.accounts, message: failure });
             return false;
           }
@@ -662,11 +676,18 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         return current(version) && login && authorized && !newAccount;
       } finally {
         if (current(version) || (login && identity === loginIdentity)) {
+          if (login) {
+            remindersClean = await cleanReminderOwner(state.account?.lntId ?? null);
+            if (!remindersClean || state.reminderCleanupFailed) {
+              remindersClean = false;
+              publish({ reminderCleanupFailed: true, message: state.message ? state.message + '。' + reminderCleanupFailure : reminderCleanupFailure });
+            }
+          }
           operation = null;
           publish({ loggingIn: false, loginProgress: null, refreshing: false });
         }
       }
-    })();
+    })().then(saved => saved && remindersClean);
     void active.task.then(saved => logRuntime('refresh', saved && !diagnosticError ? 'success' : 'failed', diagnosticError, Date.now() - started));
     operation = active;
     return active.task;
@@ -815,9 +836,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     publish({ refreshing: false, historyRefreshing: false, examRefreshing: false, loggingIn: true });
     try {
       await writing;
-      if (changingSelected) await prepareScheduledReminders();
-      if (remove) for (const id of ids) await stopReminders(id);
-      const { account, selected, learning, accounts, settings, exams = null, reminderCleanupFailed = false } = await (remove ? device.remove(ids) : device.select(target));
+      if (remove) await Promise.all(ids.map(stopReminders));
+      if (changingSelected) await settleReminderAccount();
+      const { account, selected, learning, accounts, settings, exams = null, reminderCleanupFailed: deviceCleanupFailed = false } = await (remove ? device.remove(ids) : device.select(target));
+      const ownerCleaned = await cleanReminderOwner(selected?.lntId ?? null);
+      const reminderCleanupFailed = deviceCleanupFailed || !ownerCleaned;
       attendanceNeedsSave = false;
       let saved: SavedLearning | null = null;
       let message: string | null = null;
@@ -825,7 +848,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       catch (error) { void logRuntime('cache-read', 'failed', error); message = '学校本机数据读取失败，请重试或退出清理'; }
       publish({ ...empty, ...saved, ...settings, exams, accounts, account: selected, authenticated: !!account && !!saved, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null),
         homeRefreshAt: selected && !account ? new Date(now()) : null });
-      if (remove && reminderCleanupFailed) {
+      if (reminderCleanupFailed) {
         void logRuntime('account-switch', 'failed', Error('CLEANUP_FAILED'), Date.now() - started);
         return false;
       }
@@ -910,7 +933,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (state.account) return changeAccount([state.account.lntId]);
       if (!state.metadataRestoreFailed) return false;
       try {
-        await prepareScheduledReminders(true);
+        await settleReminderAccount(null);
         await device.clear();
         publish({ ...empty, ...defaultSettings(), accounts: [] });
         return true;

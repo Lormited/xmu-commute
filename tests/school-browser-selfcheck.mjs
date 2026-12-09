@@ -472,7 +472,7 @@ test('failed logout keeps the reminder dedupe until the account commit and retri
     }
     const app = pages(next);
     app.render();
-    const cleanup = app.find(app.profile(), props => props?.title === '清理已退出账号提醒数据');
+    const cleanup = app.find(app.profile(), props => props?.title === '清理其他账号提醒数据');
     assert.ok(cleanup);
     assert.equal(app.find(app.profile(), props => props?.title === '清除学校登录数据'), undefined);
     assert.equal(await next.learning.logout(), false);
@@ -482,7 +482,7 @@ test('failed logout keeps the reminder dedupe until the account commit and retri
     await app.find(app.profile(), props => props?.label === '确认清理').props.onPress();
     app.render();
     assert.equal(next.learning.getSnapshot().reminderCleanupFailed, false);
-    assert.equal(app.find(app.profile(), props => props?.title === '清理已退出账号提醒数据'), undefined);
+    assert.equal(app.find(app.profile(), props => props?.title === '清理其他账号提醒数据'), undefined);
     assert.equal(next.learning.getSnapshot().account.lntId, 43);
     assert.deepEqual(Array.from(next.learning.getSnapshot().accounts, account => account.lntId), [43]);
     assert.equal(next.learning.getSnapshot().reminders, true);
