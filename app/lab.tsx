@@ -12,7 +12,7 @@ export default function Lab() {
   function choose(kind: string) { router.push({ pathname: '/debug-choice', params: { kind } }); }
   function startSimulatedAttendance() {
     dispatch({ type: 'start-rollcall', attendanceStartAt: new Date().toISOString(), code: demoCode.length === 4 ? demoCode : DEMO_CODE });
-    router.push({ pathname: '/attendance', params: { demo: '1' } });
+    router.push('/attendance');
   }
   return <DetailScreen title="调试设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>外观</Text>

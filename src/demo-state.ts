@@ -44,7 +44,6 @@ export type DemoEvent =
   | { type: 'start-rollcall'; attendanceStartAt: string; code?: string }
   | { type: 'attendance'; id: string; result: AttendanceResult }
   | { type: 'attendance-result'; id: string; result: AttendanceResult }
-  | { type: 'demo-attendance-closing' }
   | { type: 'attendance-dismissed'; ids: string[] }
   | { type: 'attendance-dismissed'; openIds: string[] }
   | { type: 'reset' };
@@ -57,7 +56,6 @@ export function activeRollcalls(state: DemoState) {
 export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
   switch (event.type) {
     case 'reset': return initialState();
-    case 'demo-attendance-closing': return state;
     case 'settings': return { ...state, ...(typeof event.change === 'function' ? event.change(state) : event.change) };
     case 'scenario': {
       // Keep the last data when toggling connectivity; refreshing offline must not clear it.

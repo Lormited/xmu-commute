@@ -1,3 +1,5 @@
+import { requireOptionalNativeModule } from 'expo';
+import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
@@ -24,7 +26,10 @@ function clearAccountReminderFiles(id: number) {
     if (file.exists) file.delete();
   }
 }
-function clearUnownedReminderFiles(accounts: Account[] = []) {
+const reminderJob = Platform.OS === 'android' ? requireOptionalNativeModule<{
+  retainClassReminderDeliveries(ids: number[]): Promise<void>;
+}>('SchoolReminderJob') : null;
+async function clearUnownedReminderData(accounts: Account[] = []) {
   const owners = new Set(accounts.map(account => account.lntId));
   let failed = false;
   for (const file of Paths.document.list()) {
@@ -32,6 +37,7 @@ function clearUnownedReminderFiles(accounts: Account[] = []) {
     if (!(file instanceof File) || !match || owners.has(Number(match[1]))) continue;
     try { file.delete(); } catch { failed = true; }
   }
+  try { await reminderJob?.retainClassReminderDeliveries([...owners]); } catch { failed = true; }
   if (failed) throw fail('CLEANUP_FAILED');
 }
 const requestTimeout = 30000;
@@ -506,7 +512,7 @@ function clear(): Promise<void> {
     const results = await Promise.allSettled([
       (async () => {
         for (const file of [cache(), temporary()]) if (file.exists) file.delete();
-        clearUnownedReminderFiles();
+        await clearUnownedReminderData();
       })(),
       // shortcut: Site storage and HTTP auth data are not covered; revisit library support if full erasure is required.
       import('@preeternal/react-native-cookie-manager').then(({ default: cookies }) => cookies.clearAllStores()),
@@ -549,11 +555,12 @@ export const schoolDevice: SchoolDevice = {
     const data = await readCache();
     check(version);
     let reminderCleanupFailed = false;
-    try { clearUnownedReminderFiles(data.accounts.map(entry => entry.account)); }
+    try { await clearUnownedReminderData(data.accounts.map(entry => entry.account)); }
     catch (error) {
       reminderCleanupFailed = true;
       void logRuntime('cache-clear', 'failed', error);
     }
+    check(version);
     const entry = selectedEntry(data);
     const session = entry?.session;
     if (!restored && !authenticating) {

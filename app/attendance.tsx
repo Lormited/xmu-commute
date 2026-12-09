@@ -14,18 +14,16 @@ import { lightFeedback } from '@/haptics';
 
 type Phase = 'input' | 'locating' | 'submitting' | AttendanceResult;
 export default function Attendance() {
-  const { state, dispatch, real, data, demoRollcall, demoAttendance, demoPendingAttendance, submitNumber, submitQr, submitLocation } = useDemo();
-  const { id, demo } = useLocalSearchParams<{ id?: string; demo?: string }>();
+  const { state, dispatch, real, data, submitNumber, submitQr, submitLocation } = useDemo();
+  const { id } = useLocalSearchParams<{ id?: string }>();
   const navigation = useNavigation();
   const focused = useIsFocused();
-  const simulated = !real || demo === '1';
-  const rollcall = simulated ? demoRollcall : id ? state.rollcalls.find(item => item.id === id) : state.rollcalls.at(-1);
+  const simulated = !real;
+  const rollcall = id ? state.rollcalls.find(item => item.id === id) : simulated ? state.rollcalls.at(-1) : undefined;
   const rollcallId = id ?? rollcall?.id ?? '';
   const insets = useSafeAreaInsets();
   const [code, setCode] = useState('');
-  const [phase, setPhase] = useState<Phase>(simulated
-    ? demoPendingAttendance[rollcallId] ?? demoAttendance[rollcallId] ?? 'input'
-    : state.pendingAttendance[rollcallId] ?? state.attendance[rollcallId] ?? 'input');
+  const [phase, setPhase] = useState<Phase>(state.pendingAttendance[rollcallId] ?? state.attendance[rollcallId] ?? 'input');
   const [message, setMessage] = useState('');
   const [querying, setQuerying] = useState(false);
   const [queryError, setQueryError] = useState('');
@@ -41,9 +39,7 @@ export default function Attendance() {
   const overlay = Platform.OS === 'web';
   const busy = phase === 'submitting' || phase === 'locating';
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
-  const eligible = simulated
-    ? !!rollcall && !demoAttendance[rollcallId] && !demoPendingAttendance[rollcallId]
-    : canAttend(state, rollcallId) && (!real || (data.authenticated && !data.loggingIn));
+  const eligible = canAttend(state, rollcallId) && (!real || (data.authenticated && !data.loggingIn));
   const method = rollcall?.method ?? 'number';
   const panelHeight = method === 'number' ? phase === 'failed' ? 316 : simulated ? 356 : 256 : 408;
   useEffect(() => {
@@ -62,14 +58,6 @@ export default function Attendance() {
     request.cancelled = true; locationRequest.current = null;
     busyRef.current = false; setPhase('input');
   }), [navigation]);
-  useEffect(() => {
-    const beforeRemove = navigation as unknown as {
-      addListener(event: 'beforeRemove', callback: () => void): () => void;
-    };
-    return beforeRemove.addListener('beforeRemove', () => {
-      if (real && demo === '1') dispatch({ type: 'demo-attendance-closing' });
-    });
-  }, [demo, dispatch, navigation, real]);
   useEffect(() => {
     if (!focused || closing.current || phase !== 'success' && phase !== 'ended') return;
     const timeout = setTimeout(close, 1000);
@@ -132,14 +120,14 @@ export default function Attendance() {
   }
   function submit(value?: string) {
     if (!mounted.current || closing.current || !navigation.isFocused() || !eligible || busyRef.current || phase === 'ended' || phase === 'success') return;
-    if (real && !simulated) {
+    if (real) {
       const input = value ?? code;
       if (method !== 'number' && method !== 'qr' || method === 'number' && !/^\d{4}$/.test(input)) return;
       busyRef.current = true;
       Keyboard.dismiss();
       setPhase('submitting');
       void (method === 'qr' ? submitQr(rollcallId, input) : submitNumber(rollcallId, input)).then(receipt => {
-        if (!simulated && receipt.result === 'success' && rollcall) uploadSuccessfulAttendance(rollcall);
+        if (receipt.result === 'success' && rollcall) uploadSuccessfulAttendance(rollcall);
         finish(receipt.result, receipt.message);
       });
       return;
@@ -204,7 +192,7 @@ export default function Attendance() {
           <AttendanceMark success={phase === 'success'} />
           <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? simulated ? '签到成功（模拟）' : message || receiptTitle : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
         </View> : phase === 'ended' ? <View style={a.result}><Icon name="time-outline" size={34} /><Text style={s.rowLabel}>{message || receiptTitle}</Text></View>
-        : real && !simulated && data.account && !data.authenticated ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
+        : real && data.account && !data.authenticated ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
         : phase === 'failed' ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text accessibilityRole="alert" style={[s.rowLabel, { textAlign: 'center' }]}>{message || (method === 'number' && code !== DEMO_CODE ? '签到码不正确' : '签到失败，请重试')}</Text><Button secondary label={eligible ? '重新签到' : '返回'} onPress={eligible ? resetInput : close} /></View>
         : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>签到不可用，请刷新后重试</Text><Button secondary label="返回" onPress={close} /></View>
         : method === 'number' ? <>
@@ -212,11 +200,11 @@ export default function Attendance() {
           <Text style={a.hint}>{simulated ? '输入四位签到码后自动提交，或从签到码服务查询' : '输入四位签到码后自动提交'}</Text>
           <Button secondary busy={querying} disabled={busy || querying || !eligible} label="查询签到码" onPress={() => void queryCode()} />
           {queryError && <Note tone="warning">{queryError}</Note>}
-        </> : real && !simulated && method === 'radar' ? <>
+        </> : real && method === 'radar' ? <>
           <View style={a.scanner}><Icon name="locate-outline" size={76} color="#a08bad" /></View>
           <Button label="获取位置并签到" onPress={() => void locate()} />
           <Text accessibilityRole={message ? 'alert' : undefined} style={a.hint}>{message || '获取设备当前位置后提交到本次签到'}</Text>
-        </> : real && !simulated && method === 'qr' ? <>
+        </> : real && method === 'qr' ? <>
           {focused && <QrAttendance onScan={submit} />}
         </> : <>
           <View style={a.scanner}><Icon name={method === 'qr' ? 'scan-outline' : 'locate-outline'} size={76} color="#a08bad" /></View>
