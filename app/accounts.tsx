@@ -28,13 +28,13 @@ export default function Accounts() {
     setBusy(false);
     if (ok && navigation.isFocused()) router.back();
   }
-  return <SheetScreen title={removing ? '退出账号' : '切换账号'} height={Math.min(620, 228 + accounts.length * 68)}>
+  return <SheetScreen title={removing ? '退出账号' : '切换账号'} height="auto">
     {removing ? <>
       {accounts.map(account => <Choice key={account.lntId} multiple title={account.name || account.studentNumber} description={account.studentNumber}
         selected={selectedIds.includes(account.lntId)} onPress={() => {
           if (!disabled) setSelected(selectedIds.includes(account.lntId) ? selectedIds.filter(id => id !== account.lntId) : [...selectedIds, account.lntId]);
         }} />)}
-      <Note>退出所选账号并清除其本机学习数据与学校会话。</Note>
+      <Note>退出账号会清除此账号厦课缓存</Note>
       <Button label="确定" busy={disabled} disabled={!selectedIds.length} onPress={confirm} />
     </> : <>
       {accounts.length > 0 && <RowGroup>{accounts.map((account, index) =>

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type AccessibilityRole, type AccessibilityState, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type AccessibilityRole, type AccessibilityState, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
@@ -87,14 +87,19 @@ export function goBack() { if (router.canGoBack()) router.back(); else router.re
 export function DetailScreen({ title, children, resource }: { title: string; children: ReactNode; resource?: Resource }) {
   return <Page back title={title} resource={resource}><View style={{ paddingHorizontal: 24, gap: 20 }}>{children}</View></Page>;
 }
-export function SheetScreen({ title, children, height = 332 }: { title: string; children: ReactNode; height?: number }) {
+export function SheetScreen({ title, children, height = 332 }: { title: string; children: ReactNode; height?: number | 'auto' }) {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const overlay = Platform.OS === 'web';
-  return <View style={overlay ? { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(52,37,65,.22)' } : { height: height + 8, backgroundColor: '#fcf8fc' }}>
+  const fitContent = height === 'auto';
+  const panelSize: ViewStyle = fitContent
+    ? { maxHeight: Math.min(620, overlay ? windowHeight * 0.88 : windowHeight - insets.top - insets.bottom - 8) }
+    : { height, maxHeight: overlay ? '88%' : undefined };
+  return <View style={overlay ? { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(52,37,65,.22)' } : { ...(fitContent ? { paddingBottom: 8 } : { height: height + 8 }), backgroundColor: '#fcf8fc' }}>
     {overlay && <Tap label={'关闭' + title + '遮罩'} onPress={goBack} style={StyleSheet.absoluteFill} />}
-    <View accessibilityViewIsModal role={overlay ? 'dialog' : undefined} style={{ height, maxHeight: overlay ? '88%' : undefined, borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden', backgroundColor: '#fcf8fc' }}>
+    <View accessibilityViewIsModal role={overlay ? 'dialog' : undefined} style={{ ...panelSize, borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden', backgroundColor: '#fcf8fc' }}>
       <View style={[s.between, { paddingLeft: 24, paddingRight: 14, minHeight: 68 }]}><Text accessibilityRole="header" style={s.headerTitle}>{title}</Text><Tap label={'关闭' + title} onPress={goBack} style={s.iconButton}><Icon name="close" /></Tap></View>
-      <Animated.ScrollView bounces alwaysBounceVertical overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 20), gap: 9 }}>{children}</Animated.ScrollView>
+      <Animated.ScrollView style={fitContent ? { flexGrow: 0, flexShrink: 1 } : undefined} bounces alwaysBounceVertical overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 20), gap: 9 }}>{children}</Animated.ScrollView>
     </View>
   </View>;
 }

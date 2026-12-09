@@ -353,6 +353,9 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/accounts', params: { mode: 'logout' } }]);
   assert.equal(app.find(app.accountsPage(), props => props?.label === '新增账号').props.haptic, true);
   const exit = app.accountsPage(true, 'logout');
+  assert.equal(app.accountsPage().props.height, 'auto');
+  assert.equal(exit.props.height, 'auto');
+  assert.ok(app.find(exit, props => props?.children === '退出账号会清除此账号厦课缓存'));
   assert.equal(app.find(exit, props => props?.label === '确定').props.disabled, true);
   const choices = React.Children.toArray(exit.props.children).flatMap(fragment => React.Children.toArray(fragment.props?.children)).filter(child => child.props?.multiple);
   assert.equal(choices.length, 2);
@@ -1741,7 +1744,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     return { remove() { todoClock.listener = null; } };
   } }, Platform: { OS: platform }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400 }) };
+    StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400, height: f.windowHeight ?? 800 }) };
   const provider = loadModule('../src/demo-context.tsx', {
     react: { ...react, useMemo: memo, useEffect(effect, deps) {
       const index = effectIndex++, previous = providerEffects[index];
@@ -1778,10 +1781,10 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const pressGuard = loadModule('../src/press-guard.ts', { react, './demo-data': demoData, './haptics': haptics });
   const ui = loadModule('../src/ui.tsx', {
     react, 'react-native': native, './demo-context': demo, 'expo-router': { router },
-    'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView' },
+    'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView', ScrollView: 'AnimatedScrollView' },
       useSharedValue: shared, useAnimatedStyle: factory => factory() },
     '@expo/vector-icons': {}, 'expo-blur': { BlurView: 'BlurView' }, 'expo-linear-gradient': {},
-    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) }, './press-guard': pressGuard,
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }, './press-guard': pressGuard,
     './page-scroll': pageScroll, './status-motion': {}, './haptics': haptics,
   });
   const todayCard = loadModule('../src/today-course-card.tsx', { 'react-native': native, './demo-context': demo, './demo-data': demoData, './ui': ui });
@@ -2080,6 +2083,43 @@ test('cached home without a school session does not accept pull feedback', async
   assert.deepEqual(f.calls, []);
 });
 
+test('account sheets fit content and keep scrolling bounded for different account counts and windows', () => {
+  for (const platform of ['android', 'web']) {
+    const f = fixture(), app = pages(f, true, true, null, platform);
+    app.render();
+    for (const loggedIn of [false, true]) {
+      if (loggedIn) {
+        app.render().dispatch({ type: 'login' });
+        app.render();
+      }
+      for (const mode of [undefined, 'logout']) {
+        const sheet = app.accountsPage(true, mode);
+        assert.equal(sheet.props.height, 'auto');
+        assert.equal(!!app.find(sheet, props => props?.title === '林同学'), loggedIn);
+        const tree = sheet.type(sheet.props);
+        const panel = app.find(tree, props => props?.accessibilityViewIsModal);
+        assert.equal(panel.props.style.height, undefined);
+        assert.equal(panel.props.style.maxHeight, 620);
+        const scroll = app.find(panel, (_, node) => node.type === 'AnimatedScrollView');
+        assert.equal(scroll.props.style.flexGrow, 0);
+        assert.equal(scroll.props.style.flexShrink, 1);
+        assert.ok(app.find(scroll, props => props?.label === (mode === 'logout' ? '确定' : '新增账号')));
+        if (platform === 'android') {
+          assert.equal(tree.props.style.height, undefined);
+          assert.equal(tree.props.style.paddingBottom, 8);
+        }
+      }
+    }
+    f.windowHeight = 500;
+    const sheet = app.accountsPage();
+    const shortPanel = app.find(sheet.type(sheet.props), props => props?.accessibilityViewIsModal);
+    assert.equal(shortPanel.props.style.maxHeight, platform === 'web' ? 440 : 492);
+    const fixedPanel = app.find(sheet.type({ ...sheet.props, height: 380 }), props => props?.accessibilityViewIsModal);
+    assert.equal(fixedPanel.props.style.height, 380);
+    assert.equal(fixedPanel.props.style.maxHeight, platform === 'web' ? '88%' : undefined);
+  }
+});
+
 test('notification settings always show background permission guidance above the reminder switches', async () => {
   const f = fixture();
   await f.learning.restore();
@@ -2090,7 +2130,7 @@ test('notification settings always show background permission guidance above the
   const setting = () => app.find(app.settings(), props => props?.title === '签到提醒').props.trailing;
   const details = () => app.find(app.settings(), props => props?.action === '打开系统设置');
   assert.equal(setting().props.value, false);
-  const rows = React.Children.toArray(app.settings().props.children.props.children);
+  const rows = React.Children.toArray(app.settings().props.children);
   assert.equal(rows[0].props.children, '通知');
   assert.equal(rows[1].props.action, '打开系统设置');
   assert.equal(React.Children.toArray(rows[2].props.children)[0].props.title, '签到提醒');
@@ -2124,7 +2164,7 @@ test('notification preview keeps the instructions without a system settings acti
     assert.equal(detail.props.onPress, undefined);
     const reminder = app.find(app.settings(), props => props?.title === '签到提醒');
     reminder.props.trailing.props.onValueChange(true);
-    const rows = React.Children.toArray(app.settings().props.children.props.children);
+    const rows = React.Children.toArray(app.settings().props.children);
     assert.ok(app.find(rows[3], props => props?.label === '允许（演示）'));
     assert.equal(rows[4].props.children, '通用');
   }
@@ -2868,6 +2908,9 @@ test('release debug settings show appearance and local reminder tests without mo
   assert.equal(context.state.loggedIn, false);
   assert.deepEqual(context.state.rollcalls, []);
   const lab = app.lab();
+  const labRows = React.Children.toArray(lab.props.children);
+  assert.equal(labRows[0].props.children, '外观');
+  assert.equal(labRows[2].props.children, '诊断');
   for (const title of ['账号卡片', '课程样式', '作业样式', '冲突课程样式', '签到码服务测试']) assert.ok(app.find(lab, props => props?.title === title));
   for (const [title, kind] of [['发起签到提醒', 'attendance'], ['发起考试提醒', 'exam'], ['发起课前提醒', 'class']]) {
     const action = app.find(app.lab(), props => props?.title === title);
