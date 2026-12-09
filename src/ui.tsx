@@ -41,7 +41,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   const refresh = history ? demo.refreshHistory : demo.refresh;
   const refreshing = history ? data.historyRefreshing : demo.refreshing;
   const message = history ? data.historyMessage : data.message;
-  const syncResult = history ? (message ? 'offline' : null) : demo.syncResult;
+  const syncResult = history ? (message ? 'offline' : demo.historySyncResult) : demo.syncResult;
   const enabled = allowRefresh && Boolean(tab || resource) && state.loggedIn;
   const signingIn = real && data.loggingIn;
   const loginRequired = real && !!data.account && !data.authenticated && !signingIn;
