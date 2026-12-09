@@ -1,9 +1,11 @@
 import { DEMO_CODE, DEMO_DAY, TERM, courseFor, historyFixtures, methodLabel, periods, sessionsForWeek, type AttendanceResult, type HistoryItem, type Method, type Rollcall } from './demo-data.ts';
+import { defaultExamOffsets } from './exams.ts';
+import type { GlobalSettings } from './learning.ts';
 export type Resource = 'jw' | 'lnt' | 'courses' | 'history';
 export type LoadState = 'ready' | 'loading' | 'empty';
 export type Scenario = 'normal' | 'empty' | 'loading' | 'offline' | 'signed-out' | 'long';
 export type ListStyle = 'space' | 'soft' | 'group';
-export type DemoState = {
+export type DemoState = Pick<GlobalSettings, 'examReminders' | 'examOffsets' | 'classReminders' | 'classReminderMinutes' | 'autoCheckUpdates'> & {
   scenario: Scenario; loggedIn: boolean; load: LoadState; week: number;
   longText: boolean; attendance: Record<string, 'ended' | 'success'>; history: HistoryItem[];
   pendingAttendance: Record<string, 'ended' | 'success'>;
@@ -16,7 +18,8 @@ export function initialState(): DemoState {
   return {
     scenario: 'normal', loggedIn: true, load: 'ready', week: TERM.currentWeek,
     longText: false, attendance: {}, pendingAttendance: {}, history: [...historyFixtures], method: 'number', outcome: 'success', rollcalls: [], rollcallSequence: 0,
-    reminders: false, notificationPermission: 'undecided', listStyle: 'space', showWeekends: false, refreshSchedule: false,
+    reminders: false, notificationPermission: 'undecided', examReminders: false, examOffsets: [...defaultExamOffsets],
+    classReminders: false, classReminderMinutes: 10, autoCheckUpdates: true, listStyle: 'space', showWeekends: false, refreshSchedule: false,
     courseStyle: 'grid', accountCardStyle: 'stacked', conflictStyle: 'fold', learningPage: 0,
   };
 }
@@ -26,6 +29,7 @@ export type DemoEvent =
   | { type: 'method'; method: Method }
   | { type: 'outcome'; outcome: DemoState['outcome'] }
   | { type: 'reminders'; enabled: boolean }
+  | { type: 'settings'; change: Partial<GlobalSettings> | ((current: GlobalSettings) => Partial<GlobalSettings>) }
   | { type: 'permission'; value: DemoState['notificationPermission'] }
   | { type: 'list-style'; value: ListStyle }
   | { type: 'weekends'; enabled: boolean }
@@ -54,11 +58,14 @@ export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
   switch (event.type) {
     case 'reset': return initialState();
     case 'demo-attendance-closing': return state;
+    case 'settings': return { ...state, ...(typeof event.change === 'function' ? event.change(state) : event.change) };
     case 'scenario': {
       // Keep the last data when toggling connectivity; refreshing offline must not clear it.
       if (event.scenario === 'offline') return { ...state, scenario: 'offline', load: state.load === 'loading' ? 'empty' : state.load };
       const next = { ...initialState(), method: state.method, outcome: state.outcome, listStyle: state.listStyle, showWeekends: state.showWeekends, refreshSchedule: state.refreshSchedule,
-        courseStyle: state.courseStyle, accountCardStyle: state.accountCardStyle, conflictStyle: state.conflictStyle, learningPage: state.learningPage, scenario: event.scenario };
+        courseStyle: state.courseStyle, accountCardStyle: state.accountCardStyle, conflictStyle: state.conflictStyle, learningPage: state.learningPage,
+        examReminders: state.examReminders, examOffsets: state.examOffsets, classReminders: state.classReminders,
+        classReminderMinutes: state.classReminderMinutes, autoCheckUpdates: state.autoCheckUpdates, scenario: event.scenario };
       if (event.scenario === 'signed-out') return { ...next, loggedIn: false, load: 'empty', history: [] };
       if (event.scenario === 'long') next.longText = true;
       if (event.scenario === 'empty' || event.scenario === 'loading') next.load = event.scenario;

@@ -3239,3 +3239,25 @@ test('full login waits for LNT, overlaps both JW resources and saves exams with 
   assert.doesNotMatch(page, /useFocusEffect|useEffect/);
   assert.match(page, /onPress=\{refreshExams\}/);
 });
+
+test('Web demo reminder preferences are local and retained while switching each reminder off', async () => {
+  const f = fixture();
+  const app = pages(f, true, true, null, 'web');
+  app.render();
+  const read = () => app.render();
+  assert.equal(read().data.examReminders, false);
+  assert.equal(read().data.classReminders, false);
+  await read().changeExamReminders(true);
+  await read().setSettings({ examOffsets: [15, 30], classReminders: true, classReminderMinutes: 25 });
+  await read().changeExamReminders(false);
+  await read().setSettings({ classReminders: false });
+  assert.equal(read().data.examReminders, false);
+  assert.equal(read().data.classReminders, false);
+  await read().changeExamReminders(true);
+  await read().setSettings({ classReminders: true });
+  assert.equal(read().data.examReminders, true);
+  assert.deepEqual(Array.from(read().data.examOffsets), [15, 30]);
+  assert.equal(read().data.classReminders, true);
+  assert.equal(read().data.classReminderMinutes, 25);
+  assert.equal(f.files.has(cacheName), false);
+});

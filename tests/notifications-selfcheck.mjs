@@ -22,7 +22,8 @@ function load(path, dependencies, globals = {}) {
   }).outputText;
   const exports = {};
   runInNewContext(source, { exports, __DEV__: true, setTimeout, clearTimeout,
-    require: name => name in dependencies ? dependencies[name] : require(name), ...globals });
+    require: name => name in dependencies ? dependencies[name] : name === './scheduled-reminder-queue'
+      ? load('../src/scheduled-reminder-queue.ts', dependencies, globals) : require(name), ...globals });
   return exports;
 }
 
@@ -987,8 +988,18 @@ test('exam reminder off cancels future alarms while delivered notices remain for
     assert.equal(item.content.body, '2027-01-05 08:00-10:00 · B101');
     assert.equal(item.content.autoDismiss, false);
   }
-  snapshot.examReminders = false;
+  snapshot.loggingIn = true;
   await reminders.syncExamReminders(() => snapshot);
+  assert.equal(planned.size, 2);
+  assert.equal(delivered.size, 1);
+  snapshot.loggingIn = false;
+  snapshot.examReminders = false;
+  const cancel = api.cancelScheduledNotificationAsync;
+  api.cancelScheduledNotificationAsync = async () => { throw Error('synthetic cancellation failure'); };
+  assert.equal(await reminders.syncExamReminders(() => snapshot), false);
+  assert.equal(planned.size, 2);
+  api.cancelScheduledNotificationAsync = cancel;
+  assert.equal(await reminders.syncExamReminders(() => snapshot), true);
   assert.equal(planned.size, 0);
   assert.equal(delivered.size, 1);
   snapshot.examReminders = true;
@@ -1039,6 +1050,10 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   const previous = notices();
   assert.equal(await sync(), true);
   assert.deepEqual(notices(), previous, 'unchanged future arrangements remain scheduled');
+  snapshot = { ...snapshot, loggingIn: true };
+  await sync();
+  assert.deepEqual(notices(), previous, 'an account operation does not cancel the current plan in advance');
+  snapshot = { ...snapshot, loggingIn: false };
   snapshot = { ...snapshot, classReminderMinutes: 45 };
   await sync();
   assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 15), monday(13, 15), monday(7, 15) + 604800000]);
