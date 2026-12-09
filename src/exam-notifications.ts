@@ -5,8 +5,8 @@ import { logRuntime } from './runtime-logger';
 import { createScheduledReminderQueue, prepareReminderChannel } from './scheduled-reminder-queue';
 
 const channelId = 'school-exam';
-const { serialize, prepareAccountChange: prepareExamAccountChange } = createScheduledReminderQueue(channelId);
-export { prepareExamAccountChange };
+const { serialize, settleAccount: settleExamAccount } = createScheduledReminderQueue(channelId);
+export { settleExamAccount };
 
 export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
   if (Platform.OS !== 'android') return Promise.resolve(false);

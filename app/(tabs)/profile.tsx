@@ -10,7 +10,7 @@ export default function Profile() {
   const cleanup = real && !data.account && data.metadataRestoreFailed;
   const reminderCleanup = real && !cleanup && data.reminderCleanupFailed;
   const logoutTarget = cleanup ? 'cleanup' : reminderCleanup ? 'reminders' : null;
-  const logoutTitle = cleanup ? '清除学校登录数据' : '清理已退出账号提醒数据';
+  const logoutTitle = cleanup ? '清除学校登录数据' : '清理其他账号提醒数据';
   useEffect(() => { setConfirmLogout(null); }, [logoutTarget]);
   const original = state.accountCardStyle === 'original';
   const number = real ? data.account?.studentNumber || '学校账号' : DEMO_STUDENT_ID;
@@ -34,7 +34,7 @@ export default function Profile() {
       <SettingRow haptic icon="log-out-outline" title="退出账号" disabled={real ? data.loggingIn || !data.accounts.length : !state.loggedIn} danger onPress={() => router.push({ pathname: '/accounts', params: { mode: 'logout' } })} />
       <SettingRow haptic icon="information-circle-outline" title="关于" last onPress={() => router.push('/about')} />
     </RowGroup>
-    {logoutTarget !== null && confirmLogout === logoutTarget && <View style={[s.detailBox, { marginTop: 16 }]}><Text style={s.cardTitle}>{logoutTitle}？</Text><Text style={s.body}>{cleanup ? '清除无法读取的本机登录数据。' : reminderCleanup ? '重试清理已退出账号遗留的提醒数据。' : real ? '清除当前账号的本机学习数据与学校会话。' : '清除本次演示身份与签到记录。'}</Text><Button label={reminderCleanup ? "确认清理" : "确认退出"} busy={real && data.loggingIn} onPress={async () => { if (await logout()) setConfirmLogout(null); }} /><Button secondary label="取消" onPress={() => setConfirmLogout(null)} /></View>}
+    {logoutTarget !== null && confirmLogout === logoutTarget && <View style={[s.detailBox, { marginTop: 16 }]}><Text style={s.cardTitle}>{logoutTitle}？</Text><Text style={s.body}>{cleanup ? '清除无法读取的本机登录数据。' : reminderCleanup ? '重试清理其他账号遗留的提醒数据。' : real ? '清除当前账号的本机学习数据与学校会话。' : '清除本次演示身份与签到记录。'}</Text><Button label={reminderCleanup ? "确认清理" : "确认退出"} busy={real && data.loggingIn} onPress={async () => { if (await logout()) setConfirmLogout(null); }} /><Button secondary label="取消" onPress={() => setConfirmLogout(null)} /></View>}
     </View>
     {!real && <Text style={[s.small, { textAlign: 'center', marginTop: 28 }]}>交互原型 · 虚构数据</Text>}
   </Screen>;

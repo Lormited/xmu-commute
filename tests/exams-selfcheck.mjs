@@ -22,17 +22,20 @@ test('scheduled exam rows preserve the school date and time; valid empty differs
 });
 import { defaultExamOffsets, examReminderPlan } from '../src/exams.ts';
 
-test('only future selected reminders are planned in China time for the current account', () => {
+test('reconciliation plans selected offsets for exams that have not started in China time', () => {
   const startAt = Date.parse('2027-01-05T08:00:00+08:00');
   const exam = { id: '1', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '教学楼', startAt };
   assert.deepEqual(defaultExamOffsets, [60, 1440]);
   const plan = examReminderPlan(42, [exam], [15, 30, 60, 1440], startAt - 45 * 60000);
   assert.deepEqual(plan.map(item => [item.identifier, item.at]), [
+    ['school-exam:42:1:1440', startAt - 1440 * 60000],
+    ['school-exam:42:1:60', startAt - 60 * 60000],
     ['school-exam:42:1:30', startAt - 30 * 60000],
     ['school-exam:42:1:15', startAt - 15 * 60000],
   ]);
   assert.deepEqual(examReminderPlan(null, [exam], [15], startAt - 3600000), []);
   assert.deepEqual(examReminderPlan(42, [exam], [], startAt - 3600000), []);
+  assert.deepEqual(examReminderPlan(42, [exam], [15], startAt), []);
 });
 
 import { createLearning, defaultSettings, settingsFrom } from '../src/learning.ts';
@@ -89,8 +92,8 @@ test('account switch waits for an in-flight exam reminder before selection', asy
     select: async () => { selected = true; assert.equal(scheduled.size, 1); return snapshot(target, null); },
     read: async () => { throw Error('OFFLINE'); },
   };
-  const learning = createLearning(device, Date.now, () => false, async () => {}, async () => {
-    await pending;
+  const learning = createLearning(device, Date.now, () => false, async () => {}, async owner => {
+    if (owner === undefined) await pending;
   });
   await learning.restore();
   const switching = learning.selectAccount(42);
@@ -143,7 +146,7 @@ test('removing an inactive account preserves current scheduled reminders', async
       if (ids.includes(current.lntId)) current = accounts[0] ?? null;
       return state();
     },
-  }, Date.now, () => false, async () => {}, async () => { cleared++; });
+  }, Date.now, () => false, async () => {}, async owner => { if (owner === undefined) cleared++; });
   await store.restore();
   assert.equal(await store.logout([42]), true);
   assert.equal(cleared, 0);

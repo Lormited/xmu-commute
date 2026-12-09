@@ -250,5 +250,5 @@ export function classReminderPlan(accountId: number | null, schedule: SchoolSche
   return blocks.map(({ row, startAt, endAt, endSection, rooms, teachers }) => ({
     identifier: 'school-class:' + JSON.stringify([accountId, schedule.jwTermCode, row.BJDM, startAt, endAt, row.KSJCDM, endSection, row.JCFADM]),
     accountId, startAt, at: startAt - minutes * 60000, course: row.KCMC, time: row.KSSJ, rooms, teachers,
-  })).filter(item => item.at > now).sort((a, b) => a.at - b.at);
+  })).filter(item => item.startAt > now).sort((a, b) => a.at - b.at);
 }

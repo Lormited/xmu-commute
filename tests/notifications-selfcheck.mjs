@@ -86,6 +86,8 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   const device = { load: () => fixture.loadLearning(),
     save: value => fixture.saveLearning(value),
     saveSettings: patch => fixture.saveSettings(patch),
+    authenticate: () => fixture.authenticate(),
+    discardLogin: () => fixture.discardLogin(),
     select: id => fixture.selectAccount(id),
     remove: ids => fixture.removeAccount(ids),
     answerNumber: (...args) => fixture.answerNumber(...args),
@@ -110,8 +112,8 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       getPermissionsAsync: () => fixture.getPermissions(), requestPermissionsAsync: async () => ({ granted: fixture.permission }),
       getPresentedNotificationsAsync: async () => presented.filter(notice => !dismissed.includes(notice.request.identifier)),
       dismissNotificationAsync: async identifier => { dismissed.push(identifier); } },
-    './class-notifications': { prepareClassAccountChange: async () => {}, syncClassReminders: async () => true },
-    './exam-notifications': { prepareExamAccountChange: async () => {}, syncExamReminders: async () => true }, './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
+    './class-notifications': { settleClassAccount: async () => {}, syncClassReminders: async () => true },
+    './exam-notifications': { settleExamAccount: async () => {}, syncExamReminders: async () => true }, './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
     './runtime-logger': { logRuntime: createRuntimeLogger((...fields) => runtimeRecords.push(fields)) },
   }, { AbortController, Date: { now: () => now },
     setTimeout: (callback, ms) => { timers.set(callback, now + ms); return callback; }, clearTimeout: callback => timers.delete(callback) }));
@@ -752,6 +754,7 @@ test('switching accounts dismisses old attendance notices even when scheduling f
   } });
   assert.equal(await fixture.schoolLearning.selectAccount(42), true);
   assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 42);
+  assert.deepEqual(fixture.dismissed, ['school-attendance:41:81']);
   fixture.scheduleFailure = true;
   await assert.rejects(fixture.syncSchoolReminders(), /JOB_SCHEDULE/);
   assert.deepEqual(fixture.dismissed, ['school-attendance:41:81']);
@@ -760,6 +763,33 @@ test('switching accounts dismisses old attendance notices even when scheduling f
   assert.equal(await fixture.syncSchoolReminders(), true);
   assert.deepEqual(fixture.dismissed, ['school-attendance:41:81']);
   assert.deepEqual(fixture.scheduled, [monday(9, 50), monday(9, 50)]);
+});
+
+test('staging a new account cannot dismiss the saved account attendance notice', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  await fixture.setSchoolReminders(true);
+  const original = await fixture.loadLearning();
+  const target = { ...fixture.account, lntId: 42 };
+  fixture.presented.push({ request: {
+    identifier: 'school-attendance:41:81', content: { data: { source: 'school', accountId: 41, rollcallId: '81' } },
+  } });
+  fixture.authenticate = async () => ({ ...original, account: target, learning: null });
+  fixture.discardLogin = async () => original;
+  fixture.saveLearning = async () => { throw Error('CACHE_STORAGE'); };
+  let finishRead;
+  fixture.read = () => new Promise(resolve => { finishRead = resolve; });
+  const login = fixture.schoolLearning.login();
+  await flush();
+  assert.equal(fixture.schoolLearning.getSnapshot().loggingIn, true);
+  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 42);
+  assert.equal(typeof finishRead, 'function');
+  await fixture.syncSchoolReminders();
+  assert.deepEqual(fixture.dismissed, []);
+  finishRead({ rollcalls: [] });
+  assert.equal(await login, false);
+  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
+  assert.deepEqual(fixture.dismissed, []);
 });
 
 test('a failed immediate Job cancellation is logged and leaves reminder data for the account commit', async () => {
@@ -949,16 +979,18 @@ test('cold and warm taps wait for readiness and accept only the current account 
   assert.equal(routes.length, 3);
 });
 
-for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switch', 'failed-logout']) {
+for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switch', 'failed-logout', 'cleanup-switch']) {
   test(`exam reminders drain an in-flight native schedule before ${action}`, async () => {
     const fails = action.startsWith('cancel-') || action.startsWith('failed-');
+    const cleanupFails = action === 'cleanup-switch';
+    const deliveredDuringTransition = action === 'failed-logout';
     const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
     const other = { ...account, lntId: 42 };
     const settings = { ...learning.defaultSettings(), examReminders: true };
     const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
     const pending = new Map();
     const presented = new Set(['school-exam:41:old:60', 'school-attendance:41:old']);
-    let release, transitionStarted = false, due;
+    let release, transitionStarted = false, due, cancellationFails = false;
     let now = Date.parse('2027-01-01T08:00:00+08:00');
     const api = {
       AndroidImportance: { HIGH: 4, NONE: 0 },
@@ -971,8 +1003,8 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
       scheduleNotificationAsync: item => new Promise(resolve => {
         release = () => { pending.set(item.identifier, item); resolve(item.identifier); };
       }),
-      cancelScheduledNotificationAsync: async id => { pending.delete(id); },
-      getPresentedNotificationsAsync: async () => [...presented].map(identifier => ({ request: { identifier, content: { data: { accountId: 41 } } } })),
+      cancelScheduledNotificationAsync: async id => { if (cancellationFails) throw Error('TEMPORARILY_UNAVAILABLE'); pending.delete(id); },
+      getPresentedNotificationsAsync: async () => [...presented].map(identifier => ({ request: { identifier, content: { data: { accountId: Number(identifier.split(':')[1]) } } } })),
       dismissNotificationAsync: async id => { presented.delete(id); },
     };
     const examNotifications = load('../src/exam-notifications.ts', {
@@ -984,6 +1016,7 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
     const state = (selected, exams = null) => ({ account: selected, selected, accounts: [account, other], settings,
       learning: selected ? { version: 1, account: selected, todos: [], todosAt: 1000, term: null, courses: [], coursesAt: null,
         schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], rollcallsAt: null, attendance: {} } : null, exams });
+    let persisted = state(account, { term: '2026-2027-1', rows: [exam] });
     const transition = async selected => {
       transitionStarted = true;
       assert.equal(pending.size, settings.examOffsets.length);
@@ -992,19 +1025,25 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
         const reminder = [...pending.values()].sort((left, right) => left.trigger.date - right.trigger.date)[0];
         due = reminder.identifier;
         now = reminder.trigger.date + 1;
-        pending.delete(due);
-        presented.add(due);
+        if (deliveredDuringTransition) {
+          pending.delete(due);
+          presented.add(due);
+        }
         throw Object.assign(Error('synthetic failure'), { code: action === 'cancel-login' ? 'CANCELLED' : 'CACHE_STORAGE' });
       }
-      return state(selected);
+      if (cleanupFails) {
+        cancellationFails = true;
+        presented.add('school-exam:42:old:60');
+      }
+      return persisted = state(selected);
     };
     const store = learning.createLearning({
-      load: async () => state(account, { term: '2026-2027-1', rows: [exam] }),
+      load: async () => persisted,
       select: () => transition(other),
       remove: () => transition(null),
       authenticate: () => transition(other),
       read: async () => { throw Error('OFFLINE'); },
-    }, Date.now, () => false, async () => {}, examNotifications.prepareExamAccountChange);
+    }, Date.now, () => false, async () => {}, examNotifications.settleExamAccount);
     await store.restore();
     const scheduling = examNotifications.syncExamReminders(store.getSnapshot);
     await flush();
@@ -1015,12 +1054,34 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
     api.scheduleNotificationAsync = async item => { pending.set(item.identifier, item); };
     release();
     await scheduling;
-    assert.equal(await changing, !fails);
+    assert.equal(await changing, !fails && !cleanupFails);
     assert.equal(committedEarly, false);
-    assert.equal(pending.size, settings.examOffsets.length - (fails ? 1 : 0));
-    await examNotifications.syncExamReminders(store.getSnapshot);
-    assert.deepEqual([...presented], fails ? ['school-exam:41:old:60', 'school-attendance:41:old', due] : ['school-attendance:41:old']);
-    assert.equal(pending.size, fails ? settings.examOffsets.length - 1 : 0);
+    if (cleanupFails) {
+      assert.equal(persisted.selected.lntId, 42);
+      assert.equal(store.getSnapshot().account.lntId, 42);
+      assert.equal(store.getSnapshot().reminderCleanupFailed, true);
+      assert.equal(pending.size, settings.examOffsets.length);
+      cancellationFails = false;
+      assert.equal(await store.logout(), true);
+      assert.equal(store.getSnapshot().account.lntId, 42);
+      assert.equal(store.getSnapshot().reminderCleanupFailed, false);
+      assert.deepEqual([...presented], ['school-attendance:41:old', 'school-exam:42:old:60']);
+      assert.equal(pending.size, 0);
+    } else if (fails) {
+      assert.equal(pending.size, settings.examOffsets.length - Number(deliveredDuringTransition));
+      await examNotifications.syncExamReminders(store.getSnapshot);
+      if (!deliveredDuringTransition) {
+        assert.ok(pending.has(due), 'an elapsed but still-pending reminder survives reconciliation');
+        pending.delete(due);
+        presented.add(due);
+      }
+      await examNotifications.syncExamReminders(store.getSnapshot);
+      assert.deepEqual([...presented], ['school-exam:41:old:60', 'school-attendance:41:old', due]);
+      assert.equal(pending.size, settings.examOffsets.length - 1);
+    } else {
+      assert.deepEqual([...presented], ['school-attendance:41:old']);
+      assert.equal(pending.size, 0, 'old reminders are removed before the account operation returns');
+    }
   });
 }
 
@@ -1133,7 +1194,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   snapshot = { ...snapshot, loggingIn: true };
   await sync();
   assert.deepEqual(notices().map(item => item.identifier), previous.map(item => item.identifier), 'an account operation does not cancel the current plan in advance');
-  await notifications.prepareClassAccountChange();
+  await notifications.settleClassAccount();
   assert.equal(notices().length, 3);
   assert.equal(delivered.size, 1, 'account staging preserves schedules and active progress');
   snapshot = { ...snapshot, loggingIn: false };
@@ -1145,12 +1206,14 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   assert.deepEqual(notices().map(item => item.trigger.date), [monday(7, 15), monday(13, 15), monday(7, 15) + 604800000]);
   assert.deepEqual(notices().map(item => item.identifier), previous.map(item => item.identifier), "changing lead time keeps the occurrence identity");
   snapshot = { ...snapshot, loggingIn: true };
-  await notifications.prepareClassAccountChange();
+  await notifications.settleClassAccount();
   const due = notices()[0];
   now = due.trigger.date + 1;
+  snapshot = { ...snapshot, loggingIn: false };
+  await sync();
+  assert.ok(pending.has(due.identifier), 'a delayed native notification remains pending before class starts');
   pending.delete(due.identifier);
   delivered.add(due.identifier);
-  snapshot = { ...snapshot, loggingIn: false };
   await sync();
   assert.equal(notices().length, 2, 'the reminder fired while login was open');
   assert.equal(delivered.size, 2);

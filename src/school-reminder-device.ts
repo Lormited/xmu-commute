@@ -6,8 +6,8 @@ import { methodLabel, type Rollcall } from './demo-data';
 import { createLearning, type Account } from './learning';
 import { nextReminderWindow } from './schedule';
 import { schoolDevice } from './school-device';
-import { prepareExamAccountChange, syncExamReminders as syncExams } from './exam-notifications';
-import { prepareClassAccountChange, syncClassReminders as syncClasses } from './class-notifications';
+import { settleExamAccount, syncExamReminders as syncExams } from './exam-notifications';
+import { settleClassAccount, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
 
 type JobData = { token: string };
@@ -24,7 +24,7 @@ const channelId = 'school-attendance';
 const pollInterval = 60_000;
 const job = Platform.OS === 'android' ? requireOptionalNativeModule<NativeJob>('SchoolReminderJob') : null;
 export const schoolRemindersAvailable = !!job;
-export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, async clearAll => { await Promise.all([prepareExamAccountChange(clearAll), prepareClassAccountChange(clearAll)]); });
+export const schoolLearning = createLearning(schoolDevice, Date.now, () => running?.scope?.valid() === true, stopSchoolReminders, settleReminderAccount);
 export const syncExamReminders = (prompt = false) => syncExams(schoolLearning.getSnapshot, prompt);
 export const syncClassReminders = (prompt = false) => syncClasses(schoolLearning.getSnapshot, prompt);
 const file = (id: number) => new File(Paths.document, `school-reminders-${id}.json`);
@@ -89,9 +89,16 @@ async function dismissAttendanceNotices(matches: (id: number) => boolean) {
     const legacy = accountId === undefined && Number.isSafeInteger(legacyAccountId) && legacyAccountId > 0
       && identifier === `${channelId}:${legacyAccountId}:${rollcallId}`;
     if (legacy || typeof accountId === 'number' && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId)) {
-      await api.dismissNotificationAsync(identifier).catch(() => {});
+      await api.dismissNotificationAsync(identifier);
     }
   }
+}
+
+async function settleReminderAccount(accountId?: number | null) {
+  if (Platform.OS !== 'android') return;
+  const attendance = accountId === undefined ? pending : serialize(() => dismissAttendanceNotices(id => id !== accountId));
+  const results = await Promise.allSettled([attendance, settleExamAccount(accountId), settleClassAccount(accountId)]);
+  if (results.some(result => result.status === 'rejected')) throw Error('CLEANUP_FAILED');
 }
 
 export function syncSchoolReminders() {
@@ -112,7 +119,7 @@ export function syncSchoolReminders() {
         await schedule(allowed && accountId === account?.lntId);
       }
     } finally {
-      await dismissAttendanceNotices(id => id !== schoolLearning.getSnapshot().account?.lntId);
+      if (!schoolLearning.getSnapshot().loggingIn) await dismissAttendanceNotices(id => id !== schoolLearning.getSnapshot().account?.lntId);
     }
     return enabled;
   }).catch(error => {
