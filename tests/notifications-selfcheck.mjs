@@ -66,6 +66,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       return { learning: null, account: null, selected: null, accounts: [], settings, reminderCleanupFailed };
     },
     saveLearning: async value => { files.set('learning', JSON.stringify(value)); },
+    async removeAccount() { files.delete('learning'); files.set('removed', 'true'); return fixture.loadLearning(); },
     async saveSettings(patch) {
       const { settings } = await fixture.loadLearning();
       const next = { ...settings, ...patch };
@@ -86,7 +87,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
     save: value => fixture.saveLearning(value),
     saveSettings: patch => fixture.saveSettings(patch),
     select: id => fixture.selectAccount(id),
-    async remove() { files.delete('learning'); files.set('removed', 'true'); return fixture.loadLearning(); },
+    remove: ids => fixture.removeAccount(ids),
     answerNumber: (...args) => fixture.answerNumber(...args),
     async clear() {},
     async read(action, _params, expected, signal) {
@@ -771,6 +772,31 @@ test('a failed immediate Job cancellation is logged and leaves reminder data for
   await fixture.stopSchoolReminders(41);
   assert.equal(fixture.files.has(saved), true);
   assert.deepEqual(fixture.runtimeRecords, [['background-job-work', 'failed', null, null, null]]);
+});
+
+test('failed account removal preserves delivered attendance until removal commits', async () => {
+  const fixture = schoolFixture();
+  await fixture.schoolLearning.restore();
+  await fixture.setSchoolReminders(true);
+  const delivered = 'school-attendance:41:81', saved = 'school-reminders-41.json';
+  fixture.presented.push({ request: { identifier: delivered, content: { data: { source: 'school', accountId: 41, rollcallId: '81' } } } });
+  fixture.files.set(saved, JSON.stringify({ accountId: 41, sent: ['81'] }));
+  const removeAccount = fixture.removeAccount;
+  fixture.removeAccount = async () => {
+    assert.equal(fixture.isCurrent('job-1'), false);
+    throw Error('CACHE_STORAGE');
+  };
+  assert.equal(await fixture.schoolLearning.logout(), false);
+  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
+  assert.equal(fixture.files.has(saved), true);
+  await fixture.syncSchoolReminders();
+  assert.deepEqual(fixture.dismissed, []);
+  assert.deepEqual(fixture.presented.map(item => item.request.identifier), [delivered]);
+  fixture.removeAccount = removeAccount;
+  assert.equal(await fixture.schoolLearning.logout(), true);
+  await fixture.syncSchoolReminders();
+  assert.deepEqual(fixture.dismissed, [delivered]);
+  assert.equal(fixture.files.has(saved), false);
 });
 
 test('account removal can retry failed reminder deletion after committing the account', async () => {

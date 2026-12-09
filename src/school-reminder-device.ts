@@ -128,14 +128,11 @@ export async function setSchoolReminders(enabled: boolean) {
   return true;
 }
 
-export function stopSchoolReminders(id: number) {
-  if (schoolLearning.getSnapshot().account?.lntId === id) {
-    running?.stop();
-    void job?.cancel().catch(error => { void logRuntime('background-job-work', 'failed', error); });
-  }
-  return serialize(async () => {
-    await dismissAttendanceNotices(accountId => accountId === id);
-  });
+export async function stopSchoolReminders(id: number) {
+  if (schoolLearning.getSnapshot().account?.lntId !== id) return;
+  running?.stop();
+  const cancellation = job?.cancel().catch(error => { void logRuntime('background-job-work', 'failed', error); });
+  await Promise.all([pending, cancellation]);
 }
 
 function wait(ms: number, signal: AbortSignal) {
