@@ -464,6 +464,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const includeSchedule = fullBatch || state.refreshSchedule;
     const progress = (loginProgress: string) => { if (login && current(version)) publish({ loginProgress }); };
     publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : { homeRefreshAt: refreshAt }) });
+    const previous = state;
     const active = { task: null! as Promise<boolean>, historySaved: false };
     let remindersClean = true;
     active.task = (async () => {
@@ -472,6 +473,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       let newAccount = false;
       let sessionError: unknown;
       let changesCurrent = false;
+      let reminderOwnerKnown = true;
       try {
         await writing;
         if (!current(version)) return false;
@@ -662,7 +664,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
               try { cached = cacheFrom(restored.learning); } catch {}
               publish({ ...empty, ...cached, ...restored.settings, accounts: restored.accounts, account: restored.selected,
                 authenticated: !!restored.account, exams: restored.exams ?? null, reminderCleanupFailed: restored.reminderCleanupFailed ?? false, loggingIn: true, message: failure });
-            } else if (current(version)) publish({ ...empty, accounts: state.accounts, message: failure });
+            } else if (current(version)) {
+              reminderOwnerKnown = false;
+              publish({ ...previous, ...settingsFrom(state), authenticated: false, loggingIn: true, refreshing: false,
+                historyRefreshing: false, examRefreshing: false, message: failure });
+            }
             return false;
           }
           const { code, loginStage } = (error as SchoolFailure) ?? {};
@@ -677,7 +683,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       } finally {
         if (current(version) || (login && identity === loginIdentity)) {
           if (login) {
-            remindersClean = await cleanReminderOwner(state.account?.lntId ?? null);
+            remindersClean = reminderOwnerKnown && await cleanReminderOwner(state.account?.lntId ?? null);
             if (!remindersClean || state.reminderCleanupFailed) {
               remindersClean = false;
               publish({ reminderCleanupFailed: true, message: state.message ? state.message + '。' + reminderCleanupFailure : reminderCleanupFailure });

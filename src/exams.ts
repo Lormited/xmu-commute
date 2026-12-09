@@ -60,17 +60,19 @@ export function examCacheFrom(value: unknown): ExamCache | null {
 }
 export async function reconcileExamSchedules(plan: ReturnType<typeof examReminderPlan>,
   existing: { identifier: string; at: number; revision?: string }[],
-  cancel: (identifier: string) => Promise<unknown>, schedule: (item: ReturnType<typeof examReminderPlan>[number]) => Promise<unknown>) {
+  cancel: (identifier: string) => Promise<unknown>, schedule: (item: ReturnType<typeof examReminderPlan>[number], replace: boolean) => Promise<unknown>) {
   const remaining = new Map(plan.map(item => [item.identifier, item]));
+  const replacements = new Set<string>();
   for (const item of existing) {
     if (!item.identifier.startsWith('school-exam:')) continue;
     const desired = remaining.get(item.identifier);
-    if (desired && desired.at === item.at && item.revision === examRevision(desired.exam)) remaining.delete(item.identifier);
-    else await cancel(item.identifier);
+    if (!desired || desired.at !== item.at) await cancel(item.identifier);
+    else if (item.revision === examRevision(desired.exam)) remaining.delete(item.identifier);
+    else replacements.add(item.identifier);
   }
-  for (const item of remaining.values()) await schedule(item);
+  for (const item of remaining.values()) await schedule(item, replacements.has(item.identifier));
 }
 
 export function examRevision(exam: Exam) {
-  return JSON.stringify([2, exam.course, exam.date, exam.time, exam.room]);
+  return JSON.stringify([3, exam.course, exam.date, exam.time, exam.room]);
 }

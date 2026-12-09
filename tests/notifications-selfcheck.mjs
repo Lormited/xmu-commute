@@ -765,32 +765,48 @@ test('switching accounts dismisses old attendance notices even when scheduling f
   assert.deepEqual(fixture.scheduled, [monday(9, 50), monday(9, 50)]);
 });
 
-test('staging a new account cannot dismiss the saved account attendance notice', async () => {
-  const fixture = schoolFixture();
-  await fixture.schoolLearning.restore();
-  await fixture.setSchoolReminders(true);
-  const original = await fixture.loadLearning();
-  const target = { ...fixture.account, lntId: 42 };
-  fixture.presented.push({ request: {
-    identifier: 'school-attendance:41:81', content: { data: { source: 'school', accountId: 41, rollcallId: '81' } },
-  } });
-  fixture.authenticate = async () => ({ ...original, account: target, learning: null });
-  fixture.discardLogin = async () => original;
-  fixture.saveLearning = async () => { throw Error('CACHE_STORAGE'); };
-  let finishRead;
-  fixture.read = () => new Promise(resolve => { finishRead = resolve; });
-  const login = fixture.schoolLearning.login();
-  await flush();
-  assert.equal(fixture.schoolLearning.getSnapshot().loggingIn, true);
-  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 42);
-  assert.equal(typeof finishRead, 'function');
-  await fixture.syncSchoolReminders();
-  assert.deepEqual(fixture.dismissed, []);
-  finishRead({ rollcalls: [] });
-  assert.equal(await login, false);
-  assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
-  assert.deepEqual(fixture.dismissed, []);
-});
+for (const restoreFails of [false, true]) {
+  test(`staging a new account protects the saved account notice when restoration ${restoreFails ? 'fails' : 'succeeds'}`, async () => {
+    const fixture = schoolFixture();
+    await fixture.schoolLearning.restore();
+    await fixture.setSchoolReminders(true);
+    const original = await fixture.loadLearning();
+    const target = { ...fixture.account, lntId: 42 };
+    fixture.presented.push({ request: {
+      identifier: 'school-attendance:41:81', content: { data: { source: 'school', accountId: 41, rollcallId: '81' } },
+    } });
+    fixture.authenticate = async () => ({ ...original, account: target, learning: null });
+    fixture.discardLogin = async () => {
+      if (restoreFails) throw Error('CACHE_STORAGE');
+      return original;
+    };
+    const loadLearning = fixture.loadLearning;
+    fixture.saveLearning = async () => { throw Error('CACHE_STORAGE'); };
+    let finishRead;
+    fixture.read = () => new Promise(resolve => { finishRead = resolve; });
+    const login = fixture.schoolLearning.login();
+    await flush();
+    assert.equal(fixture.schoolLearning.getSnapshot().loggingIn, true);
+    assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 42);
+    assert.equal(typeof finishRead, 'function');
+    await fixture.syncSchoolReminders();
+    assert.deepEqual(fixture.dismissed, []);
+    if (restoreFails) fixture.loadLearning = async () => { throw Error('CACHE_STORAGE'); };
+    finishRead({ rollcalls: [] });
+    assert.equal(await login, false);
+    assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
+    assert.deepEqual(fixture.dismissed, []);
+    await fixture.syncSchoolReminders();
+    assert.deepEqual(fixture.dismissed, []);
+    if (restoreFails) {
+      assert.equal(fixture.schoolLearning.getSnapshot().reminderCleanupFailed, true);
+      fixture.loadLearning = loadLearning;
+      assert.equal(await fixture.schoolLearning.logout(), true);
+      assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
+      assert.equal(fixture.schoolLearning.getSnapshot().reminderCleanupFailed, false);
+    }
+  });
+}
 
 test('a failed immediate Job cancellation is logged and leaves reminder data for the account commit', async () => {
   const fixture = schoolFixture();
@@ -1090,6 +1106,8 @@ test('exam reminder off cancels future alarms while delivered notices remain for
   const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: 'B101', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
   const planned = new Map();
   const delivered = new Set(['school-exam:41:past:60']);
+  const cancelled = [];
+  let now = Date.parse('2027-01-01T08:00:00+08:00');
   const api = {
     AndroidImportance: { HIGH: 4, NONE: 0 },
     AndroidNotificationVisibility: { PRIVATE: 0 },
@@ -1099,7 +1117,7 @@ test('exam reminder off cancels future alarms while delivered notices remain for
     getPermissionsAsync: async () => ({ granted: true }),
     getAllScheduledNotificationsAsync: async () => [...planned.values()],
     scheduleNotificationAsync: async item => planned.set(item.identifier, item),
-    cancelScheduledNotificationAsync: async id => { planned.delete(id); },
+    cancelScheduledNotificationAsync: async id => { cancelled.push(id); planned.delete(id); },
     getPresentedNotificationsAsync: async () => [...delivered].map(identifier => ({ request: { identifier, content: { data: { accountId: 41 } } } })),
     dismissNotificationAsync: async id => { delivered.delete(id); },
   };
@@ -1108,7 +1126,7 @@ test('exam reminder off cancels future alarms while delivered notices remain for
     'expo-notifications': api,
     './exams': await import('../src/exams.ts'),
     './runtime-logger': { logRuntime: () => {} },
-  }, { Date: { now: () => Date.parse('2027-01-01T08:00:00+08:00') } });
+  }, { Date: { now: () => now } });
   const snapshot = { ready: true, account, loggingIn: false, exams: { rows: [exam] }, examReminders: true, examOffsets: [15, 30] };
   const old = { identifier: 'school-exam:41:exam:15', content: { title: '考试提醒', autoDismiss: true,
     data: { at: exam.startAt - 15 * 60000, revision: JSON.stringify([exam.course, exam.date, exam.time, exam.room]) } } };
@@ -1120,6 +1138,7 @@ test('exam reminder off cancels future alarms while delivered notices remain for
     assert.equal(item.content.title, exam.course);
     assert.equal(item.content.body, '2027-01-05 08:00-10:00 · B101');
     assert.equal(item.content.autoDismiss, false);
+    assert.equal(item.content.data.startAt, exam.startAt);
   }
   snapshot.loggingIn = true;
   await reminders.syncExamReminders(() => snapshot);
@@ -1138,6 +1157,21 @@ test('exam reminder off cancels future alarms while delivered notices remain for
   snapshot.examReminders = true;
   await reminders.syncExamReminders(() => snapshot);
   assert.deepEqual([...planned.keys()].sort(), ['school-exam:41:exam:15', 'school-exam:41:exam:30']);
+  const due = planned.get('school-exam:41:exam:30');
+  now = due.trigger.date + 1;
+  cancelled.length = 0;
+  snapshot.exams = { rows: [{ ...exam, room: 'B102' }] };
+  await reminders.syncExamReminders(() => snapshot);
+  assert.deepEqual(cancelled, [], 'a content update keeps the existing alarm available to native delivery');
+  assert.equal(planned.get(due.identifier).trigger.date, due.trigger.date);
+  assert.match(planned.get(due.identifier).content.body, /B102/);
+  planned.delete(due.identifier);
+  delivered.add(due.identifier);
+  await reminders.syncExamReminders(() => snapshot);
+  assert.equal(planned.has(due.identifier), false, 'a delivered overdue reminder is not scheduled again');
+  now = exam.startAt;
+  await reminders.syncExamReminders(() => snapshot);
+  assert.equal(planned.size, 0);
 });
 
 test('class reminder settings default off and retain the selected minutes across toggles and restoration', () => {
@@ -1156,6 +1190,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   const row = { ...lesson('course', '08:00', '09:40'), KCMC: '合成课程', JASMC: '101', JSXM: '教师甲', ZCMC: '9-10周' };
   const pending = new Map();
   const delivered = new Set(['school-class:41:delivered']);
+  const cancelled = [];
   const other = { identifier: 'school-exam:41:x', content: { data: {} } };
   pending.set(other.identifier, other);
   const api = {
@@ -1164,7 +1199,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
     getPermissionsAsync: async () => ({ granted: true }), setNotificationHandler: () => {},
     getAllScheduledNotificationsAsync: async () => [...pending.values()],
     scheduleNotificationAsync: async item => { pending.set(item.identifier, item); },
-    cancelScheduledNotificationAsync: async id => { pending.delete(id); },
+    cancelScheduledNotificationAsync: async id => { cancelled.push(id); pending.delete(id); },
     getPresentedNotificationsAsync: async () => [...delivered].map(identifier => ({ request: { identifier, content: { data: { accountId: 41 } } } })),
     dismissNotificationAsync: async id => { delivered.delete(id); },
   };
@@ -1212,6 +1247,12 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   snapshot = { ...snapshot, loggingIn: false };
   await sync();
   assert.ok(pending.has(due.identifier), 'a delayed native notification remains pending before class starts');
+  cancelled.length = 0;
+  snapshot = { ...snapshot, schedule: { ...snapshot.schedule, rows: snapshot.schedule.rows.map(item => ({ ...item, JSXM: '教师丙' })) } };
+  await sync();
+  assert.deepEqual(cancelled, [], 'a content update replaces the existing alarm without cancellation');
+  assert.equal(pending.get(due.identifier).trigger.date, due.trigger.date);
+  assert.match(pending.get(due.identifier).content.body, /教师丙/);
   pending.delete(due.identifier);
   delivered.add(due.identifier);
   await sync();
