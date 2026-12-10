@@ -1836,7 +1836,8 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   }
   const profilePage = loadModule('../app/(tabs)/profile.tsx', pageMocks);
   function renderProfile() { cursor = 120; return profilePage.default(); }
-  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/debug-options': debugOptions, '@/style-options': styleOptions, '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) } });
+  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/debug-options': debugOptions, '@/style-options': styleOptions,
+    '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) }, '@/version-update-view': { VersionUpdateDebugSettings: 'VersionUpdateDebugSettings' } });
   const aboutPage = loadModule('../app/about.tsx', { ...pageMocks, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
@@ -3160,6 +3161,7 @@ test('developer mode is unlocked from About and persists globally after closing 
   row('开发者模式').props.trailing.props.onValueChange(false); await tick(); app.render();
   assert.equal(row('开发者模式').props.trailing.props.value, false);
   assert.equal(row('调试设置'), undefined);
+  assert.equal(app.find(app.lab(), (_props, node) => node.type === 'VersionUpdateDebugSettings'), undefined);
   const reopened = fixture(f.files); await reopened.learning.restore();
   const next = pages(reopened); next.render();
   const toggle = next.find(next.about(), props => props?.title === '开发者模式').props.trailing;
@@ -3193,7 +3195,7 @@ test('release debug settings show appearance and local reminder tests without mo
   }
   assert.deepEqual(sent, ['attendance', 'exam', 'class']);
   assert.equal(app.learningPage().props.headerAction, undefined);
-  assert.equal(app.find(lab, props => props?.title === '模拟发现新版本'), undefined);
+  assert.ok(app.find(lab, (_props, node) => node.type === 'VersionUpdateDebugSettings'));
   assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
   assert.equal(app.find(app.settings(), props => props?.title === '调试设置'), undefined);
   assert.ok(app.find(app.about(), props => props?.title === '调试设置'));

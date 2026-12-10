@@ -8,6 +8,7 @@ import { withLightFeedback } from '@/haptics';
 import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
 import { DEMO_CODE, cleanCode } from '@/demo-data';
 import { sendTestReminder, type TestReminder } from '@/test-reminders';
+import { VersionUpdateDebugSettings } from '@/version-update-view';
 export default function Lab() {
   const { state, dispatch, real, data, setSettings, schoolRemindersAvailable } = useDemo();
   const [demoCode, setDemoCode] = useState(DEMO_CODE);
@@ -45,6 +46,7 @@ export default function Lab() {
       <SettingRow haptic icon="calendar-outline" title="发起考试提醒" disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('exam')} />
       <SettingRow haptic icon="time-outline" title="发起课前提醒" last disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('class')} />
     </RowGroup>
+    <VersionUpdateDebugSettings />
     {!real && <>
       <Text accessibilityRole="header" style={s.sectionTitle}>模拟活动</Text>
       <Text style={s.small}>模拟签到码</Text>

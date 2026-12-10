@@ -79,16 +79,16 @@ export function createVersionUpdateChecks<T>(
 ) {
   let started = false;
   let checking: Promise<void> | undefined;
-  let manualRequested = false;
+  let reportManual: boolean | undefined;
   function run(manual: boolean) {
     if (checking) {
-      manualRequested ||= manual;
+      if (manual) reportManual = true;
       return checking;
     }
-    manualRequested = manual;
+    reportManual = manual;
     checking = check().then(
-      release => report(release, manualRequested),
-      () => failed(manualRequested),
+      release => { if (reportManual !== undefined) report(release, reportManual); },
+      () => { if (reportManual !== undefined) failed(reportManual); },
     ).finally(() => { checking = undefined; });
     return checking;
   }
@@ -99,5 +99,6 @@ export function createVersionUpdateChecks<T>(
       if (automatic) await run(false);
     },
     manual: () => run(true),
+    discardPendingReport() { reportManual = undefined; },
   };
 }

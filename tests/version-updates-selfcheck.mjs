@@ -72,6 +72,18 @@ for (const outcome of ['up-to-date', 'update', 'failure']) {
   await Promise.all([startup, manual, anotherManual]);
   assert.deepEqual(reports, [[outcome === 'failure' ? 'failure' : outcome === 'update' ? '0.11.0' : null, true]]);
 }
+{
+  const reports = [];
+  let finish;
+  const checks = createVersionUpdateChecks(() => new Promise(resolve => { finish = resolve; }),
+    (release, manual) => reports.push([release, manual]), manual => reports.push(['failure', manual]));
+  const startup = checks.startup(true);
+  checks.discardPendingReport();
+  const manual = checks.manual();
+  finish('release');
+  await Promise.all([startup, manual]);
+  assert.deepEqual(reports, [['release', true]], 'a later real manual check can reuse the pending request');
+}
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
   const presses = createVersionPresses();
@@ -170,7 +182,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     'expo': { requireOptionalNativeModule: () => native },
     'expo-router': { useRootNavigationState: () => ({ key: 'root' }), router: { navigate: path => navigations.push(path) } },
     './version-updates': { createVersionPresses, createVersionUpdateChecks, checkLatestRelease: installed => { checks++; return check(installed); } },
-    './ui': { SettingRow: 'SettingRow', SheetScreen: 'SheetScreen', Button: 'Button', Note: 'Note', c: {}, s: {} },
+    './ui': { SettingRow: 'SettingRow', SheetScreen: 'SheetScreen', RowGroup: 'RowGroup', Button: 'Button', Note: 'Note', c: {}, s: {} },
     './haptics': { withLightFeedback: action => value => { feedback++; action(value); } },
   };
   const exports = {};
@@ -200,6 +212,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
   }
   return {
     provider, settings, sheet, find, alerts, navigations, automaticChanges,
+    debugSettings: () => exports.VersionUpdateDebugSettings(),
     get checks() { return checks; },
     get reads() { return reads; },
     setAppState(status) { appState.currentState = status; for (const listener of appStateListeners) listener(status); },
@@ -283,7 +296,52 @@ try {
   assert.ok(automatic.find(emptySheet, node => node.props?.label === '下载'));
   assert.equal(automatic.find(emptySheet, node => node.type === 'Text' && node.props?.children === ''), undefined);
 
+  const simulated = updateView();
+  simulated.provider(false); await tick();
+  const simulatedReads = simulated.reads;
+  const debugRow = title => simulated.find(simulated.debugSettings(), node => node.props?.title === title);
+  debugRow('发现新版本').props.onPress();
+  assert.deepEqual(simulated.navigations, ['/version-update']);
+  assert.ok(simulated.find(simulated.sheet(), node => hasText(node, '厦课 9.9.9')));
+  assert.ok(simulated.find(simulated.sheet(), node => node.type === 'Text' && String(node.props.children).startsWith('模拟更新说明')));
+  simulated.find(simulated.sheet(), node => node.props?.label === '下载').props.onPress();
+  await tick();
+  assert.ok(simulated.find(simulated.sheet(), node => node.type === 'Note' && node.props.children === '模拟版本仅用于验收。'));
+  simulated.unmountSheet();
+  debugRow('发现新版本（无说明）').props.onPress();
+  const simulatedEmpty = simulated.sheet();
+  assert.ok(simulated.find(simulatedEmpty, node => hasText(node, '厦课 9.9.9')));
+  assert.ok(simulated.find(simulatedEmpty, node => node.props?.label === '下载'));
+  assert.equal(simulated.find(simulatedEmpty, node => node.type === 'Text' && String(node.props.children).startsWith('模拟更新说明')), undefined);
+  simulated.find(simulatedEmpty, node => node.props?.label === '下载').props.onPress();
+  await tick();
+  simulated.unmountSheet();
+  debugRow('已是最新版本').props.onPress();
+  debugRow('检查失败').props.onPress();
+  assert.deepEqual(simulated.alerts, [['暂无可用更新'], ['检查更新失败', '请检查网络或稍后重试。']]);
+  assert.deepEqual(simulated.navigations, ['/version-update', '/version-update']);
+  assert.equal(simulated.checks, 0);
+  assert.equal(simulated.reads, simulatedReads);
+  assert.equal(simulated.downloads, 0);
+  assert.equal(simulated.installs, 0);
+  simulated.press(); await tick(500);
+  assert.equal(simulated.checks, 1);
+  assert.ok(simulated.find(simulated.sheet(), node => hasText(node, '厦课 0.10.0')));
+
   let finish;
+  const duringSimulation = updateView(() => new Promise(resolve => { finish = resolve; }));
+  duringSimulation.provider(true); await tick();
+  duringSimulation.find(duringSimulation.debugSettings(), node => node.props?.title === '发现新版本').props.onPress();
+  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body }); await tick();
+  assert.deepEqual(duringSimulation.navigations, ['/version-update']);
+  assert.ok(duringSimulation.find(duringSimulation.sheet(), node => hasText(node, '厦课 9.9.9')));
+  duringSimulation.find(duringSimulation.sheet(), node => node.props?.label === '下载').props.onPress(); await tick();
+  assert.equal(duringSimulation.downloads, 0);
+  duringSimulation.unmountSheet();
+  duringSimulation.press(); await tick(500);
+  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body }); await tick();
+  assert.ok(duringSimulation.find(duringSimulation.sheet(), node => hasText(node, '厦课 0.10.0')));
+
   const duringSingle = updateView(() => new Promise(resolve => { finish = resolve; }));
   duringSingle.provider(true); await tick();
   duringSingle.press();
