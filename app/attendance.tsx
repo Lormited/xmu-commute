@@ -41,7 +41,8 @@ export default function Attendance() {
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
   const eligible = canAttend(state, rollcallId) && (!real || (data.authenticated && !data.loggingIn));
   const method = rollcall?.method ?? 'number';
-  const panelHeight = method === 'number' ? phase === 'failed' ? 316 : simulated ? 356 : 256 : 408;
+  const showQuery = data.developerMode && data.attendanceCodeQuery;
+  const panelHeight = method === 'number' ? phase === 'failed' ? 316 : phase === 'input' && eligible && !showQuery ? 184 : 256 : 408;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -197,9 +198,10 @@ export default function Attendance() {
         : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>签到不可用，请刷新后重试</Text><Button secondary label="返回" onPress={close} /></View>
         : method === 'number' ? <>
           <TextInput ref={field} value={code} onChangeText={enterCode} accessibilityLabel={simulated ? '四位演示签到码' : '四位签到码'} testID="attendance-code" inputMode="numeric" keyboardType="number-pad" maxLength={4} autoFocus={Platform.OS !== 'web'} selectTextOnFocus autoComplete="off" placeholder="····" placeholderTextColor="#888888" selectionColor={c.accent} style={a.code} />
-          <Text style={a.hint}>{simulated ? '输入四位签到码后自动提交，或从签到码服务查询' : '输入四位签到码后自动提交'}</Text>
-          <Button secondary busy={querying} disabled={busy || querying || !eligible} label="查询签到码" onPress={() => void queryCode()} />
-          {queryError && <Note tone="warning">{queryError}</Note>}
+          {showQuery && <>
+            <Button secondary busy={querying} disabled={busy || querying || !eligible} label="查询签到码" onPress={() => void queryCode()} />
+            {queryError && <Note tone="warning">{queryError}</Note>}
+          </>}
         </> : real && method === 'radar' ? <>
           <View style={a.scanner}><Icon name="locate-outline" size={76} color="#a08bad" /></View>
           <Button label="获取位置并签到" onPress={() => void locate()} />

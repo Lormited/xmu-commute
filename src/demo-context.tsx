@@ -38,8 +38,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const real = Platform.OS === 'android' && (!__DEV__ || process.env.EXPO_PUBLIC_PREVIEW !== '1');
   const learning = schoolLearning;
   const schoolData = useSyncExternalStore(learning.subscribe, learning.getSnapshot, learning.getSnapshot);
-  const { examReminders, examOffsets, classReminders, classReminderMinutes, autoCheckUpdates } = preview;
-  const data = real ? schoolData : { ...schoolData, examReminders, examOffsets, classReminders, classReminderMinutes, autoCheckUpdates };
+  const { examReminders, examOffsets, classReminders, classReminderMinutes, autoCheckUpdates, developerModeUnlocked, developerMode, attendanceCodeQuery } = preview;
+  const data = real ? schoolData : { ...schoolData, examReminders, examOffsets, classReminders, classReminderMinutes, autoCheckUpdates, developerModeUnlocked, developerMode, attendanceCodeQuery };
   const now = useMemo(() => data.homeRefreshAt ?? new Date(), [data.homeRefreshAt]);
   useEffect(() => {
     if (!real || !schoolRemindersAvailable || !data.ready) return;
@@ -98,7 +98,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }, [real, courses, schedule, timetableDay, preview.load, preview.longText]);
   const currentScheduleWeek = Math.max(timetable.minWeek, Math.min(timetable.weeks, timetable.weekFor(new Date(scheduleDay + 'T00:00:00+08:00'))));
   const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : currentScheduleWeek;
-  const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: [], refreshSchedule: data.refreshSchedule, reminders: data.reminders, examReminders: data.examReminders, examOffsets: data.examOffsets, classReminders: data.classReminders, classReminderMinutes: data.classReminderMinutes, autoCheckUpdates: data.autoCheckUpdates, showWeekends: data.showWeekends, listStyle: data.listStyle, courseStyle: data.courseStyle, accountCardStyle: data.accountCardStyle, conflictStyle: data.conflictStyle, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;
+  const state: DemoState = real ? { ...preview, week: Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek)), loggedIn: data.authenticated || !!data.account, load: data.todos.length || data.rollcalls.length ? 'ready' : 'empty', history: [], refreshSchedule: data.refreshSchedule, reminders: data.reminders, examReminders: data.examReminders, examOffsets: data.examOffsets, classReminders: data.classReminders, classReminderMinutes: data.classReminderMinutes, autoCheckUpdates: data.autoCheckUpdates, developerModeUnlocked: data.developerModeUnlocked, developerMode: data.developerMode, attendanceCodeQuery: data.attendanceCodeQuery, showWeekends: data.showWeekends, listStyle: data.listStyle, courseStyle: data.courseStyle, accountCardStyle: data.accountCardStyle, conflictStyle: data.conflictStyle, rollcalls: data.rollcalls, attendance: data.attendance, pendingAttendance: data.pendingAttendance } : preview;
   const dispatch = useCallback<Dispatch<DemoEvent>>(event => {
     if (real && event.type === 'week') {
       if (data.schedule) {

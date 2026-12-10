@@ -5,7 +5,7 @@ export type Resource = 'jw' | 'lnt' | 'courses' | 'history';
 export type LoadState = 'ready' | 'loading' | 'empty';
 export type Scenario = 'normal' | 'empty' | 'loading' | 'offline' | 'signed-out' | 'long';
 export type ListStyle = 'space' | 'soft' | 'group';
-export type DemoState = Pick<GlobalSettings, 'examReminders' | 'examOffsets' | 'classReminders' | 'classReminderMinutes' | 'autoCheckUpdates'> & {
+export type DemoState = Pick<GlobalSettings, 'examReminders' | 'examOffsets' | 'classReminders' | 'classReminderMinutes' | 'autoCheckUpdates' | 'developerModeUnlocked' | 'developerMode' | 'attendanceCodeQuery'> & {
   scenario: Scenario; loggedIn: boolean; load: LoadState; week: number;
   longText: boolean; attendance: Record<string, 'ended' | 'success'>; history: HistoryItem[];
   pendingAttendance: Record<string, 'ended' | 'success'>;
@@ -19,7 +19,7 @@ export function initialState(): DemoState {
     scenario: 'normal', loggedIn: true, load: 'ready', week: TERM.currentWeek,
     longText: false, attendance: {}, pendingAttendance: {}, history: [...historyFixtures], method: 'number', outcome: 'success', rollcalls: [], rollcallSequence: 0,
     reminders: false, notificationPermission: 'undecided', examReminders: false, examOffsets: [...defaultExamOffsets],
-    classReminders: false, classReminderMinutes: 10, autoCheckUpdates: true, listStyle: 'space', showWeekends: false, refreshSchedule: false,
+    classReminders: false, classReminderMinutes: 10, autoCheckUpdates: true, developerModeUnlocked: false, developerMode: false, attendanceCodeQuery: false, listStyle: 'space', showWeekends: false, refreshSchedule: false,
     courseStyle: 'list', accountCardStyle: 'stacked', conflictStyle: 'fold', learningPage: 0,
   };
 }
@@ -63,7 +63,8 @@ export function demoReducer(state: DemoState, event: DemoEvent): DemoState {
       const next = { ...initialState(), method: state.method, outcome: state.outcome, listStyle: state.listStyle, showWeekends: state.showWeekends, refreshSchedule: state.refreshSchedule,
         courseStyle: state.courseStyle, accountCardStyle: state.accountCardStyle, conflictStyle: state.conflictStyle, learningPage: state.learningPage,
         examReminders: state.examReminders, examOffsets: state.examOffsets, classReminders: state.classReminders,
-        classReminderMinutes: state.classReminderMinutes, autoCheckUpdates: state.autoCheckUpdates, scenario: event.scenario };
+        classReminderMinutes: state.classReminderMinutes, autoCheckUpdates: state.autoCheckUpdates,
+        developerModeUnlocked: state.developerModeUnlocked, developerMode: state.developerMode, attendanceCodeQuery: state.attendanceCodeQuery, scenario: event.scenario };
       if (event.scenario === 'signed-out') return { ...next, loggedIn: false, load: 'empty', history: [] };
       if (event.scenario === 'long') next.longText = true;
       if (event.scenario === 'empty' || event.scenario === 'loading') next.load = event.scenario;

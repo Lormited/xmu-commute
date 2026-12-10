@@ -1,14 +1,15 @@
 import { useState } from 'react';
-import { Alert, Text, TextInput } from 'react-native';
+import { Alert, Switch, Text, TextInput } from 'react-native';
 import { router } from 'expo-router';
 import { useDemo } from '@/demo-context';
 import { accountCardStyles, methods, outcomes, scenarios } from '@/debug-options';
-import { Button, DetailScreen, Note, RowGroup, SettingRow, s } from '@/ui';
+import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
+import { withLightFeedback } from '@/haptics';
 import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
 import { DEMO_CODE, cleanCode } from '@/demo-data';
 import { sendTestReminder, type TestReminder } from '@/test-reminders';
 export default function Lab() {
-  const { state, dispatch, real, schoolRemindersAvailable } = useDemo();
+  const { state, dispatch, real, data, setSettings, schoolRemindersAvailable } = useDemo();
   const [demoCode, setDemoCode] = useState(DEMO_CODE);
   const [testing, setTesting] = useState(false);
   async function testReminder(kind: TestReminder) {
@@ -27,6 +28,7 @@ export default function Lab() {
     dispatch({ type: 'start-rollcall', attendanceStartAt: new Date().toISOString(), code: demoCode.length === 4 ? demoCode : DEMO_CODE });
     router.push('/attendance');
   }
+  if (!data.developerMode) return <DetailScreen title="调试设置"><Note>请先在关于页开启开发者模式。</Note></DetailScreen>;
   return <DetailScreen title="调试设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>外观</Text>
     <RowGroup>
@@ -37,7 +39,8 @@ export default function Lab() {
     </RowGroup>
     <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
     <RowGroup>
-      <SettingRow haptic icon="cloud-upload-outline" title="签到码服务测试" onPress={() => router.push('/attendance-code-test')} />
+      <SettingRow icon="search-outline" title="签到码查询" trailing={<Switch accessibilityLabel="签到码查询" value={data.attendanceCodeQuery}
+        onValueChange={withLightFeedback((enabled: boolean) => { void setSettings({ attendanceCodeQuery: enabled }); })} {...settingSwitchColors} />} />
       <SettingRow haptic icon="notifications-outline" title="发起签到提醒" disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('attendance')} />
       <SettingRow haptic icon="calendar-outline" title="发起考试提醒" disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('exam')} />
       <SettingRow haptic icon="time-outline" title="发起课前提醒" last disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('class')} />

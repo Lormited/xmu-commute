@@ -14,10 +14,12 @@ export type GlobalSettings = {
   accountCardStyle: 'original' | 'stacked'; conflictStyle: 'stack' | 'fold';
   autoCheckUpdates: boolean; examReminders: boolean; examOffsets: ExamOffset[];
   classReminders: boolean; classReminderMinutes: number;
+  developerModeUnlocked: boolean; developerMode: boolean; attendanceCodeQuery: boolean;
 };
 export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false,
   listStyle: 'space', courseStyle: 'list', accountCardStyle: 'stacked', conflictStyle: 'fold',
-  autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets], classReminders: false, classReminderMinutes: 10 });
+  autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets], classReminders: false, classReminderMinutes: 10,
+  developerModeUnlocked: false, developerMode: false, attendanceCodeQuery: false });
 export function settingsFrom(value: unknown): GlobalSettings {
   const settings = value as GlobalSettings;
   if (!settings || ![settings.refreshSchedule, settings.reminders, settings.showWeekends, settings.autoCheckUpdates].every(value => typeof value === 'boolean')
@@ -30,7 +32,12 @@ export function settingsFrom(value: unknown): GlobalSettings {
   if (typeof examReminders !== 'boolean') throw Error('INVALID_SETTINGS');
   const classReminders = settings.classReminders ?? false, classReminderMinutes = settings.classReminderMinutes ?? 10;
   if (typeof classReminders !== 'boolean' || !Number.isInteger(classReminderMinutes) || classReminderMinutes < 1 || classReminderMinutes > 999) throw Error('INVALID_SETTINGS');
+  const developerModeUnlocked = settings.developerModeUnlocked ?? false;
+  const developerMode = settings.developerMode ?? false;
+  const attendanceCodeQuery = settings.attendanceCodeQuery ?? false;
+  if (![developerModeUnlocked, developerMode, attendanceCodeQuery].every(value => typeof value === 'boolean')) throw Error('INVALID_SETTINGS');
   return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examReminders, classReminders, classReminderMinutes,
+    developerModeUnlocked, developerMode: developerModeUnlocked && developerMode, attendanceCodeQuery,
     examOffsets: offsets.length ? examOffsets.filter(offset => offsets.includes(offset)) : [...defaultExamOffsets] };
 }
 export type SchoolTodo = {

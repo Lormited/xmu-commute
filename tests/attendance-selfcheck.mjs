@@ -288,8 +288,25 @@ test('provider rerenders preserve submission and the result dismissal boundary',
   assert.equal(app.state.history.length, historyCount + 1);
 });
 
+test('the number sheet hides the test query until both developer settings are enabled', async () => {
+  const app = screen();
+  const button = () => app.find(node => node.props?.label === '查询签到码');
+  const hint = () => app.find(node => typeof node.props?.children === 'string' && node.props.children.includes('输入四位签到码后自动提交'));
+  assert.equal(button(), undefined);
+  assert.equal(hint(), undefined);
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true }); app.rerender();
+  assert.equal(button(), undefined);
+  await app.context.setSettings({ attendanceCodeQuery: true }); app.rerender();
+  assert.ok(button());
+  assert.equal(hint(), undefined);
+  await app.context.setSettings({ developerMode: false }); app.rerender();
+  assert.equal(button(), undefined);
+  assert.ok(app.find(node => node.type === 'TextInput'));
+});
+
 test('the demo query fills four digits one at a time, submits, and uploads only after success', async () => {
   const app = screen();
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
   assert.equal(app.state.rollcalls.at(-1)?.id, '00001');
   const queryButton = app.find(node => node.props?.label === '查询签到码');
   assert.equal(queryButton.props.disabled, false);
@@ -327,6 +344,7 @@ test('a missing demo record shows a query error without filling or submitting', 
   const app = screen('success', 'android', null, null, {}, 'number', [], async () => {
     throw Object.assign(new Error('HTTP_ERROR'), { code: 'HTTP_ERROR', httpStatus: 404 });
   });
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
   app.find(node => node.props?.label === '查询签到码').props.onPress();
   await app.flush();
   await app.flush();
@@ -338,6 +356,7 @@ test('the query button is locked while filling and upload rejection cannot undo 
   const app = screen('success', 'android', null, null, {}, 'number', [], async () => '0000', async () => {
     throw new Error('offline');
   });
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
   const queryButton = app.find(node => node.props?.label === '查询签到码');
   queryButton.props.onPress();
   queryButton.props.onPress();
@@ -354,8 +373,10 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
     { rollcall_id: 81, course_id: 301, course_title: '学校返回的活动名称', rollcall_time: '2026-12-09T08:30:00+08:00', is_number: method === 'number', is_radar: method === 'radar' },
     { rollcall_id: 82, course_id: 301, course_title: '同课另一个活动', is_number: true },
   ];
+  let settings = defaultSettings();
   const device = {
-    load: async () => ({ learning: null, account: null, accounts: [], selected: null, settings: defaultSettings() }), save: async () => {}, clear: async () => {},
+    load: async () => ({ learning: null, account: null, accounts: [], selected: null, settings }), save: async () => {}, clear: async () => {},
+    saveSettings: async patch => settings = { ...settings, ...patch },
     authenticate: async () => ({ learning: null, account: { lntId: 42, studentNumber: '001234', name: '' }, accounts: [], settings: defaultSettings() }),
     read: async action => ({
       todos: { todo_list: [] }, rollcalls: { rollcalls: activities },
@@ -525,6 +546,8 @@ test('real number screen submits only at four digits, preserves zeros, shows sch
 
 test('the real number screen queries 0000, fills sequentially, and submits through the school flow', async () => {
   const { app, answers } = await realScreen();
+  assert.equal(app.find(node => node.props?.label === '查询签到码'), undefined);
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
   app.find(node => node.props?.label === '查询签到码').props.onPress();
   await app.flush();
   await app.flush();

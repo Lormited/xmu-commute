@@ -322,7 +322,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   app.todoClock.now = monday;
   const second = { lntId: 43, studentNumber: '004343', name: '第二账号' };
   await f.learning.restore();
-  assert.equal(await f.learning.setSettings({ showWeekends: true, autoCheckUpdates: false }), true);
+  assert.equal(await f.learning.setSettings({ showWeekends: true, autoCheckUpdates: false, developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }), true);
   f.handler = async url => {
     if (url.endsWith('/profile')) return response(url, { id: second.lntId, user_no: second.studentNumber, name: second.name });
     if (url === academicProfileUrl) return response(url, { data: [{ XH: second.studentNumber }] });
@@ -387,6 +387,9 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(app.find(app.profile(), props => props?.label === '确认退出'), undefined);
   assert.equal(f.learning.getSnapshot().showWeekends, true);
   assert.equal(f.learning.getSnapshot().autoCheckUpdates, false);
+  assert.equal(f.learning.getSnapshot().developerModeUnlocked, true);
+  assert.equal(f.learning.getSnapshot().developerMode, true);
+  assert.equal(f.learning.getSnapshot().attendanceCodeQuery, true);
   gate.resolve(); await f.learning.refresh();
   const reopened = fixture(f.files); await reopened.learning.restore();
   assert.equal(reopened.learning.getSnapshot().account.lntId, 42);
@@ -402,6 +405,9 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(final.learning.getSnapshot().account, null);
   assert.equal(final.learning.getSnapshot().showWeekends, true);
   assert.equal(final.learning.getSnapshot().autoCheckUpdates, false);
+  assert.equal(final.learning.getSnapshot().developerModeUnlocked, true);
+  assert.equal(final.learning.getSnapshot().developerMode, true);
+  assert.equal(final.learning.getSnapshot().attendanceCodeQuery, true);
 });
 
 test('batch logout removes only selected accounts and selects the first survivor', async () => {
@@ -1830,8 +1836,8 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   }
   const profilePage = loadModule('../app/(tabs)/profile.tsx', pageMocks);
   function renderProfile() { cursor = 120; return profilePage.default(); }
-  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/debug-options': debugOptions, '@/style-options': styleOptions, '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) } });
-  const aboutPage = loadModule('../app/about.tsx', { ...pageMocks, '@/version-update-view': { VersionUpdateSettings: () => null } });
+  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/debug-options': debugOptions, '@/style-options': styleOptions, '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) } });
+  const aboutPage = loadModule('../app/about.tsx', { ...pageMocks, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   let accountsFocused = true, accountsMode;
@@ -3138,10 +3144,37 @@ test('failed reminder renewal shows the homepage status and profile login withou
 });
 
 
+test('developer mode is unlocked from About and persists globally after closing and reopening', async () => {
+  const f = fixture(); await f.learning.restore();
+  const app = pages(f); app.render();
+  const row = title => app.find(app.about(), props => props?.title === title);
+  assert.equal(row('开发者模式'), undefined);
+  assert.equal(row('调试设置'), undefined);
+  const version = app.find(app.about(), props => typeof props?.onAutomaticChange === 'function');
+  version.props.onUnlock(); await tick(); app.render();
+  assert.equal(row('开发者模式').props.trailing.props.value, true);
+  assert.ok(row('调试设置'));
+  const query = app.find(app.lab(), props => props?.title === '签到码查询');
+  assert.equal(query.props.trailing.props.value, false);
+  query.props.trailing.props.onValueChange(true); await tick(); app.render();
+  row('开发者模式').props.trailing.props.onValueChange(false); await tick(); app.render();
+  assert.equal(row('开发者模式').props.trailing.props.value, false);
+  assert.equal(row('调试设置'), undefined);
+  const reopened = fixture(f.files); await reopened.learning.restore();
+  const next = pages(reopened); next.render();
+  const toggle = next.find(next.about(), props => props?.title === '开发者模式').props.trailing;
+  assert.equal(toggle.props.value, false);
+  assert.equal(reopened.learning.getSnapshot().attendanceCodeQuery, true);
+  toggle.props.onValueChange(true); await tick(); next.render();
+  assert.ok(next.find(next.about(), props => props?.title === '调试设置'));
+});
+
 test('release debug settings show appearance and local reminder tests without mock attendance controls', async () => {
   const f = fixture(), sent = [];
   f.sendTestReminder = async kind => { sent.push(kind); return true; };
   const app = pages(f, true, false, { sync: async () => true, set: async () => true });
+  await f.learning.restore();
+  await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true });
   const context = app.render();
   assert.equal(context.real, true, 'a release APK cannot switch to mock school data through preview configuration');
   assert.equal(context.state.loggedIn, false);
@@ -3150,7 +3183,7 @@ test('release debug settings show appearance and local reminder tests without mo
   const labRows = React.Children.toArray(lab.props.children);
   assert.equal(labRows[0].props.children, '外观');
   assert.equal(labRows[2].props.children, '诊断');
-  for (const title of ['账号卡片', '课程样式', '作业样式', '冲突课程样式', '签到码服务测试']) assert.ok(app.find(lab, props => props?.title === title));
+  for (const title of ['账号卡片', '课程样式', '作业样式', '冲突课程样式', '签到码查询']) assert.ok(app.find(lab, props => props?.title === title));
   for (const [title, kind] of [['发起签到提醒', 'attendance'], ['发起考试提醒', 'exam'], ['发起课前提醒', 'class']]) {
     const action = app.find(app.lab(), props => props?.title === title);
     assert.equal(action.props.disabled, false);
@@ -3162,7 +3195,9 @@ test('release debug settings show appearance and local reminder tests without mo
   assert.equal(app.learningPage().props.headerAction, undefined);
   assert.equal(app.find(lab, props => props?.title === '模拟发现新版本'), undefined);
   assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
-  assert.ok(app.find(app.settings(), props => props?.title === '调试设置'));
+  assert.equal(app.find(app.settings(), props => props?.title === '调试设置'), undefined);
+  assert.ok(app.find(app.about(), props => props?.title === '调试设置'));
+  assert.equal(app.find(lab, props => props?.title === '签到码服务测试'), undefined);
   assert.equal(app.find(lab, props => props?.title === '运行日志'), undefined);
   const aboutRows = React.Children.toArray(React.Children.toArray(app.about().props.children)[1].props.children);
   assert.equal(aboutRows[0].props.title, 'GitHub 仓库');

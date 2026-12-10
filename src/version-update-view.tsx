@@ -1,46 +1,148 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Alert, Linking, Platform, Switch } from 'react-native';
+import { Alert, AppState, Platform, Switch, Text, View } from 'react-native';
 import Constants from 'expo-constants';
+import { requireOptionalNativeModule } from 'expo';
+import { router, useRootNavigationState } from 'expo-router';
 import { withLightFeedback } from './haptics';
-import { checkLatestRelease, createVersionUpdateChecks, type AvailableUpdate } from './version-updates';
-import { SettingRow, settingSwitchColors } from './ui';
+import { checkLatestRelease, createVersionPresses, createVersionUpdateChecks, type AvailableUpdate, type UpdateDownload } from './version-updates';
+import { Button, Note, SettingRow, SheetScreen, c, s, settingSwitchColors } from './ui';
 
-const UpdateContext = createContext<(() => void) | null>(null);
-
-function showAvailableUpdate(release: AvailableUpdate) {
-  Alert.alert('发现新版本', `厦课 ${release.version} 已发布。`, [
-    { text: '稍后', style: 'cancel' },
-    { text: '前往下载', onPress: () => { void Linking.openURL(release.url).catch(() => Alert.alert('无法打开下载页面')); } },
-  ], { cancelable: true });
-}
+type UpdateContent = { release: AvailableUpdate } | { download: UpdateDownload };
+type UpdateDevice = {
+  currentDownload(): Promise<UpdateDownload | null>;
+  download(version: string, url: string): Promise<UpdateDownload>;
+  install(): Promise<void>;
+};
+const device = Platform.OS === 'android' ? requireOptionalNativeModule<UpdateDevice>('VersionUpdate') : null;
+const UpdateContext = createContext<{
+  press: (preview: boolean, unlock: () => void) => void;
+  content: UpdateContent | null;
+  show: (content: UpdateContent) => void;
+} | null>(null);
 
 export function VersionUpdateProvider({ automatic, children }: { automatic: boolean | undefined; children: ReactNode }) {
-  const [checks] = useState(() => createVersionUpdateChecks(
-    () => checkLatestRelease(Constants.expoConfig?.version ?? ''),
-    (release, manual) => {
-      if (release) showAvailableUpdate(release);
-      else if (manual) Alert.alert('暂无可用更新');
-    },
-    manual => {
-      if (manual) Alert.alert('检查更新失败', '请检查网络或稍后重试。');
-    },
-  ));
+  const navigation = useRootNavigationState();
+  const [content, setContent] = useState<UpdateContent | null>(null);
+  const [presses] = useState(createVersionPresses);
+  const [checks] = useState(() => createVersionUpdateChecks(async (): Promise<UpdateContent | null> => {
+    if (!device) throw Error('Update module unavailable');
+    const download = await device.currentDownload();
+    if (download) return { download };
+    const release = await checkLatestRelease(Constants.expoConfig?.version ?? '');
+    return release ? { release } : null;
+  }, (result, manual) => {
+    if (presses.pending) return;
+    if (!result) {
+      if (manual) Alert.alert('暂无可用更新');
+    } else if (manual || 'release' in result) {
+      setContent(result);
+      router.navigate('/version-update');
+    }
+  }, manual => {
+    if (manual && !presses.pending) Alert.alert('检查更新失败', '请检查网络或稍后重试。');
+  }));
   useEffect(() => {
-    if (Platform.OS === 'android') void checks.startup(automatic);
-  }, [automatic, checks]);
-  return <UpdateContext.Provider value={() => { void checks.manual(); }}>{children}</UpdateContext.Provider>;
+    if (Platform.OS === 'android' && navigation?.key) void checks.startup(automatic);
+  }, [automatic, checks, navigation?.key]);
+  useEffect(() => presses.cancel, [presses]);
+
+  function press(preview: boolean, unlock: () => void) {
+    presses.press(() => {
+      if (preview) {
+        const message = '请在正式版检查更新';
+        if (Platform.OS === 'web') globalThis.alert(message);
+        else Alert.alert(message);
+      } else {
+        void checks.manual();
+      }
+    }, unlock);
+  }
+  return <UpdateContext.Provider value={{ press, content, show: setContent }}>{children}</UpdateContext.Provider>;
 }
 
-export function VersionUpdateSettings({ automatic, onAutomaticChange, preview = false }: { automatic?: boolean; onAutomaticChange?: (enabled: boolean) => void; preview?: boolean }) {
-  const check = useContext(UpdateContext);
-  if (!check || (!preview && Platform.OS !== 'android')) return null;
-  const checkUpdate = preview ? () => {
-    const message = '请在正式版检查更新';
-    if (Platform.OS === 'web') globalThis.alert(message);
-    else Alert.alert(message);
-  } : check;
+export function VersionUpdateSettings({ automatic, onAutomaticChange, preview = false, onUnlock }: {
+  automatic?: boolean; onAutomaticChange?: (enabled: boolean) => void; preview?: boolean; onUnlock: () => void;
+}) {
+  const update = useContext(UpdateContext);
+  if (!update || (!preview && Platform.OS !== 'android')) return null;
   return <>
     {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} {...settingSwitchColors} />} />}
-    <SettingRow icon="cloud-download-outline" title="检查更新" value={Constants.expoConfig?.version} onPress={checkUpdate} />
+    <SettingRow icon="cloud-download-outline" title="当前版本" value={Constants.expoConfig?.version} onPress={() => update.press(preview, onUnlock)} />
   </>;
+}
+
+export function VersionUpdateSheet() {
+  const update = useContext(UpdateContext);
+  const content = update?.content;
+  const download = content && 'download' in content ? content.download : null;
+  const release = content && 'release' in content ? content.release : null;
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  const downloading = download?.status === 'downloading';
+  const show = update?.show;
+  useEffect(() => {
+    if (!downloading || !device || !show) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (AppState.currentState === 'active') {
+        try {
+          const current = await device!.currentDownload();
+          if (!active) return;
+          if (current) {
+            show!({ download: current });
+            if (current.status !== 'downloading') return;
+          } else {
+            show!({ download: { ...download!, status: 'failed' } });
+            return;
+          }
+        } catch { /* A subsequent poll can read the system task. */ }
+      }
+      if (active) timer = setTimeout(poll, 700);
+    }
+    void poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [downloading, show]);
+
+  async function start() {
+    const target = release ?? download;
+    if (!target || !device || !show || working) return;
+    setWorking(true);
+    setError('');
+    try {
+      show({ download: await device.download(target.version, target.url) });
+    } catch {
+      setError('下载启动失败，请重试。');
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function install() {
+    if (!device || working) return;
+    setWorking(true);
+    setError('');
+    try {
+      await device.install();
+    } catch {
+      setError('无法打开安装界面，请重试。');
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <SheetScreen title="版本更新" height="auto">
+    {content && <>
+      <Text style={s.title}>厦课 {release?.version ?? download?.version}</Text>
+      {!!release?.body && <Text style={s.body}>{release.body}</Text>}
+      {downloading ? <>
+        <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: download.progress }} style={{ height: 8, borderRadius: 4, backgroundColor: '#e8dfea', overflow: 'hidden' }}>
+          <View style={{ height: 8, width: `${download.progress}%`, backgroundColor: c.accent }} />
+        </View>
+        <Text style={[s.small, { textAlign: 'center' }]}>{download.progress}%</Text>
+      </> : download?.status === 'downloaded' ? <Button label="安装" busy={working} onPress={() => void install()} />
+        : <Button label={download?.status === 'failed' ? '重新下载' : '下载'} busy={working} onPress={() => void start()} />}
+      {!!error && <Note tone="warning">{error}</Note>}
+    </>}
+  </SheetScreen>;
 }

@@ -4,9 +4,10 @@ import { mock } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
-import { checkLatestRelease, createVersionUpdateChecks, versionCode } from '../src/version-updates.ts';
+import { checkLatestRelease, createVersionUpdateChecks, createVersionPresses, versionCode } from '../src/version-updates.ts';
 
-const latest = { tag_name: 'v0.10.0', draft: false, prerelease: false, assets: [{ name: 'xmuc-v1.apk' }] };
+const assetFor = version => ({ name: 'xmuc-v1.apk', browser_download_url: `https://github.com/Lormited/xmu-commute/releases/download/v${version}/xmuc-v1.apk` });
+const latest = { tag_name: 'v0.10.0', draft: false, prerelease: false, body: '更新内容\n修复问题', assets: [assetFor('0.10.0')] };
 const { expo } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url)));
 assert.equal(expo.version, JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version);
 assert.equal(expo.android.package, 'dev.lormited.xmuc');
@@ -22,11 +23,12 @@ assert.equal(versionCode('0.9.99'), 9099);
 assert.equal(versionCode('2.0.0'), 2000000);
 for (const invalid of ['0.1', 'v0.1.0', '0.1.0-beta', '0.1000.0', '01.0.0', '2100.0.1']) assert.equal(versionCode(invalid), null);
 assert.deepEqual(await checkLatestRelease('0.9.99', response(latest)), {
-  version: '0.10.0', url: 'https://github.com/Lormited/xmu-commute/releases/tag/v0.10.0',
+  version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body,
 });
+assert.equal((await checkLatestRelease('0.9.99', response({ ...latest, body: null }))).body, '');
 assert.equal(await checkLatestRelease('0.10.0', response(latest)), null);
 assert.equal(await checkLatestRelease('1.0.0', response(latest)), null);
-for (const invalid of [{ ...latest, draft: true }, { ...latest, prerelease: true }, { ...latest, tag_name: 'v0.10.0-beta' }, { ...latest, assets: [] }]) {
+for (const invalid of [{ ...latest, draft: true }, { ...latest, prerelease: true }, { ...latest, tag_name: 'v0.10.0-beta' }, { ...latest, assets: [] }, { ...latest, assets: [{ name: 'xmuc-v1.apk' }] }, { ...latest, assets: [assetFor('0.11.0')] }]) {
   await assert.rejects(checkLatestRelease('0.1.0', response(invalid)));
 }
 await assert.rejects(checkLatestRelease('0.1.0', async () => new Response(null, { status: 403 })));
@@ -66,12 +68,31 @@ for (const outcome of ['up-to-date', 'update', 'failure']) {
   await Promise.resolve();
   assert.equal(completed, false, 'manual check must wait for the ongoing startup request');
   assert.equal(requests, 1);
-  resolveRequest(outcome === 'failure' ? new Response(null, { status: 503 }) : new Response(JSON.stringify({ ...latest, tag_name: outcome === 'update' ? 'v0.11.0' : latest.tag_name })));
+  resolveRequest(outcome === 'failure' ? new Response(null, { status: 503 }) : new Response(JSON.stringify((outcome === 'update' ? { ...latest, tag_name: 'v0.11.0', assets: [assetFor('0.11.0')] } : latest))));
   await Promise.all([startup, manual, anotherManual]);
   assert.deepEqual(reports, [[outcome === 'failure' ? 'failure' : outcome === 'update' ? '0.11.0' : null, true]]);
 }
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
+  const presses = createVersionPresses();
+  let manualPresses = 0, unlocks = 0;
+  const press = () => presses.press(() => manualPresses++, () => unlocks++);
+  press();
+  assert.equal(presses.pending, true);
+  assert.equal(manualPresses, 0);
+  mock.timers.tick(500);
+  assert.equal(manualPresses, 1);
+  for (let index = 0; index < 8; index++) {
+    press();
+    mock.timers.tick(100);
+  }
+  assert.equal(unlocks, 1);
+  mock.timers.tick(500);
+  assert.equal(manualPresses, 1);
+  assert.equal(presses.pending, false);
+  press(); presses.cancel(); mock.timers.tick(500);
+  assert.equal(manualPresses, 1);
+
   let signal;
   let requests = 0;
   const reports = [];
@@ -103,67 +124,167 @@ try {
 } finally {
   mock.timers.reset();
 }
-{
-  const alerts = [], opened = [];
-  let feedbackCount = 0;
-  const automaticChanges = [];
-  let manualChecks = 0;
-  const modules = {
-    react: {
-      createContext: () => ({ Provider: 'UpdateContext' }),
-      useContext: () => () => { manualChecks++; },
-      useState: initialize => [initialize()],
-      useEffect: effect => effect(),
+function updateView(check = installed => checkLatestRelease(installed, response(latest))) {
+  const alerts = [], navigations = [], automaticChanges = [];
+  const providerHooks = [], sheetHooks = [];
+  let context, hooks, cursor, task = null, checks = 0, downloads = 0, installs = 0, unlocks = 0, feedback = 0;
+  const native = {
+    currentDownload: async () => task && { ...task },
+    download: async (version, url) => {
+      downloads++;
+      task = { version, url, status: 'downloading', progress: 15 };
+      return { ...task };
     },
+    install: async () => { installs++; assert.equal(task.status, 'downloaded'); },
+  };
+  const react = {
+    createContext: () => ({ Provider: 'UpdateContext' }),
+    useContext: () => context,
+    useState(initial) {
+      const index = cursor++;
+      if (!hooks[index]) {
+        const slot = { value: typeof initial === 'function' ? initial() : initial };
+        slot.set = next => { slot.value = typeof next === 'function' ? next(slot.value) : next; };
+        hooks[index] = slot;
+      }
+      return [hooks[index].value, hooks[index].set];
+    },
+    useEffect(effect, deps) {
+      const index = cursor++;
+      const slot = hooks[index];
+      if (!slot || deps.some((value, i) => !Object.is(value, slot.deps[i]))) {
+        slot?.cleanup?.();
+        hooks[index] = { deps, cleanup: effect() };
+      }
+    },
+  };
+  const modules = {
+    react,
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'react-native': {
-      Platform: { OS: 'android' },
-      Switch: 'Switch',
+      Platform: { OS: 'android' }, AppState: { currentState: 'active' },
+      Switch: 'Switch', Text: 'Text', View: 'View',
       Alert: { alert: (...args) => alerts.push(args) },
-      Linking: { openURL: async url => { opened.push(url); } },
     },
     'expo-constants': { __esModule: true, default: { expoConfig: { version: '0.9.99' } } },
-    './version-updates': {
-      createVersionUpdateChecks,
-      checkLatestRelease: installed => checkLatestRelease(installed, response(latest)),
-    },
-    './ui': { RowGroup: 'RowGroup', SettingRow: 'SettingRow' },
-    './haptics': { withLightFeedback: action => value => { feedbackCount++; action(value); } },
+    'expo': { requireOptionalNativeModule: () => native },
+    'expo-router': { useRootNavigationState: () => ({ key: 'root' }), router: { navigate: path => navigations.push(path) } },
+    './version-updates': { createVersionPresses, createVersionUpdateChecks, checkLatestRelease: installed => { checks++; return check(installed); } },
+    './ui': { SettingRow: 'SettingRow', SheetScreen: 'SheetScreen', Button: 'Button', Note: 'Note', c: {}, s: {} },
+    './haptics': { withLightFeedback: action => value => { feedback++; action(value); } },
   };
   const exports = {};
   const source = ts.transpileModule(readFileSync(new URL('../src/version-update-view.tsx', import.meta.url), 'utf8'), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  runInNewContext(source, { exports, require: name => modules[name], alert: message => alerts.push([message]) });
-  const settings = exports.VersionUpdateSettings({ automatic: true, onAutomaticChange: enabled => automaticChanges.push(enabled) });
-  settings.props.children[0].props.trailing.props.onValueChange(false);
-  assert.deepEqual(automaticChanges, [false]);
-  assert.equal(feedbackCount, 1);
-  settings.props.children[1].props.onPress();
-  assert.equal(manualChecks, 1);
-  modules['react-native'].Platform.OS = 'web';
-  const previewSettings = exports.VersionUpdateSettings({ automatic: false, onAutomaticChange: enabled => automaticChanges.push(enabled), preview: true });
-  assert.equal(previewSettings.props.children[0].props.trailing.props.value, false);
-  previewSettings.props.children[1].props.onPress();
-  assert.equal(alerts.at(-1)[0], '请在正式版检查更新');
-  assert.equal(manualChecks, 1);
-  modules['react-native'].Platform.OS = 'android';
-  const provider = exports.VersionUpdateProvider({ automatic: false, children: null });
-  const manual = async () => {
-    provider.props.value();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(alerts.at(-1)[0], '发现新版本');
-    return alerts.at(-1);
+  runInNewContext(source, { exports, require: name => modules[name], alert: message => alerts.push([message]), setTimeout, clearTimeout });
+  function provider(automatic = false) {
+    hooks = providerHooks; cursor = 0;
+    context = exports.VersionUpdateProvider({ automatic, children: null }).props.value;
+  }
+  function settings(preview = false) {
+    return exports.VersionUpdateSettings({ automatic: true, onAutomaticChange: enabled => automaticChanges.push(enabled), preview, onUnlock: () => unlocks++ });
+  }
+  function sheet() {
+    provider();
+    hooks = sheetHooks; cursor = 0;
+    return exports.VersionUpdateSheet();
+  }
+  function find(node, predicate) {
+    if (!node || typeof node !== 'object') return;
+    if (predicate(node)) return node;
+    for (const child of [node.props?.children].flat(Infinity)) {
+      const match = find(child, predicate);
+      if (match) return match;
+    }
+  }
+  return {
+    provider, settings, sheet, find, alerts, navigations, automaticChanges,
+    get checks() { return checks; },
+    get unlocks() { return unlocks; },
+    get feedback() { return feedback; },
+    get downloads() { return downloads; },
+    get installs() { return installs; },
+    get task() { return task; },
+    unmountSheet() { for (const hook of sheetHooks) hook.cleanup?.(); sheetHooks.length = 0; },
+    setPlatform(platform) { modules['react-native'].Platform.OS = platform; },
+    press(preview = false) { settings(preview).props.children[1].props.onPress(); },
   };
-  const [, , cancelButtons, options] = await manual();
-  assert.equal(opened.length, 0);
-  assert.equal(options.cancelable, true);
-  assert.equal(cancelButtons[0].style, 'cancel');
-  cancelButtons[0].onPress?.();
-  assert.equal(opened.length, 0);
-  const [, , confirmButtons] = await manual();
-  confirmButtons[1].onPress();
-  assert.deepEqual(opened, ['https://github.com/Lormited/xmu-commute/releases/tag/v0.10.0']);
+}
+mock.timers.enable({ apis: ['setTimeout'] });
+try {
+  const tick = async (ms = 0) => { mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  const app = updateView();
+  app.provider(false);
+  const settings = app.settings();
+  settings.props.children[0].props.trailing.props.onValueChange(false);
+  assert.deepEqual(app.automaticChanges, [false]);
+  assert.equal(app.feedback, 1);
+  assert.equal(settings.props.children[1].props.title, '当前版本');
+  assert.equal(settings.props.children[1].props.value, '0.9.99');
+  app.press();
+  assert.deepEqual(app.navigations, []);
+  await tick(500);
+  assert.deepEqual(app.navigations, ['/version-update']);
+  assert.equal(app.checks, 1);
+  let sheet = app.sheet();
+  assert.equal(sheet.type, 'SheetScreen');
+  assert.equal(sheet.props.height, 'auto');
+  const hasText = (node, value) => node.type === 'Text' && [node.props.children].flat(Infinity).join('') === value;
+  assert.ok(app.find(sheet, node => hasText(node, '厦课 0.10.0')));
+  assert.ok(app.find(sheet, node => node.props?.children === latest.body));
+  const button = label => app.find(app.sheet(), node => node.props?.label === label);
+  button('下载').props.onPress();
+  await tick();
+  sheet = app.sheet();
+  assert.equal(app.task.url, assetFor('0.10.0').browser_download_url);
+  assert.ok(app.find(sheet, node => hasText(node, '15%')));
+  await tick();
+  assert.equal(button('取消下载'), undefined);
+  app.task.progress = 60; await tick(700);
+  assert.ok(app.find(app.sheet(), node => hasText(node, '60%')));
+  app.unmountSheet();
+  app.press(); await tick(500);
+  assert.equal(app.checks, 1);
+  assert.equal(app.downloads, 1);
+  assert.ok(app.find(app.sheet(), node => hasText(node, '60%')));
+  app.unmountSheet();
+  app.task.status = 'failed';
+  app.press(); await tick(500);
+  button('重新下载').props.onPress(); await tick();
+  assert.equal(app.downloads, 2);
+  app.unmountSheet();
+  app.task.status = 'downloaded'; app.task.progress = 100;
+  app.press(); await tick(500);
+  button('安装').props.onPress(); await tick();
+  button('安装').props.onPress(); await tick();
+  assert.equal(app.installs, 2);
+  assert.equal(app.downloads, 2);
+  app.unmountSheet();
+  app.setPlatform('web');
+  app.press(true); await tick(500);
+  assert.equal(app.alerts.at(-1)[0], '请在正式版检查更新');
+  assert.equal(app.checks, 1);
+
+  const automatic = updateView(installed => checkLatestRelease(installed, response({ ...latest, body: null })));
+  automatic.provider(true); await tick();
+  assert.deepEqual(automatic.navigations, ['/version-update']);
+  const emptySheet = automatic.sheet();
+  assert.ok(automatic.find(emptySheet, node => node.props?.label === '下载'));
+  assert.equal(automatic.find(emptySheet, node => node.type === 'Text' && node.props?.children === ''), undefined);
+
+  let finish;
+  const duringUnlock = updateView(() => new Promise(resolve => { finish = resolve; }));
+  duringUnlock.provider(true); await tick();
+  duringUnlock.press();
+  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: '发布说明' }); await tick(100);
+  for (let index = 1; index < 8; index++) { duringUnlock.press(); await tick(100); }
+  await tick(500);
+  assert.equal(duringUnlock.unlocks, 1);
+  assert.equal(duringUnlock.checks, 1);
+  assert.deepEqual(duringUnlock.navigations, []);
+} finally {
+  mock.timers.reset();
 }
 {
   const data = { ready: false, autoCheckUpdates: true };

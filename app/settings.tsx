@@ -60,8 +60,7 @@ export default function Settings() {
     <Text accessibilityRole="header" style={s.sectionTitle}>通用</Text>
     <RowGroup>
       <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={state.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'refresh-schedule', enabled }))} {...settingSwitchColors} />} />
-      <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'weekends', enabled }))} {...settingSwitchColors} />} />
-      <SettingRow haptic icon="flask-outline" title="调试设置" last onPress={() => router.push('/lab')} />
+      <SettingRow icon="calendar-outline" title="课表显示周末" last trailing={<Switch accessibilityLabel="课表显示周末" value={state.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => dispatch({ type: 'weekends', enabled }))} {...settingSwitchColors} />} />
     </RowGroup>
   </DetailScreen>;
 }

@@ -8,7 +8,13 @@ export function versionCode(version: string): number | null {
   return code > 0 && code <= 2_100_000_000 ? code : null;
 }
 
-export type AvailableUpdate = { version: string; url: string };
+export type AvailableUpdate = { version: string; url: string; body: string };
+export type UpdateDownload = {
+  version: string;
+  url: string;
+  status: 'downloading' | 'failed' | 'downloaded';
+  progress: number;
+};
 
 export async function checkLatestRelease(installed: string, request: typeof fetch = fetch): Promise<AvailableUpdate | null> {
   const current = versionCode(installed);
@@ -28,16 +34,40 @@ export async function checkLatestRelease(installed: string, request: typeof fetc
     const data = await response.json();
     const version = typeof data?.tag_name === 'string' && data.tag_name.startsWith('v') ? data.tag_name.slice(1) : '';
     const latest = versionCode(version);
-    if (latest === null || data.draft !== false || data.prerelease !== false || !Array.isArray(data.assets)
-      || !data.assets.some((asset: { name?: string } | null) => asset?.name === 'xmuc-v1.apk')) throw Error('Invalid formal release');
-    return latest > current ? { version, url: `https://github.com/${repository}/releases/tag/v${version}` } : null;
+    const asset = Array.isArray(data?.assets) ? data.assets.find((item: { name?: string } | null) => item?.name === 'xmuc-v1.apk') : null;
+    const url = `https://github.com/${repository}/releases/download/v${version}/xmuc-v1.apk`;
+    if (latest === null || data.draft !== false || data.prerelease !== false || asset?.browser_download_url !== url) throw Error('Invalid formal release');
+    const body = typeof data.body === 'string' ? data.body.trim() : '';
+    return latest > current ? { version, url, body } : null;
   })();
   try { return await Promise.race([task, timeout]); } finally { clearTimeout(timer); }
 }
 
-export function createVersionUpdateChecks(
-  check: () => Promise<AvailableUpdate | null>,
-  report: (release: AvailableUpdate | null, manual: boolean) => void,
+export function createVersionPresses() {
+  let count = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function cancel() {
+    clearTimeout(timer);
+    count = 0;
+  }
+  return {
+    get pending() { return count > 0; },
+    press(check: () => void, unlock: () => void) {
+      clearTimeout(timer);
+      if (++count === 8) unlock();
+      timer = setTimeout(() => {
+        const shouldCheck = count < 8;
+        cancel();
+        if (shouldCheck) check();
+      }, 400);
+    },
+    cancel,
+  };
+}
+
+export function createVersionUpdateChecks<T>(
+  check: () => Promise<T | null>,
+  report: (release: T | null, manual: boolean) => void,
   failed: (manual: boolean) => void,
 ) {
   let started = false;
