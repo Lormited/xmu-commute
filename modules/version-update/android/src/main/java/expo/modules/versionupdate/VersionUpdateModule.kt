@@ -14,6 +14,8 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.common.LifecycleState
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -26,14 +28,15 @@ class VersionUpdateModule : Module() {
   private var receiverContext: Context? = null
 
   private data class Download(val id: Long, val version: String, val url: String, val status: String, val progress: Int) {
-    fun toMap() = mapOf("version" to version, "url" to url, "status" to status, "progress" to progress)
+    fun toMap(): Map<String, Any> = mapOf("version" to version, "url" to url, "status" to status, "progress" to progress)
   }
 
   private val completion = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
       val activity = appContext.currentActivity ?: return
-      if (!activity.hasWindowFocus() || activity.isFinishing ||
+      val foreground = (appContext.reactContext as? ReactContext)?.lifecycleState == LifecycleState.RESUMED
+      if (!foreground || activity.isFinishing || activity.isDestroyed ||
         context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true ||
         context.getSystemService(PowerManager::class.java)?.isInteractive == false) return
       runCatching {
@@ -48,9 +51,9 @@ class VersionUpdateModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("VersionUpdate")
     OnCreate {
-      receiverContext = context
       ContextCompat.registerReceiver(context, completion, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
         "android.permission.SEND_DOWNLOAD_COMPLETED_INTENTS", null, ContextCompat.RECEIVER_EXPORTED)
+      receiverContext = context
     }
     OnDestroy {
       receiverContext?.unregisterReceiver(completion)
@@ -77,14 +80,23 @@ class VersionUpdateModule : Module() {
 
   private fun installedCode(): Long = PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0))
 
+  @Synchronized
   private fun current(): Download? {
     val installed = installedCode()
+    val obsolete = mutableListOf<Long>()
+    var download: Download? = null
     manager.query(DownloadManager.Query())?.use { rows ->
       while (rows.moveToNext()) {
         val url = rows.getString(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_URI))
         val version = releaseVersion(url) ?: continue
-        if (versionCode(version) !in (installed + 1)..2_100_000_000L) continue
+        val code = versionCode(version)
+        if (code !in 1..2_100_000_000L) continue
         val id = rows.getLong(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))
+        if (code <= installed) {
+          obsolete.add(id)
+          continue
+        }
+        if (download != null) continue
         val status = when (rows.getInt(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
           DownloadManager.STATUS_SUCCESSFUL -> if (runCatching { manager.openDownloadedFile(id).close() }.isSuccess) "downloaded" else "failed"
           DownloadManager.STATUS_FAILED -> "failed"
@@ -93,10 +105,11 @@ class VersionUpdateModule : Module() {
         val received = rows.getLong(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
         val total = rows.getLong(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
         val progress = if (status == "downloaded") 100 else if (total > 0) (received * 100.0 / total).toInt().coerceIn(0, 99) else 0
-        return Download(id, version, url, status, progress)
+        download = Download(id, version, url, status, progress)
       }
     }
-    return null
+    if (obsolete.isNotEmpty()) manager.remove(*obsolete.toLongArray())
+    return download
   }
 
   @Synchronized

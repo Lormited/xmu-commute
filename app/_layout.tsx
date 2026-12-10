@@ -14,6 +14,10 @@ function Navigation() {
   const { state, reducedMotion, dispatch } = useDemo();
   const navigation = useNavigationContainerRef();
   const presentation = Platform.OS === 'web' ? 'transparentModal' : 'formSheet';
+  const contentSheetOptions = {
+    presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
+    animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
+  } as const;
   return <View style={{ flex: 1, backgroundColor: '#f3edf5', alignItems: 'center' }}><View style={{ flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 440 : undefined }}>
     <StatusBar style="dark" />
     <Stack unstable_nativeProps={{ onFinishTransitioning: () => {
@@ -30,14 +34,8 @@ function Navigation() {
         animation: reducedMotion ? 'fade' : 'slide_from_bottom',
         sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
       }} />
-      <Stack.Screen name="version-update" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
-      <Stack.Screen name="accounts" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
+      <Stack.Screen name="version-update" options={contentSheetOptions} />
+      <Stack.Screen name="accounts" options={contentSheetOptions} />
       <Stack.Screen name="list-styles" options={{
         presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
         animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,

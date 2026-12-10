@@ -30,17 +30,16 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
     if (download) return { download };
     const release = await checkLatestRelease(Constants.expoConfig?.version ?? '');
     return release ? { release } : null;
-  }, (result, manual) => {
-    if (presses.pending) return;
+  }, (result, manual) => presses.report(singlePress => {
     if (!result) {
-      if (manual) Alert.alert('暂无可用更新');
-    } else if (manual || 'release' in result) {
+      if (manual || singlePress) Alert.alert('暂无可用更新');
+    } else if (manual || singlePress || 'release' in result) {
       setContent(result);
       router.navigate('/version-update');
     }
-  }, manual => {
-    if (manual && !presses.pending) Alert.alert('检查更新失败', '请检查网络或稍后重试。');
-  }));
+  }), manual => presses.report(singlePress => {
+    if (manual || singlePress) Alert.alert('检查更新失败', '请检查网络或稍后重试。');
+  })));
   useEffect(() => {
     if (Platform.OS === 'android' && navigation?.key) void checks.startup(automatic);
   }, [automatic, checks, navigation?.key]);
@@ -83,25 +82,30 @@ export function VersionUpdateSheet() {
   useEffect(() => {
     if (!downloading || !device || !show) return;
     let active = true;
+    let reading = false;
     let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      if (AppState.currentState === 'active') {
-        try {
-          const current = await device!.currentDownload();
-          if (!active) return;
-          if (current) {
-            show!({ download: current });
-            if (current.status !== 'downloading') return;
-          } else {
-            show!({ download: { ...download!, status: 'failed' } });
-            return;
-          }
-        } catch { /* A subsequent poll can read the system task. */ }
+    const poll = async () => {
+      if (!active || reading || AppState.currentState !== 'active') return;
+      reading = true;
+      let finished = false;
+      try {
+        const current = await device.currentDownload();
+        if (active && AppState.currentState === 'active') {
+          show({ download: current ?? { ...download, status: 'failed' } });
+          finished = current?.status !== 'downloading';
+        }
+      } catch { /* A subsequent poll can read the system task. */ }
+      finally {
+        reading = false;
+        if (!finished && active && AppState.currentState === 'active') timer = setTimeout(poll, 700);
       }
-      if (active) timer = setTimeout(poll, 700);
-    }
+    };
+    const subscription = AppState.addEventListener('change', status => {
+      clearTimeout(timer);
+      if (status === 'active') void poll();
+    });
     void poll();
-    return () => { active = false; clearTimeout(timer); };
+    return () => { active = false; clearTimeout(timer); subscription.remove(); };
   }, [downloading, show]);
 
   async function start() {

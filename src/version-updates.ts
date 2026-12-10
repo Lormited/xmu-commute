@@ -46,19 +46,26 @@ export async function checkLatestRelease(installed: string, request: typeof fetc
 export function createVersionPresses() {
   let count = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let deferredReport: ((manual: boolean) => void) | undefined;
   function cancel() {
     clearTimeout(timer);
     count = 0;
+    deferredReport = undefined;
   }
   return {
-    get pending() { return count > 0; },
+    report(action: (manual: boolean) => void) {
+      if (count) deferredReport = action;
+      else action(false);
+    },
     press(check: () => void, unlock: () => void) {
       clearTimeout(timer);
       if (++count === 8) unlock();
       timer = setTimeout(() => {
-        const shouldCheck = count < 8;
+        const manual = count < 8;
+        const report = deferredReport;
         cancel();
-        if (shouldCheck) check();
+        if (report) report(manual);
+        else if (manual) check();
       }, 400);
     },
     cancel,

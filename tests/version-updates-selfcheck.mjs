@@ -78,7 +78,6 @@ try {
   let manualPresses = 0, unlocks = 0;
   const press = () => presses.press(() => manualPresses++, () => unlocks++);
   press();
-  assert.equal(presses.pending, true);
   assert.equal(manualPresses, 0);
   mock.timers.tick(500);
   assert.equal(manualPresses, 1);
@@ -89,7 +88,6 @@ try {
   assert.equal(unlocks, 1);
   mock.timers.tick(500);
   assert.equal(manualPresses, 1);
-  assert.equal(presses.pending, false);
   press(); presses.cancel(); mock.timers.tick(500);
   assert.equal(manualPresses, 1);
 
@@ -127,9 +125,11 @@ try {
 function updateView(check = installed => checkLatestRelease(installed, response(latest))) {
   const alerts = [], navigations = [], automaticChanges = [];
   const providerHooks = [], sheetHooks = [];
-  let context, hooks, cursor, task = null, checks = 0, downloads = 0, installs = 0, unlocks = 0, feedback = 0;
+  let context, hooks, cursor, task = null, checks = 0, downloads = 0, installs = 0, unlocks = 0, feedback = 0, reads = 0;
+  const appStateListeners = new Set();
+  const appState = { currentState: 'active', addEventListener(_event, listener) { appStateListeners.add(listener); return { remove: () => appStateListeners.delete(listener) }; } };
   const native = {
-    currentDownload: async () => task && { ...task },
+    currentDownload: async () => { reads++; return task && { ...task }; },
     download: async (version, url) => {
       downloads++;
       task = { version, url, status: 'downloading', progress: 15 };
@@ -162,7 +162,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     react,
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'react-native': {
-      Platform: { OS: 'android' }, AppState: { currentState: 'active' },
+      Platform: { OS: 'android' }, AppState: appState,
       Switch: 'Switch', Text: 'Text', View: 'View',
       Alert: { alert: (...args) => alerts.push(args) },
     },
@@ -201,6 +201,8 @@ function updateView(check = installed => checkLatestRelease(installed, response(
   return {
     provider, settings, sheet, find, alerts, navigations, automaticChanges,
     get checks() { return checks; },
+    get reads() { return reads; },
+    setAppState(status) { appState.currentState = status; for (const listener of appStateListeners) listener(status); },
     get unlocks() { return unlocks; },
     get feedback() { return feedback; },
     get downloads() { return downloads; },
@@ -243,11 +245,17 @@ try {
   assert.equal(button('取消下载'), undefined);
   app.task.progress = 60; await tick(700);
   assert.ok(app.find(app.sheet(), node => hasText(node, '60%')));
+  const reads = app.reads;
+  app.setAppState('background');
+  app.task.progress = 65; await tick(1700);
+  assert.equal(app.reads, reads);
+  app.setAppState('active'); await tick();
+  assert.ok(app.find(app.sheet(), node => hasText(node, '65%')));
   app.unmountSheet();
   app.press(); await tick(500);
   assert.equal(app.checks, 1);
   assert.equal(app.downloads, 1);
-  assert.ok(app.find(app.sheet(), node => hasText(node, '60%')));
+  assert.ok(app.find(app.sheet(), node => hasText(node, '65%')));
   app.unmountSheet();
   app.task.status = 'failed';
   app.press(); await tick(500);
@@ -274,15 +282,25 @@ try {
   assert.equal(automatic.find(emptySheet, node => node.type === 'Text' && node.props?.children === ''), undefined);
 
   let finish;
+  const duringSingle = updateView(() => new Promise(resolve => { finish = resolve; }));
+  duringSingle.provider(true); await tick();
+  duringSingle.press();
+  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body }); await tick(100);
+  assert.deepEqual(duringSingle.navigations, []);
+  await tick(500);
+  assert.equal(duringSingle.checks, 1);
+  assert.deepEqual(duringSingle.navigations, ['/version-update']);
+
   const duringUnlock = updateView(() => new Promise(resolve => { finish = resolve; }));
   duringUnlock.provider(true); await tick();
   duringUnlock.press();
   finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: '发布说明' }); await tick(100);
   for (let index = 1; index < 8; index++) { duringUnlock.press(); await tick(100); }
-  await tick(500);
   assert.equal(duringUnlock.unlocks, 1);
-  assert.equal(duringUnlock.checks, 1);
   assert.deepEqual(duringUnlock.navigations, []);
+  await tick(500);
+  assert.equal(duringUnlock.checks, 1);
+  assert.deepEqual(duringUnlock.navigations, ['/version-update']);
 } finally {
   mock.timers.reset();
 }
