@@ -217,7 +217,9 @@ mock.timers.enable({ apis: ['setTimeout'] });
 try {
   const tick = async (ms = 0) => { mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
   const app = updateView();
-  app.provider(false);
+  app.provider(false); await tick();
+  assert.equal(app.checks, 0);
+  assert.equal(app.reads, 1);
   const settings = app.settings();
   settings.props.children[0].props.trailing.props.onValueChange(false);
   assert.deepEqual(app.automaticChanges, [false]);

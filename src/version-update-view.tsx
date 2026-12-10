@@ -41,7 +41,10 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
     if (manual || singlePress) Alert.alert('检查更新失败', '请检查网络或稍后重试。');
   })));
   useEffect(() => {
-    if (Platform.OS === 'android' && navigation?.key) void checks.startup(automatic);
+    if (Platform.OS !== 'android' || !navigation?.key) return;
+    // Clean up already-installed APKs even when online automatic checks are disabled.
+    if (automatic === false) void device?.currentDownload().catch(() => {});
+    void checks.startup(automatic);
   }, [automatic, checks, navigation?.key]);
   useEffect(() => presses.cancel, [presses]);
 

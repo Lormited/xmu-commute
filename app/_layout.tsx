@@ -36,30 +36,12 @@ function Navigation() {
       }} />
       <Stack.Screen name="version-update" options={contentSheetOptions} />
       <Stack.Screen name="accounts" options={contentSheetOptions} />
-      <Stack.Screen name="list-styles" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
-      <Stack.Screen name="course-styles" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
-      <Stack.Screen name="debug-choice" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
-      <Stack.Screen name="exam-reminder-settings" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
-      <Stack.Screen name="conflict-styles" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
-      <Stack.Screen name="conflicts" options={{
-        presentation, gestureEnabled: true, contentStyle: { backgroundColor: presentation === 'transparentModal' ? 'transparent' : '#fcf8fc' },
-        animation: reducedMotion ? 'fade' : 'slide_from_bottom', sheetAllowedDetents: 'fitToContents', sheetGrabberVisible: true, sheetCornerRadius: 30, sheetExpandsWhenScrolledToEdge: false,
-      }} />
+      <Stack.Screen name="list-styles" options={contentSheetOptions} />
+      <Stack.Screen name="course-styles" options={contentSheetOptions} />
+      <Stack.Screen name="debug-choice" options={contentSheetOptions} />
+      <Stack.Screen name="exam-reminder-settings" options={contentSheetOptions} />
+      <Stack.Screen name="conflict-styles" options={contentSheetOptions} />
+      <Stack.Screen name="conflicts" options={contentSheetOptions} />
     </Stack>
   </View></View>;
 }
