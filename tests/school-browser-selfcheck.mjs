@@ -3198,7 +3198,8 @@ test('release debug settings show appearance and local reminder tests without mo
   assert.ok(app.find(lab, (_props, node) => node.type === 'VersionUpdateDebugSettings'));
   assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
   assert.equal(app.find(app.settings(), props => props?.title === '调试设置'), undefined);
-  assert.ok(app.find(app.about(), props => props?.title === '调试设置'));
+  assert.equal(app.find(app.about(), props => props?.title === '调试设置').props.icon, 'flask-outline');
+  assert.equal(app.find(app.about(), props => props?.title === '开发者模式').props.icon, 'code-slash-outline');
   assert.equal(app.find(lab, props => props?.title === '签到码服务测试'), undefined);
   assert.equal(app.find(lab, props => props?.title === '运行日志'), undefined);
   const aboutRows = React.Children.toArray(React.Children.toArray(app.about().props.children)[1].props.children);

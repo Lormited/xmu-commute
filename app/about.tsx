@@ -17,9 +17,9 @@ export default function About() {
       <VersionUpdateSettings preview={!real} automatic={!real || data.ready ? data.autoCheckUpdates : undefined} onAutomaticChange={enabled => { void setSettings({ autoCheckUpdates: enabled }); }}
         onUnlock={() => { void enableDeveloperMode(true); }} />
       <SettingRow haptic icon="document-text-outline" title="查看日志" last={!data.developerModeUnlocked} onPress={() => router.push('/runtime-logs')} />
-      {data.developerModeUnlocked && <SettingRow icon="flask-outline" title="开发者模式" last={!data.developerMode} trailing={<Switch accessibilityLabel="开发者模式" value={data.developerMode}
+      {data.developerModeUnlocked && <SettingRow icon="code-slash-outline" title="开发者模式" last={!data.developerMode} trailing={<Switch accessibilityLabel="开发者模式" value={data.developerMode}
         onValueChange={withLightFeedback((enabled: boolean) => { void enableDeveloperMode(enabled); })} {...settingSwitchColors} />} />}
-      {data.developerMode && <SettingRow haptic icon="options-outline" title="调试设置" last onPress={() => router.push('/lab')} />}
+      {data.developerMode && <SettingRow haptic icon="flask-outline" title="调试设置" last onPress={() => router.push('/lab')} />}
     </RowGroup>
   </DetailScreen>;
 }
