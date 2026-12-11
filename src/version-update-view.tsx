@@ -1,20 +1,14 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Alert, AppState, Platform, Switch, Text, ToastAndroid, View } from 'react-native';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo';
 import { router, useRootNavigationState } from 'expo-router';
 import { withLightFeedback } from './haptics';
 import { checkLatestRelease, createVersionPresses, createVersionUpdateChecks, type AvailableUpdate, type UpdateDownload } from './version-updates';
-import { Button, Note, RowGroup, SettingRow, SheetScreen, c, s, settingSwitchColors } from './ui';
+import { Button, Note, SettingRow, SheetScreen, c, s, settingSwitchColors } from './ui';
 
 type SimulatedRelease = Pick<AvailableUpdate, 'version' | 'body'> & { simulated: true };
 type UpdateContent = { release: AvailableUpdate | SimulatedRelease } | { download: UpdateDownload };
-type SimulatedCheck = 'release' | 'empty' | 'latest' | 'failure';
-type ToastStyle = 'native' | 'app';
-const toastIn = FadeIn.duration(140);
-const toastOut = FadeOut.duration(140);
 type UpdateDevice = {
   currentDownload(): Promise<UpdateDownload | null>;
   download(version: string, url: string): Promise<UpdateDownload>;
@@ -23,36 +17,22 @@ type UpdateDevice = {
 const device = Platform.OS === 'android' ? requireOptionalNativeModule<UpdateDevice>('VersionUpdate') : null;
 const UpdateContext = createContext<{
   press: (preview: boolean, unlock: () => void) => void;
-  simulate: (result: SimulatedCheck, style?: ToastStyle) => void;
+  simulateRelease: () => void;
   content: UpdateContent | null;
   show: (content: UpdateContent) => void;
 } | null>(null);
 
 export function VersionUpdateProvider({ automatic, children }: { automatic: boolean | undefined; children: ReactNode }) {
   const navigation = useRootNavigationState();
-  const insets = useSafeAreaInsets();
   const [content, setContent] = useState<UpdateContent | null>(null);
-  const [toast, setToast] = useState<{ message: string } | null>(null);
   const [presses] = useState(createVersionPresses);
-  function showToast(message: string, style: ToastStyle) {
-    if (style === 'native' && Platform.OS === 'android') {
-      setToast(null);
-      ToastAndroid.show(message, ToastAndroid.SHORT);
-    } else {
-      setToast({ message });
-    }
-  }
-  function report(result: UpdateContent | null, manual: boolean, style: ToastStyle = 'native') {
+  function report(result: UpdateContent | null, manual: boolean) {
     if (!result) {
-      if (manual) showToast('已是最新版本', style);
+      if (manual) ToastAndroid.show('已是最新版本', ToastAndroid.SHORT);
     } else if (manual || 'release' in result) {
-      setToast(null);
       setContent(result);
       router.navigate('/version-update');
     }
-  }
-  function failed(manual: boolean, style: ToastStyle = 'native') {
-    if (manual) showToast('检查更新失败，请稍后重试', style);
   }
   const [checks] = useState(() => createVersionUpdateChecks(async (): Promise<UpdateContent | null> => {
     if (!device) throw Error('Update module unavailable');
@@ -61,7 +41,9 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
     const release = await checkLatestRelease(Constants.expoConfig?.version ?? '');
     return release ? { release } : null;
   }, (result, manual) => presses.report(singlePress => report(result, manual || singlePress)),
-  manual => presses.report(singlePress => failed(manual || singlePress))));
+  manual => presses.report(singlePress => {
+    if (manual || singlePress) ToastAndroid.show('检查更新失败，请稍后重试', ToastAndroid.SHORT);
+  })));
   useEffect(() => {
     if (Platform.OS !== 'android' || !navigation?.key) return;
     // Clean up already-installed APKs even when online automatic checks are disabled.
@@ -69,11 +51,6 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
     void checks.startup(automatic);
   }, [automatic, checks, navigation?.key]);
   useEffect(() => presses.cancel, [presses]);
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 2000);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   function press(preview: boolean, unlock: () => void) {
     presses.press(() => {
@@ -86,30 +63,16 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
       }
     }, unlock);
   }
-  function simulate(result: SimulatedCheck, style: ToastStyle = 'native') {
+  function simulateRelease() {
     // A pending real result must not replace the selected simulation.
     presses.cancel();
     checks.discardPendingReport();
-    if (result === 'failure') {
-      failed(true, style);
-    } else if (result === 'latest') {
-      report(null, true, style);
-    } else {
-      report({ release: {
-        version: '9.9.9', simulated: true,
-        body: result === 'empty' ? '' : '模拟更新说明\n优化课程与作业展示。\n修复若干问题。',
-      } }, true);
-    }
+    report({ release: {
+      version: '9.9.9', simulated: true,
+      body: '模拟更新说明\n优化课程与作业展示。\n修复若干问题。',
+    } }, true);
   }
-  return <UpdateContext.Provider value={{ press, simulate, content, show: setContent }}>
-    {children}
-    {toast && <Animated.View pointerEvents="none" entering={toastIn} exiting={toastOut}
-      style={{ position: 'absolute', left: 24, right: 24, bottom: insets.bottom + 40, alignItems: 'center', zIndex: 20 }}>
-      <View style={[s.glass, { maxWidth: '100%', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 22, backgroundColor: c.pale, boxShadow: '0 4px 16px rgba(83,55,95,0.12)' }]}>
-        <Text accessibilityLiveRegion="polite" style={[s.body, { color: c.ink, lineHeight: 20, textAlign: 'center' }]}>{toast.message}</Text>
-      </View>
-    </Animated.View>}
-  </UpdateContext.Provider>;
+  return <UpdateContext.Provider value={{ press, simulateRelease, content, show: setContent }}>{children}</UpdateContext.Provider>;
 }
 
 export function VersionUpdateSettings({ automatic, onAutomaticChange, preview = false, onUnlock }: {
@@ -119,24 +82,14 @@ export function VersionUpdateSettings({ automatic, onAutomaticChange, preview = 
   if (!update || (!preview && Platform.OS !== 'android')) return null;
   return <>
     {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} {...settingSwitchColors} />} />}
-    <SettingRow icon="information-circle-outline" title="当前版本" value={Constants.expoConfig?.version} onPress={() => update.press(preview, onUnlock)} />
+    <SettingRow haptic icon="information-circle-outline" title="当前版本" value={Constants.expoConfig?.version} onPress={() => update.press(preview, onUnlock)} />
   </>;
 }
 
-export function VersionUpdateDebugSettings() {
+export function VersionUpdateDebugRow() {
   const update = useContext(UpdateContext);
   if (!update) return null;
-  return <>
-    <Text accessibilityRole="header" style={s.sectionTitle}>检查更新模拟</Text>
-    <RowGroup>
-      <SettingRow haptic icon="cloud-download-outline" title="发现新版本" onPress={() => update.simulate('release')} />
-      <SettingRow haptic icon="document-outline" title="发现新版本（无说明）" onPress={() => update.simulate('empty')} />
-      <SettingRow haptic icon="checkmark-circle-outline" title="已是最新版本（原生）" disabled={Platform.OS !== 'android'} onPress={() => update.simulate('latest', 'native')} />
-      <SettingRow haptic icon="cloud-offline-outline" title="检查失败（原生）" disabled={Platform.OS !== 'android'} onPress={() => update.simulate('failure', 'native')} />
-      <SettingRow haptic icon="checkmark-circle-outline" title="已是最新版本（厦课）" onPress={() => update.simulate('latest', 'app')} />
-      <SettingRow haptic icon="cloud-offline-outline" title="检查失败（厦课）" last onPress={() => update.simulate('failure', 'app')} />
-    </RowGroup>
-  </>;
+  return <SettingRow haptic icon="cloud-download-outline" title="模拟发现新版本" onPress={update.simulateRelease} />;
 }
 
 export function VersionUpdateSheet() {

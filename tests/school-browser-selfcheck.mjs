@@ -1837,7 +1837,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const profilePage = loadModule('../app/(tabs)/profile.tsx', pageMocks);
   function renderProfile() { cursor = 120; return profilePage.default(); }
   const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/debug-options': debugOptions, '@/style-options': styleOptions,
-    '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) }, '@/version-update-view': { VersionUpdateDebugSettings: 'VersionUpdateDebugSettings' } });
+    '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' } });
   const aboutPage = loadModule('../app/about.tsx', { ...pageMocks, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
@@ -1911,12 +1911,12 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     focusSettings() { const cleanups = settingsFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     examsPage: () => examsPage.default(),
     profile: renderProfile,
-    tabBar(navigateToTab) {
+    tabBar(navigateToTab, defaultPrevented = false) {
       const Tabs = Object.assign(() => null, { Screen: 'Screen' });
-      const layout = loadModule('../app/(tabs)/_layout.tsx', { ...pageMocks, 'expo-router': { Tabs },
+      const layout = loadModule('../app/(tabs)/_layout.tsx', { ...pageMocks, 'expo-router': { Tabs }, '@/haptics': haptics,
         'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) } }).default();
       return layout.props.tabBar({ state: { index: 0, routes: ['index', 'schedule', 'learning', 'profile'].map(name => ({ name, key: name })) },
-        emitter: { emit: () => ({ defaultPrevented: false }) }, navigateToTab });
+        emitter: { emit: () => ({ defaultPrevented }) }, navigateToTab });
     },
     stylePage: name => loadModule(`../app/${name}-styles.tsx`, { ...pageMocks,
       '@/style-options': styleOptions, '@/course-list': courseList }).default(),
@@ -2257,7 +2257,7 @@ test('the reminder toggle owns its sync without a second Provider effect', async
   assert.equal(f.learning.getSnapshot().reminders, true);
 });
 
-test('course cards vibrate once; bottom tabs and style choices retain their original feedback', () => {
+test('course cards and bottom-tab changes vibrate once; style choices retain their original feedback', () => {
   const app = pages(fixture(), true);
   app.render().dispatch({ type: 'scenario', scenario: 'normal' });
   app.render();
@@ -2278,13 +2278,20 @@ test('course cards vibrate once; bottom tabs and style choices retain their orig
   assert.match(math, /周五 10:10 — 11:50/);
   assert.match(math, /1-18单周/);
   assert.equal(JSON.stringify(app.courseDetail('math', 'math-wed', 9)), math);
-  const before = app.pulses, tabs = [];
+  const tabs = [];
   const bar = app.tabBar(key => tabs.push(key));
   for (const label of ['今日', '课表', '学习', '我的']) {
     const tab = app.find(bar, props => props?.label === label);
+    const before = app.pulses;
     tab.type(tab.props).props.onPress();
-    assert.equal(app.pulses, before, label);
+    assert.equal(app.pulses, before + (label === '今日' ? 0 : 1), label);
   }
+  assert.deepEqual(tabs, ['schedule', 'learning', 'profile']);
+  const before = app.pulses;
+  const blockedBar = app.tabBar(key => tabs.push(key), true);
+  const blockedTab = app.find(blockedBar, props => props?.label === '课表');
+  blockedTab.type(blockedTab.props).props.onPress();
+  assert.equal(app.pulses, before);
   assert.deepEqual(tabs, ['schedule', 'learning', 'profile']);
   for (const [page, title, field, value] of [
     ['course', '留白列表', 'courseStyle', 'list'],
@@ -3161,7 +3168,7 @@ test('developer mode is unlocked from About and persists globally after closing 
   row('开发者模式').props.trailing.props.onValueChange(false); await tick(); app.render();
   assert.equal(row('开发者模式').props.trailing.props.value, false);
   assert.equal(row('调试设置'), undefined);
-  assert.equal(app.find(app.lab(), (_props, node) => node.type === 'VersionUpdateDebugSettings'), undefined);
+  assert.equal(app.find(app.lab(), (_props, node) => node.type === 'VersionUpdateDebugRow'), undefined);
   const reopened = fixture(f.files); await reopened.learning.restore();
   const next = pages(reopened); next.render();
   const toggle = next.find(next.about(), props => props?.title === '开发者模式').props.trailing;
@@ -3195,7 +3202,8 @@ test('release debug settings show appearance and local reminder tests without mo
   }
   assert.deepEqual(sent, ['attendance', 'exam', 'class']);
   assert.equal(app.learningPage().props.headerAction, undefined);
-  assert.ok(app.find(lab, (_props, node) => node.type === 'VersionUpdateDebugSettings'));
+  assert.equal(labRows.length, 4);
+  assert.ok(app.find(labRows[3], (_props, node) => node.type === 'VersionUpdateDebugRow'));
   assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
   assert.equal(app.find(app.settings(), props => props?.title === '调试设置'), undefined);
   assert.equal(app.find(app.about(), props => props?.title === '调试设置').props.icon, 'flask-outline');

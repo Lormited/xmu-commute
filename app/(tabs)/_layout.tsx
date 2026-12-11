@@ -2,6 +2,7 @@ import { Tabs } from 'expo-router';
 import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Glass, Icon, Tap, c, type IconName } from '@/ui';
+import { lightFeedback } from '@/haptics';
 const nav: Record<string, { label: string; icon: IconName; active: IconName }> = {
   index: { label: '今日', icon: 'sunny-outline', active: 'sunny' },
   schedule: { label: '课表', icon: 'calendar-outline', active: 'calendar' },
@@ -19,7 +20,10 @@ export default function TabLayout() {
           const active = props.state.index === index;
           return <Tap key={route.key} role="tab" label={item.label} accessibilityState={{ selected: active }} onPress={() => {
             const event = props.emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
-            if (!active && !event.defaultPrevented) props.navigateToTab(route.key);
+            if (!active && !event.defaultPrevented) {
+              lightFeedback();
+              props.navigateToTab(route.key);
+            }
           }} style={{ flex: 1, minHeight: 59, borderRadius: 28, alignItems: 'center', justifyContent: 'center', gap: 5, backgroundColor: active ? 'rgba(213,197,225,0.44)' : 'transparent' }}>
             <Icon name={active ? item.active : item.icon} size={23} color={active ? '#41304f' : '#8c8196'} /><Text style={{ fontSize: 10, color: active ? c.ink : c.muted, fontWeight: active ? '600' : '400' }}>{item.label}</Text>
           </Tap>;

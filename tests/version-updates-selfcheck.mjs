@@ -179,13 +179,11 @@ function updateView(check = installed => checkLatestRelease(installed, response(
       Alert: { alert: (...args) => alerts.push(args) },
       ToastAndroid: { SHORT: 0, show: (...args) => nativeToasts.push(args) },
     },
-    'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView' }, FadeIn: { duration: value => value }, FadeOut: { duration: value => value } },
-    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 16 }) },
     'expo-constants': { __esModule: true, default: { expoConfig: { version: '0.9.99' } } },
     'expo': { requireOptionalNativeModule: () => native },
     'expo-router': { useRootNavigationState: () => ({ key: 'root' }), router: { navigate: path => navigations.push(path) } },
     './version-updates': { createVersionPresses, createVersionUpdateChecks, checkLatestRelease: installed => { checks++; return check(installed); } },
-    './ui': { SettingRow: 'SettingRow', SheetScreen: 'SheetScreen', RowGroup: 'RowGroup', Button: 'Button', Note: 'Note', c: {}, s: {} },
+    './ui': { SettingRow: 'SettingRow', SheetScreen: 'SheetScreen', Button: 'Button', Note: 'Note', c: {}, s: {} },
     './haptics': { withLightFeedback: action => value => { feedback++; action(value); } },
   };
   const exports = {};
@@ -195,9 +193,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
   runInNewContext(source, { exports, require: name => modules[name], alert: message => alerts.push([message]), setTimeout, clearTimeout });
   function provider(automatic = false) {
     hooks = providerHooks; cursor = 0;
-    const tree = exports.VersionUpdateProvider({ automatic, children: null });
-    context = tree.props.value;
-    return tree;
+    context = exports.VersionUpdateProvider({ automatic, children: null }).props.value;
   }
   function settings(preview = false) {
     return exports.VersionUpdateSettings({ automatic: true, onAutomaticChange: enabled => automaticChanges.push(enabled), preview, onUnlock: () => unlocks++ });
@@ -217,7 +213,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
   }
   return {
     provider, settings, sheet, find, alerts, nativeToasts, navigations, automaticChanges,
-    debugSettings: () => exports.VersionUpdateDebugSettings(),
+    debugRow: () => exports.VersionUpdateDebugRow(),
     get checks() { return checks; },
     get reads() { return reads; },
     setAppState(status) { appState.currentState = status; for (const listener of appStateListeners) listener(status); },
@@ -244,6 +240,7 @@ try {
   assert.equal(app.feedback, 1);
   assert.equal(settings.props.children[1].props.title, '当前版本');
   assert.equal(settings.props.children[1].props.icon, 'information-circle-outline');
+  assert.equal(settings.props.children[1].props.haptic, true);
   assert.equal(settings.props.children[1].props.value, '0.9.99');
   app.press();
   assert.deepEqual(app.navigations, []);
@@ -318,8 +315,11 @@ try {
   const simulated = updateView();
   simulated.provider(false); await tick();
   const simulatedReads = simulated.reads;
-  const debugRow = title => simulated.find(simulated.debugSettings(), node => node.props?.title === title);
-  debugRow('发现新版本').props.onPress();
+  const debugRow = simulated.debugRow();
+  assert.equal(debugRow.type, 'SettingRow');
+  assert.equal(debugRow.props.title, '模拟发现新版本');
+  assert.equal(debugRow.props.haptic, true);
+  debugRow.props.onPress();
   assert.deepEqual(simulated.navigations, ['/version-update']);
   assert.ok(simulated.find(simulated.sheet(), node => hasText(node, '厦课 9.9.9')));
   assert.ok(simulated.find(simulated.sheet(), node => node.type === 'Text' && String(node.props.children).startsWith('模拟更新说明')));
@@ -327,42 +327,9 @@ try {
   await tick();
   assert.ok(simulated.find(simulated.sheet(), node => node.type === 'Note' && node.props.children === '模拟版本仅用于验收。'));
   simulated.unmountSheet();
-  debugRow('发现新版本（无说明）').props.onPress();
-  const simulatedEmpty = simulated.sheet();
-  assert.ok(simulated.find(simulatedEmpty, node => hasText(node, '厦课 9.9.9')));
-  assert.ok(simulated.find(simulatedEmpty, node => node.props?.label === '下载'));
-  assert.equal(simulated.find(simulatedEmpty, node => node.type === 'Text' && String(node.props.children).startsWith('模拟更新说明')), undefined);
-  simulated.find(simulatedEmpty, node => node.props?.label === '下载').props.onPress();
-  await tick();
-  simulated.unmountSheet();
-  debugRow('已是最新版本（原生）').props.onPress();
-  debugRow('检查失败（原生）').props.onPress();
-  const nativeMessages = [['已是最新版本', 0], ['检查更新失败，请稍后重试', 0]];
-  assert.deepEqual(simulated.nativeToasts, nativeMessages);
-
-  const appToast = message => simulated.find(simulated.provider(), node => hasText(node, message));
-  debugRow('已是最新版本（厦课）').props.onPress();
-  assert.ok(appToast('已是最新版本'));
-  const overlay = simulated.find(simulated.provider(), node => node.type === 'AnimatedView');
-  assert.equal(overlay.props.pointerEvents, 'none');
-  assert.equal(overlay.props.style.bottom, 56);
-  await tick(1999);
-  assert.ok(appToast('已是最新版本'));
-  await tick(1);
-  assert.equal(appToast('已是最新版本'), undefined);
-
-  debugRow('检查失败（厦课）').props.onPress();
-  assert.ok(appToast('检查更新失败，请稍后重试'));
-  await tick(1000);
-  debugRow('检查失败（厦课）').props.onPress();
-  assert.ok(appToast('检查更新失败，请稍后重试'));
-  await tick(1000);
-  assert.ok(appToast('检查更新失败，请稍后重试'), 'repeated feedback restarts the display time');
-  await tick(1000);
-  assert.equal(appToast('检查更新失败，请稍后重试'), undefined);
-  assert.deepEqual(simulated.nativeToasts, nativeMessages);
+  assert.deepEqual(simulated.nativeToasts, []);
   assert.deepEqual(simulated.alerts, []);
-  assert.deepEqual(simulated.navigations, ['/version-update', '/version-update']);
+  assert.deepEqual(simulated.navigations, ['/version-update']);
   assert.equal(simulated.checks, 0);
   assert.equal(simulated.reads, simulatedReads);
   assert.equal(simulated.downloads, 0);
@@ -374,7 +341,7 @@ try {
   let finish;
   const duringSimulation = updateView(() => new Promise(resolve => { finish = resolve; }));
   duringSimulation.provider(true); await tick();
-  duringSimulation.find(duringSimulation.debugSettings(), node => node.props?.title === '发现新版本').props.onPress();
+  duringSimulation.debugRow().props.onPress();
   finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body }); await tick();
   assert.deepEqual(duringSimulation.navigations, ['/version-update']);
   assert.ok(duringSimulation.find(duringSimulation.sheet(), node => hasText(node, '厦课 9.9.9')));
