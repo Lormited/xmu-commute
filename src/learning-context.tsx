@@ -56,17 +56,13 @@ function useLearningValue() {
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
   }
-  const setSettings: typeof learning.setSettings = async change => {
-    let patch: Partial<GlobalSettings> = {};
-    const saved = await learning.setSettings(current => {
-      patch = typeof change === 'function' ? change(current) : change;
-      return patch;
-    });
+  async function setSettings(patch: Partial<GlobalSettings>) {
+    const saved = await learning.setSettings(patch);
     if (!saved) return false;
     const examSynced = !('examReminders' in patch || 'examOffsets' in patch) || await syncExamReminders(patch.examReminders === true);
     const classSynced = !('classReminders' in patch || 'classReminderMinutes' in patch) || await syncClassReminders(patch.classReminders === true);
     return examSynced && classSynced;
-  };
+  }
   const changeExamReminders = (enabled: boolean) => setSettings({ examReminders: enabled });
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
   const scheduleDay = historyDate(new Date());
@@ -74,13 +70,16 @@ function useLearningValue() {
   const syncScheduleDay = useCallback(() => setScheduleDay(historyDate(new Date())), []);
   if (previousScheduleDay !== scheduleDay) setScheduleDay(scheduleDay);
   const { courses, schedule } = data;
-  const timetableDay = Date.parse(historyDate(now) + 'T00:00:00+08:00');
-  const timetable = useMemo(() => schoolScheduleView({ courses, schedule }, new Date(timetableDay)), [courses, schedule, timetableDay]);
-  const currentScheduleWeek = Math.max(timetable.minWeek, Math.min(timetable.weeks, timetable.weekFor(new Date(scheduleDay + 'T00:00:00+08:00'))));
-  const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : currentScheduleWeek;
-  const week = Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek));
+  const timetableDay = historyDate(now);
+  const timetable = useMemo(() => schoolScheduleView({ courses, schedule }, new Date(timetableDay + 'T00:00:00+08:00')), [courses, schedule, timetableDay]);
+  function clampWeek(value: number) {
+    return Math.max(timetable.minWeek, Math.min(timetable.weeks, value));
+  }
+  const currentScheduleWeek = clampWeek(timetable.weekFor(new Date(scheduleDay + 'T00:00:00+08:00')));
+  const week = selectedWeek && selectedWeek.term === schedule?.jwTermCode
+    ? clampWeek(selectedWeek.week) : currentScheduleWeek;
   function selectWeek(value: number) {
-    const next = Math.max(timetable.minWeek, Math.min(timetable.weeks, value));
+    const next = clampWeek(value);
     if (schedule) setSelectedWeek(next === currentScheduleWeek ? null : { term: schedule.jwTermCode, week: next });
   }
   const [simulation, setSimulation] = useState<Simulation | null>(null);

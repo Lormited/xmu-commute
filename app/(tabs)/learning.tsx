@@ -1,5 +1,1 @@
-import { LearningScreen } from '@/learning-screen';
-
-export default function Learning() {
-  return <LearningScreen />;
-}
+export { LearningScreen as default } from '@/learning-screen';

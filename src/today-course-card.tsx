@@ -1,11 +1,8 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { useLearning } from './learning-context';
-import { sessionTime, todayAttendanceLabel, type Session, type TodayAttendance } from './learning-model';
+import { sessionTime, todayAttendanceLabel, type Course, type Session, type TodayAttendance } from './learning-model';
 import { Glass, Icon, c } from './ui';
 
-export function TodayCourseCard({ session, width, attendance = 'not-started' }: { session: Session; width?: number; attendance?: TodayAttendance }) {
-  const { timetable } = useLearning();
-  const course = timetable.courseFor(session.courseId, session)!;
+export function TodayCourseCard({ session, course, width, attendance }: { session: Session; course: Course; width: number; attendance: TodayAttendance }) {
   const color = attendance === 'signed' ? c.green : attendance === 'not-signed' ? c.red : c.muted;
   return <Glass style={[k.card, { width, minHeight: 218 }]}>
       <View style={k.header}>

@@ -3,8 +3,9 @@ import { Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-n
 import { useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router';
 import * as Location from 'expo-location';
 import { useLearning } from '@/learning-context';
-import { cleanCode, type AttendanceResult, type Method, type Rollcall } from '@/learning-model';
+import { cleanCode, type AttendanceResult, type Method } from '@/learning-model';
 import { attendanceCodeQueryErrorText, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
+import type { AttendanceReceipt } from '@/attendance';
 import { Button, Icon, Note, SchoolLoginNotice, Tap, c, goBack, s } from '@/ui';
 import { AttendanceMark } from '@/status-motion';
 import { QrAttendance } from '@/qr-attendance';
@@ -65,12 +66,16 @@ export default function Attendance() {
     goBack();
   }
 
-  function uploadSuccessfulAttendance(target: Rollcall) {
-    void uploadAttendanceCodeTest({
-      id: target.id,
-      courseName: target.title ?? timetable.courseFor(target.courseId)?.title ?? '签到活动',
-      attendanceStartAt: target.time || new Date().toISOString(),
-    }).catch(() => {});
+  const activityTitle = rollcall?.title ?? (rollcall && timetable.courseFor(rollcall.courseId)?.title) ?? '签到活动';
+  function finishSchoolReceipt(receipt: AttendanceReceipt) {
+    if (receipt.result === 'success' && rollcall) {
+      void uploadAttendanceCodeTest({
+        id: rollcall.id,
+        courseName: activityTitle,
+        attendanceStartAt: rollcall.time || new Date().toISOString(),
+      }).catch(() => {});
+    }
+    finish(receipt.result, receipt.message);
   }
 
   function finish(result: AttendanceResult, feedback = '') {
@@ -103,8 +108,7 @@ export default function Attendance() {
       locationRequest.current = null;
       setPhase('submitting');
       const receipt = await submitLocation(rollcallId, position.coords);
-      if (receipt.result === 'success' && rollcall) uploadSuccessfulAttendance(rollcall);
-      finish(receipt.result, receipt.message);
+      finishSchoolReceipt(receipt);
     } catch {
       if (mounted.current && !closing.current && !request.cancelled) {
         setPhase('input');
@@ -128,10 +132,7 @@ export default function Attendance() {
     busyRef.current = true;
     Keyboard.dismiss();
     setPhase('submitting');
-    void (method === 'qr' ? submitQr(rollcallId, input) : submitNumber(rollcallId, input)).then(receipt => {
-      if (receipt.result === 'success' && rollcall) uploadSuccessfulAttendance(rollcall);
-      finish(receipt.result, receipt.message);
-    });
+    void (method === 'qr' ? submitQr(rollcallId, input) : submitNumber(rollcallId, input)).then(finishSchoolReceipt);
   }
   function enterCode(input: string) {
     if (busyRef.current || busy || querying || !eligible) return;
@@ -178,7 +179,7 @@ export default function Attendance() {
   }
   return <View style={{ height: panelHeight + 12, backgroundColor: '#fcf8fc' }}>
     <View accessibilityViewIsModal style={[a.panel, { height: panelHeight }]}>
-      <View style={a.header}><Text accessibilityRole="header" style={a.course}>{simulated ? '模拟签到' : rollcall ? rollcall.title ?? timetable.courseFor(rollcall.courseId)?.title ?? '签到活动' : receiptTitle ?? '签到不可用'}</Text><Tap label="关闭签到" onPress={close} style={s.iconButton}><Icon name="close" size={21} /></Tap></View>
+      <View style={a.header}><Text accessibilityRole="header" style={a.course}>{simulated ? '模拟签到' : rollcall ? activityTitle : receiptTitle ?? '签到不可用'}</Text><Tap label="关闭签到" onPress={close} style={s.iconButton}><Icon name="close" size={21} /></Tap></View>
       <ScrollView bounces alwaysBounceVertical overScrollMode="always" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={a.content}>
         {phase === 'success' || busy ? <View accessibilityLiveRegion="polite" style={a.result}>
           <AttendanceMark success={phase === 'success'} />

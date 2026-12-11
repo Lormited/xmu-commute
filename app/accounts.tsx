@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { Button, Choice, Note, RowGroup, SettingRow, SheetScreen } from '@/ui';
@@ -11,8 +11,9 @@ export default function Accounts() {
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
   const accounts = data.accounts;
-  const selectedIds = selected.filter(id => accounts.some(account => account.lntId === id));
-  const disabled = busy || (data.loggingIn);
+  const accountIds = useMemo(() => new Set(accounts.map(account => account.lntId)), [accounts]);
+  const selectedIds = selected.filter(id => accountIds.has(id));
+  const disabled = busy || data.loggingIn;
   async function choose(id?: number) {
     if (disabled) return;
     setBusy(true);
@@ -30,7 +31,7 @@ export default function Accounts() {
   return <SheetScreen title={removing ? '退出账号' : '切换账号'} height="auto">
     {removing ? <>
       {accounts.map(account => <Choice key={account.lntId} multiple title={account.name || account.studentNumber} description={account.studentNumber}
-        selected={selectedIds.includes(account.lntId)} onPress={() => {
+        selected={selected.includes(account.lntId)} onPress={() => {
           if (!disabled) setSelected(selectedIds.includes(account.lntId) ? selectedIds.filter(id => id !== account.lntId) : [...selectedIds, account.lntId]);
         }} />)}
       <Note>退出会清除账号厦课缓存</Note>

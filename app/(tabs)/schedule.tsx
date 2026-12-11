@@ -1,8 +1,8 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useLearning } from '@/learning-context';
-import { groupSessions, type Session } from '@/learning-model';
+import { groupSessions, type Course, type Session, type SessionGroup } from '@/learning-model';
 import { Icon, ResourceBlock, Screen, Tap, c, s } from '@/ui';
 
 import { SwipePages } from '@/swipe-pages';
@@ -31,7 +31,11 @@ function WeekGrid({ week }: { week: number }) {
   const { data, timetable, scheduleDay } = useLearning();
   const periods = timetable.periods;
   const days = timetable.weekDays(week, scheduleDay).slice(0, data.showWeekends ? 7 : 5);
-  const groups = groupSessions(timetable.sessionsForWeek(week));
+  const groupsByDay = useMemo(() => {
+    const days: SessionGroup[][] = Array.from({ length: 7 }, () => []);
+    for (const group of groupSessions(timetable.sessionsForWeek(week))) days[group.day].push(group);
+    return days;
+  }, [timetable, week]);
   return <View style={{ marginRight: 8 }}>
         <View style={t.dayHeader}>
           <View style={{ width: 36 }} />
@@ -49,20 +53,22 @@ function WeekGrid({ week }: { week: number }) {
           {days.map((_, day) => <View key={day} style={{ flex: 1 }}>
             {periods.map((_, row) => <View key={row} style={[t.gridLine, { top: row * ROW }]} />)}
             <View pointerEvents="none" style={t.verticalLine} />
-            {groups.filter(group => group.day === day).map(group => {
-              const first = group.sessions[0];
-              const course = timetable.courseFor(first.courseId, first)!;
+            {groupsByDay[day].map(group => {
               const count = group.sessions.length;
+              const folded = count > 1 && data.conflictStyle !== 'stack';
+              const visible = folded ? group.sessions : group.sessions.slice(0, 3);
+              const lessons = visible.map(session => ({ session, course: timetable.courseFor(session.courseId, session)! }));
+              const { session: first, course } = lessons[0];
               const depth = Math.min(count - 1, 2);
               return <Tap haptic key={first.id} label={count > 1 ? '周' + days[day].label + '，第' + (group.start + 1) + '至' + group.end + '节，' + count + '门课程重叠，查看全部' : course.title + '，周' + days[day].label + '，第' + (first.start + 1) + '至' + (first.start + first.length) + '节'}
                 onPress={() => router.push(count > 1
                   ? { pathname: '/conflicts', params: { session: first.id, week } }
                   : { pathname: '/course', params: { id: course.id } })}
                 style={{ position: 'absolute', top: group.start * ROW + 3, height: (group.end - group.start) * ROW - 6, left: 2, right: 2 }}>
-                {count > 1 && data.conflictStyle !== 'stack' ? <ConflictCourses sessions={group.sessions} /> : <>
-                  {group.sessions.slice(1, 3).reverse().map((item, index, layers) => <View key={item.id} pointerEvents="none" style={[t.course, { backgroundColor: timetable.courseFor(item.courseId, item)!.tint, top: (layers.length - index) * 6, left: (layers.length - index) * 5 }]} />)}
+                {folded ? <ConflictCourses lessons={lessons} showRooms={!data.showWeekends} /> : <>
+                  {lessons.slice(1).reverse().map(({ session, course }, index, layers) => <View key={session.id} pointerEvents="none" style={[t.course, { backgroundColor: course.tint, top: (layers.length - index) * 6, left: (layers.length - index) * 5 }]} />)}
                   <View pointerEvents="none" style={[t.course, { backgroundColor: course.tint, right: depth * 5, bottom: depth * 6 }]}>
-                    <SessionLabel session={first} />
+                    <SessionLabel session={first} course={course} />
                   </View>
                 </>}
               </Tap>;
@@ -71,22 +77,16 @@ function WeekGrid({ week }: { week: number }) {
         </View>
       </View>;
 }
-function ConflictCourses({ sessions }: { sessions: Session[] }) {
-  const { timetable } = useLearning();
+function ConflictCourses({ lessons, showRooms }: { lessons: { session: Session; course: Course }[]; showRooms: boolean }) {
   return <View pointerEvents="none" style={[t.course, t.fold]}>
-    {sessions.map((session, index) => {
-      const course = timetable.courseFor(session.courseId, session)!;
-      return <View key={session.id} style={[t.conflictPart, t.foldPart, { backgroundColor: course.tint, marginTop: index ? -8 : 0, marginLeft: index % 2 ? 7 : 0, marginRight: index % 2 ? 0 : 7, zIndex: index }]}>
-        <SessionLabel session={session} compact />
-      </View>;
-    })}
+    {lessons.map(({ session, course }, index) => <View key={session.id} style={[t.conflictPart, t.foldPart, { backgroundColor: course.tint, marginTop: index ? -8 : 0, marginLeft: index % 2 ? 7 : 0, marginRight: index % 2 ? 0 : 7, zIndex: index }]}>
+        <SessionLabel session={session} course={course} compact showRoom={showRooms} />
+      </View>)}
   </View>;
 }
-function SessionLabel({ session, compact = false }: { session: Session; compact?: boolean }) {
-  const { data, timetable } = useLearning();
-  const course = timetable.courseFor(session.courseId, session)!;
+function SessionLabel({ session, course, compact = false, showRoom = true }: { session: Session; course: Course; compact?: boolean; showRoom?: boolean }) {
   return <><Text style={[t.courseName, compact && { fontSize: 11, lineHeight: 14 }]} numberOfLines={3}>{course.title}</Text>
-    {!(compact && data.showWeekends) && <Text style={[t.room, compact && { fontSize: 9, lineHeight: 12 }]} numberOfLines={compact ? 1 : 2}>{(session.room ?? course.room).replace('教学楼 ', '').replace('二号楼 ', '2-')}</Text>}</>;
+    {showRoom && <Text style={[t.room, compact && { fontSize: 9, lineHeight: 12 }]} numberOfLines={compact ? 1 : 2}>{(session.room ?? course.room).replace('教学楼 ', '').replace('二号楼 ', '2-')}</Text>}</>;
 }
 const t = StyleSheet.create({
   dayHeader: { flexDirection: 'row', minHeight: 52, alignItems: 'center', marginBottom: 6 },
