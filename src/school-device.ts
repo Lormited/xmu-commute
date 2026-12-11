@@ -454,12 +454,13 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   if (pending) assertLntAccount(pending.account, pending.session!.account);
   return { version: 5, selectedId: data.selectedId, settings: settingsFrom(data.settings), accounts, pending };
 }); }
-function persistCache(update: (previous: LocalCache) => LocalCache, version: number, signal?: AbortSignal, beforeCommit?: () => void) {
+function persistCache(update: (previous: LocalCache) => LocalCache | Promise<LocalCache>, version: number, signal?: AbortSignal, beforeCommit?: () => void) {
   const saved = persistence.then(() => trackRuntime('cache-write', async () => {
     check(version, signal);
     const previous = await readCache();
     check(version, signal);
-    const next = update(previous);
+    const next = await update(previous);
+    check(version, signal);
     const value = JSON.stringify(next);
     const file = temporary();
     try {
@@ -526,11 +527,7 @@ async function answerRollcall(rollcallId: string, kind: 'number' | 'qr' | 'locat
     body: JSON.stringify({ deviceId: Crypto.randomUUID(), ...payload }),
   }, session.jar), true);
   if (response.contentType.includes('html') || response.text.trim().startsWith('<')) throw fail('AUTH_REQUIRED', response.httpStatus);
-  let body: unknown = null;
-  if (response.text.trim()) {
-    if (!response.contentType.includes('json')) throw fail('INVALID_RESPONSE');
-    try { body = JSON.parse(response.text); } catch { throw fail('INVALID_RESPONSE'); }
-  }
+  const body = response.text.trim() ? jsonResponse(response) : null;
   if (active === session && setSchoolCookies(session.jar, url, response.headers)) {
     await persistSession(session, version).catch(() => {});
   }
@@ -539,8 +536,9 @@ async function answerRollcall(rollcallId: string, kind: 'number' | 'qr' | 'locat
 }
 async function restoreCache(data: LocalCache, version: number) {
   check(version);
+  const accounts = data.accounts.map(entry => entry.account);
   let reminderCleanupFailed = false;
-  try { await clearUnownedReminderData(data.accounts.map(entry => entry.account)); }
+  try { await clearUnownedReminderData(accounts); }
   catch (error) {
     reminderCleanupFailed = true;
     void logRuntime('cache-clear', 'failed', error);
@@ -555,7 +553,7 @@ async function restoreCache(data: LocalCache, version: number) {
     }
     restored = true;
   }
-  return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: entry?.account.lntId === active?.account.lntId ? active?.account ?? null : null, selected: entry?.account ?? null, accounts: data.accounts.map(entry => entry.account), settings: data.settings, reminderCleanupFailed };
+  return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: entry?.account.lntId === active?.account.lntId ? active?.account ?? null : null, selected: entry?.account ?? null, accounts, settings: data.settings, reminderCleanupFailed };
 }
 
 export const schoolDevice: SchoolDevice = {
@@ -645,15 +643,16 @@ export const schoolDevice: SchoolDevice = {
   },
   async remove(ids) {
     const version = await stopSession();
-    const previous = await readCache();
-    if (ids.some(id => !previous.accounts.some(entry => entry.account.lntId === id))) throw fail('AUTH_REQUIRED');
-    const removingSelected = previous.selectedId !== null && ids.includes(previous.selectedId);
-    if (removingSelected) {
-      const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
-      if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
-    }
-    const saved = await persistCache(cache => {
-      const accounts = cache.accounts.filter(entry => !ids.includes(entry.account.lntId));
+    const removing = new Set(ids);
+    let removingSelected = false;
+    const saved = await persistCache(async cache => {
+      const accounts = cache.accounts.filter(entry => !removing.has(entry.account.lntId));
+      if (cache.accounts.length - accounts.length !== removing.size) throw fail('AUTH_REQUIRED');
+      removingSelected = cache.selectedId !== null && removing.has(cache.selectedId);
+      if (removingSelected) {
+        const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
+        if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
+      }
       return { ...cache, pending: undefined, accounts,
         selectedId: removingSelected ? accounts[0]?.account.lntId ?? null : cache.selectedId };
     }, version);

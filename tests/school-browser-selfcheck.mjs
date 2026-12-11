@@ -426,7 +426,10 @@ test('batch logout removes only selected accounts and selects the first survivor
     data.settings.showWeekends = true;
     f.files.set(cacheName, JSON.stringify(data));
     await f.learning.restore();
+    const reads = () => f.runtimeRecords.filter(([operation]) => operation === 'cache-read').length;
+    const before = reads();
     assert.equal(await f.learning.logout(ids), true);
+    assert.equal(reads() - before, 1);
     assert.deepEqual(f.classCleanupCalls.at(-1), remaining);
     const reopened = fixture(f.files);
     await reopened.learning.restore();
