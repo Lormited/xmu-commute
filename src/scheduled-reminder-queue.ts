@@ -10,41 +10,59 @@ export const reminderChannels = {
 
 export async function prepareReminderChannel(api: Notifications, id: string, name: string, enabled: boolean, prompt: boolean) {
   if (!enabled) return false;
-  const permission = await api.getPermissionsAsync();
-  let channel = await api.setNotificationChannelAsync(id, {
+  await api.setNotificationChannelAsync(id, {
     name, importance: api.AndroidImportance.DEFAULT, lockscreenVisibility: api.AndroidNotificationVisibility.PRIVATE,
   });
-  if (!permission.granted) {
-    if (!prompt || !(await api.requestPermissionsAsync()).granted) return false;
-    channel = await api.getNotificationChannelAsync(id);
-  }
-  return !!channel && channel.importance !== api.AndroidImportance.NONE;
+  let permission = await api.getPermissionsAsync();
+  if (prompt && !permission.granted) permission = await api.requestPermissionsAsync();
+  const channel = await api.getNotificationChannelAsync(id);
+  return permission.granted && !!channel && channel.importance !== api.AndroidImportance.NONE;
 }
 
-// Join readers only until the OS query starts. A later reader may follow a write or delivery.
-function reminderListing<T>(list: (api: Notifications) => Promise<T[]>, identifier: (item: T) => string) {
-  let next: Promise<Map<string, T[]>> | undefined;
-  return async (api: Notifications, channelId: string) => {
-    next ??= Promise.resolve().then(async () => {
-      next = undefined;
-      const groups = new Map<string, T[]>();
-      for (const item of await list(api)) {
-        const tag = identifier(item);
-        const separator = tag.indexOf(':');
-        if (separator < 0) continue;
-        const channel = tag.slice(0, separator);
-        const items = groups.get(channel);
-        if (items) items.push(item);
-        else groups.set(channel, [item]);
-      }
-      return groups;
-    });
-    return (await next).get(channelId) ?? [];
+const nativeListings = {
+  scheduled: (api: Notifications) => api.getAllScheduledNotificationsAsync(),
+  presented: (api: Notifications) => api.getPresentedNotificationsAsync(),
+};
+export type ReminderListings = typeof nativeListings;
+
+function pairedListing<T>(list: (api: Notifications) => Promise<T>) {
+  // Each channel arrives after its preceding queue work, or releases its place on failure/skip.
+  const waiting = new Set([0, 1]);
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  function arrive(index: number) {
+    waiting.delete(index);
+    if (!waiting.size) release();
+  }
+  let result: Promise<T> | undefined;
+  return {
+    read(index: number, api: Notifications) {
+      arrive(index);
+      return result ??= ready.then(() => list(api));
+    },
+    arrive,
   };
 }
 
-export const scheduledReminders = reminderListing(api => api.getAllScheduledNotificationsAsync(), item => item.identifier);
-export const presentedReminders = reminderListing(api => api.getPresentedNotificationsAsync(), item => item.request.identifier);
+export function pairedReminderWork<T>(first: (lists: ReminderListings) => Promise<T>, second: (lists: ReminderListings) => Promise<T>) {
+  const scheduled = pairedListing(nativeListings.scheduled);
+  const presented = pairedListing(nativeListings.presented);
+  return [first, second].map((work, index) => work({
+    scheduled: api => scheduled.read(index, api),
+    presented: api => presented.read(index, api),
+  }).finally(() => {
+    scheduled.arrive(index);
+    presented.arrive(index);
+  }));
+}
+
+export async function scheduledReminders(api: Notifications, channelId: string, lists = nativeListings) {
+  return (await lists.scheduled(api)).filter(item => item.identifier.startsWith(channelId + ':'));
+}
+
+export async function presentedReminders(api: Notifications, channelId: string, lists = nativeListings) {
+  return (await lists.presented(api)).filter(item => item.request.identifier.startsWith(channelId + ':'));
+}
 
 export function createScheduledReminderQueue(channelId: string) {
   let pending = Promise.resolve();
@@ -53,14 +71,14 @@ export function createScheduledReminderQueue(channelId: string) {
     pending = task.then(() => {}, () => {});
     return task;
   }
-  function settleAccount(accountId?: number | null) {
+  function settleAccount(accountId?: number | null, lists?: ReminderListings) {
     if (accountId === undefined || Platform.OS !== 'android') return pending;
     return serialize(async () => {
       const api = await import('expo-notifications');
-      for (const item of await scheduledReminders(api, channelId)) {
+      for (const item of await scheduledReminders(api, channelId, lists)) {
         if (accountId === null || item.content.data?.accountId !== accountId) await api.cancelScheduledNotificationAsync(item.identifier);
       }
-      for (const item of await presentedReminders(api, channelId)) {
+      for (const item of await presentedReminders(api, channelId, lists)) {
         if (accountId === null || item.request.content.data?.accountId !== accountId) await api.dismissNotificationAsync(item.request.identifier);
       }
     });

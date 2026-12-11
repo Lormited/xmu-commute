@@ -1782,6 +1782,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     './schedule': schedule, './learning': learningViews,
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: reminders !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
       syncSchoolReminders: reminders?.sync ?? (async () => reminders),
+      syncForegroundReminders: f.syncForegroundReminders ?? (async () => {}),
       refreshAttendanceNotices: f.refreshAttendanceNotices ?? (async () => {}),
       setSchoolReminders: reminders?.set },
   }, { Date: TodoDate,
@@ -1889,8 +1890,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   function screen(page) {
     const root = page === 'today' ? renderToday() : page === 'schedule' ? renderSchedule()
       : page === 'learning' ? renderLearning() : renderProfile();
-    const screen = root.type(root.props);
-    return screen.type(screen.props);
+    return root.type(root.props);
   }
   return {
     navigations, find, todoClock, derivations,
@@ -1901,7 +1901,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     accountsPage(focused = true, mode) { cursor = 140; accountsFocused = focused; accountsMode = mode; return accountsPage.default(); },
     about: () => aboutPage.default(),
     focusHistory() { focusEffects.at(-1)?.(); },
-    pageTree(screen) { const page = screen.type(screen.props); return page.type(page.props); },
+    pageTree(screen) { return screen.type(screen.props); },
     historyContents(index) { cursor = 30; const screen = historyPage.default(); const swipe = find(screen, props => props?.max === 1); const block = swipe.props.children(index); return block.type(block.props); },
     pull(config, distance = 200, canceled = false, { startOffset = 0, endOffset = startOffset, springPending = false } = {}) {
       scrollConfig = config; pageScroll.PageScroll({ children: null }); if (!drag.enabled) return false;
@@ -2163,7 +2163,7 @@ test('notification settings show background permission guidance until the batter
   let opened = 0, syncs = 0, attendanceChecks = 0;
   f.refreshAttendanceNotices = async () => { attendanceChecks++; };
   f.openApplicationSettings = () => { opened++; };
-  f.syncExamReminders = f.syncClassReminders = async () => { syncs++; return true; };
+  f.syncForegroundReminders = async () => { syncs++; };
   const app = pages(f, { reminders: { set: enabled => f.learning.setSettings({ reminders: enabled }) } });
   app.render(); app.runStartupEffects(); await tick(); app.render(); app.runStartupEffects();
   const setting = () => app.find(app.settings(), props => props?.title === '签到提醒').props.trailing;
@@ -2210,7 +2210,7 @@ test('notification settings show background permission guidance until the batter
   assert.deepEqual([...app.todoClock.listeners], reminderListeners);
   const previousSyncs = syncs;
   app.todoClock.emit('active');
-  assert.equal(syncs, previousSyncs + 2, 'exam and class reminders still sync after leaving settings');
+  assert.equal(syncs, previousSyncs + 1, 'exam and class reminders still sync after leaving settings');
   assert.equal(attendanceChecks, 3, 'foreground attendance checks share the reminder listener');
   f.batteryExempt = true;
   app.settings();

@@ -89,8 +89,7 @@ function render(next = {}, passes = 2) {
   for (let pass = 0; pass < passes; pass++) {
     cursor = 0;
     effects = [];
-    const page = exports.Screen({ title: '今日', tab: true, resource: 'jw', children: null });
-    tree = page.type(page.props);
+    tree = exports.Screen({ title: '今日', tab: true, resource: 'jw', children: null });
     effects.forEach(effect => effect());
   }
   const button = find(tree, element => element.type === exports.Tap && element.props.label.includes('同步'));

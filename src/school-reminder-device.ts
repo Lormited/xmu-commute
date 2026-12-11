@@ -9,7 +9,7 @@ import { schoolDevice } from './school-device';
 import { settleExamAccount, syncExamReminders as syncExams } from './exam-notifications';
 import { settleClassAccount, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
-import { prepareReminderChannel, presentedReminders, reminderChannels } from './scheduled-reminder-queue';
+import { pairedReminderWork, prepareReminderChannel, presentedReminders, reminderChannels } from './scheduled-reminder-queue';
 
 type JobData = { token: string };
 type NativeJob = {
@@ -35,6 +35,12 @@ export const schoolLearning = createLearning(schoolDevice, Date.now,
   account => running?.scope?.valid() === true || foregroundAttendanceAccount === account, stopSchoolReminders, settleReminderAccount);
 export const syncExamReminders = (prompt = false) => syncExams(schoolLearning.getSnapshot, prompt);
 export const syncClassReminders = (prompt = false) => syncClasses(schoolLearning.getSnapshot, prompt);
+export function syncForegroundReminders() {
+  return Promise.all(pairedReminderWork(
+    lists => syncExams(schoolLearning.getSnapshot, false, lists),
+    lists => syncClasses(schoolLearning.getSnapshot, false, lists),
+  ));
+}
 const file = (id: number) => new File(Paths.document, `school-reminders-${id}.json`);
 const temporaryFile = (id: number) => new File(Paths.document, `school-reminders-${id}.tmp`);
 const notifications = () => import('expo-notifications');
@@ -143,7 +149,9 @@ export async function refreshAttendanceNotices() {
 async function settleReminderAccount(accountId?: number | null) {
   if (Platform.OS !== 'android') return;
   const attendance = accountId === undefined ? pending : serialize(() => dismissAttendanceNotices(id => id !== accountId));
-  const results = await Promise.allSettled([attendance, settleExamAccount(accountId), settleClassAccount(accountId)]);
+  const results = await Promise.allSettled([attendance, ...pairedReminderWork(
+    lists => settleExamAccount(accountId, lists), lists => settleClassAccount(accountId, lists),
+  )]);
   if (results.some(result => result.status === 'rejected')) throw Error('CLEANUP_FAILED');
 }
 

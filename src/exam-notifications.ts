@@ -2,13 +2,13 @@ import { Platform } from 'react-native';
 import { examReminderPlan, examRevision, reconcileExamSchedules } from './exams';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
-import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels, scheduledReminders, presentedReminders } from './scheduled-reminder-queue';
+import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels, scheduledReminders, presentedReminders, type ReminderListings } from './scheduled-reminder-queue';
 
 const { id: channelId, name: channelName } = reminderChannels.exam;
 const { serialize, settleAccount: settleExamAccount } = createScheduledReminderQueue(channelId);
 export { settleExamAccount };
 
-export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
+export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = false, lists?: ReminderListings) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
   return serialize(async () => {
     const api = await import('expo-notifications');
@@ -18,7 +18,7 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
     const accountId = account?.lntId ?? null;
     const plan = examReminderPlan(accountId, exams?.rows ?? [], examReminders ? examOffsets : [], Date.now());
     const permitted = await prepareReminderChannel(api, channelId, channelName, examReminders, prompt);
-    const current = await scheduledReminders(api, channelId);
+    const current = await scheduledReminders(api, channelId, lists);
     if (current.length || plan.length) await reconcileExamSchedules(plan, current.map(item => ({
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
     })), api.cancelScheduledNotificationAsync, async (item, replace) => {
@@ -36,7 +36,7 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
         trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
       });
     });
-    for (const item of await presentedReminders(api, channelId)) {
+    for (const item of await presentedReminders(api, channelId, lists)) {
       const { identifier, content: { data } } = item.request;
       if (data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
     }

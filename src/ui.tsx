@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type AccessibilityRole, type AccessibilityState, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
@@ -33,7 +33,7 @@ export function Glass({ children, style }: { children: ReactNode; style?: StyleP
 export function Background() {
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#fff', overflow: 'hidden' }]}><LinearGradient colors={['#dfd5e9', '#ecd8e3', '#f8f1f4', '#fff']} locations={[0, 0.35, 0.72, 1]} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 660 }} /></View>;
 }
-function Page({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24, allowRefresh = true }: {
+export function Screen({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24, allowRefresh = true }: {
   children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number; allowRefresh?: boolean;
 }) {
   const insets = useSafeAreaInsets();
@@ -83,12 +83,9 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
     <PageScrollContext.Provider value={{ tab, enabled: enabled && data.authenticated && !signingIn, pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
-export function Screen(props: ComponentProps<typeof Page>) {
-  return <Page {...props} />;
-}
 export function goBack() { if (router.canGoBack()) router.back(); else router.replace('/'); }
 export function DetailScreen({ title, children, resource }: { title: string; children: ReactNode; resource?: Resource }) {
-  return <Page back title={title} resource={resource}><View style={{ paddingHorizontal: 24, gap: 20 }}>{children}</View></Page>;
+  return <Screen back title={title} resource={resource}><View style={{ paddingHorizontal: 24, gap: 20 }}>{children}</View></Screen>;
 }
 export function SheetScreen({ title, children, height = 332 }: { title: string; children: ReactNode; height?: number | 'auto' }) {
   const insets = useSafeAreaInsets();
