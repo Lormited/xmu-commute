@@ -2535,6 +2535,34 @@ test('course and week requests use the existing session and reject invalid term 
   assert.equal(f.schoolBrowser.getSnapshot(), null);
 });
 
+test('empty style previews render noninteractive labels in each selected layout', async () => {
+  const f = await boundFixture(learningFixture({ courses: [], todos: [] }));
+  await f.learning.restore();
+  const app = pages(f);
+  let context = app.render();
+  for (const courseStyle of ['grid', 'list']) {
+    await context.setSettings({ courseStyle }); context = app.render();
+    const list = app.courseList(true);
+    assert.ok(app.find(list, props => props?.children === '课程名称'));
+    assert.equal(!!app.find(list, props => props?.name === 'book-outline'), courseStyle === 'list');
+    assert.equal(app.find(list, props => props?.onPress), undefined);
+  }
+  for (const listStyle of ['space', 'soft', 'group']) {
+    await context.setSettings({ listStyle }); context = app.render();
+    const group = app.find(app.stylePage('list'), (_, node) => node.type?.name === 'RowGroup');
+    const container = group.type(group.props);
+    const [row] = React.Children.toArray(container.props.children);
+    assert.ok(row);
+    const content = row.type(row.props);
+    assert.ok(app.find(content, props => props?.children === '作业标题'));
+    assert.equal(content.props.onPress, undefined);
+    assert.equal(!!content.props.style.flat().find(style => style?.backgroundColor), listStyle === 'soft');
+    assert.equal(!!container.props.style.backgroundColor, listStyle === 'group');
+  }
+  assert.equal(context.todos.length, 0);
+  assert.equal(context.data.courses.length, 0);
+});
+
 test('learning tabs use independent school collections, preserve switching, and open real course details', async () => {
   for (const hasCourses of [true, false]) {
     const f = fixture(), app = pages(f); app.render();
@@ -2601,6 +2629,20 @@ test('timetable requests require the bound account and send only the term', asyn
   assert.equal(new Headers(request.options.headers).get('Content-Type'), 'application/x-www-form-urlencoded');
   assert.equal(request.options.body, 'XNXQDM=20261');
   assert.equal(f.calls.length, 1);
+});
+
+test('decrement at the minimum teaching week keeps following the calendar into Monday', async () => {
+  const sunday = Date.parse('2026-11-15T23:55:00+08:00');
+  const schedule = { jwTermCode: '20261', name: '测试学期', currentWeek: 1, weeks: [1, 2], weekAt: sunday, rows: [] };
+  const f = await boundFixture(learningFixture({ schedule, scheduleAt: sunday }));
+  await f.learning.restore();
+  const app = pages(f);
+  app.todoClock.now = sunday;
+  assert.equal(app.render().week, 1);
+  app.schedulePage().props.titleProps.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } });
+  assert.equal(app.render().week, 1);
+  app.todoClock.now += 10 * 60_000;
+  assert.equal(app.render().week, 2);
 });
 
 test('school timetable reaches today, selected weeks and conflict details through the provider', async () => {

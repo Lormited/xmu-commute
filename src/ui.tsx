@@ -147,14 +147,16 @@ function useRowStyle() {
   const { data } = useLearning();
   return { variant: data.listStyle, rowStyle: data.listStyle === 'soft' ? s.softRow : undefined };
 }
-export function TodoRow({ todo, last = false, flushTop = false, preview = false }: { todo: Todo; last?: boolean; flushTop?: boolean; preview?: boolean }) {
+export function TodoRow({ todo, last = false, flushTop = false, preview }: ({ preview: true; todo?: Todo } | { preview?: false; todo: Todo }) & { last?: boolean; flushTop?: boolean }) {
   const { data } = useLearning();
   const { variant, rowStyle } = useRowStyle();
   const style = [s.todoRow, rowStyle, flushTop && variant === 'space' && { paddingTop: 0, minHeight: 61 }];
-  const label = todo.title + '，' + todo.course + (todo.deadline ? '，' + todo.deadline : '');
+  const title = todo?.title ?? '作业标题';
+  const course = todo?.course ?? '课程名称';
+  const label = title + '，' + course + (todo?.deadline ? '，' + todo.deadline : '');
   const content = <>
     <View style={s.todoIcon}><Icon name="document-text-outline" size={21} color="#8b759f" /></View>
-    <View style={{ flex: 1, minWidth: 0, gap: 5 }}><Text style={s.todoTitle} numberOfLines={1}>{todo.title}</Text><Text style={s.todoMeta} numberOfLines={1}>{todo.course}{todo.deadline ? ' ' + todo.deadline : ''}</Text></View>
+    <View style={{ flex: 1, minWidth: 0, gap: 5 }}><Text style={s.todoTitle} numberOfLines={1}>{title}</Text><Text style={s.todoMeta} numberOfLines={1}>{course}{todo?.deadline ? ' ' + todo.deadline : ''}</Text></View>
     {variant === 'group' && !last && <View style={s.insetRule} />}
   </>;
   return preview ? <View accessible accessibilityLabel={label} style={style}>{content}</View>

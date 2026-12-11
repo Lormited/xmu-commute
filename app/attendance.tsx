@@ -3,7 +3,7 @@ import { Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-n
 import { useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router';
 import * as Location from 'expo-location';
 import { useLearning } from '@/learning-context';
-import { cleanCode, type AttendanceResult, type Rollcall } from '@/learning-model';
+import { cleanCode, type AttendanceResult, type Method, type Rollcall } from '@/learning-model';
 import { attendanceCodeQueryErrorText, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
 import { Button, Icon, Note, SchoolLoginNotice, Tap, c, goBack, s } from '@/ui';
 import { AttendanceMark } from '@/status-motion';
@@ -22,6 +22,7 @@ export default function Attendance() {
   const rollcallId = id ?? '';
   const [code, setCode] = useState('');
   const [phase, setPhase] = useState<Phase>(simulated ? 'input' : data.pendingAttendance[rollcallId] ?? data.attendance[rollcallId] ?? 'input');
+  const [receiptMethod, setReceiptMethod] = useState<Method>();
   const [message, setMessage] = useState('');
   const [querying, setQuerying] = useState(false);
   const [queryError, setQueryError] = useState('');
@@ -36,7 +37,7 @@ export default function Attendance() {
   const busy = phase === 'submitting' || phase === 'locating';
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
   const eligible = simulated ? !!local : !!rollcall && data.authenticated && !data.loggingIn && !data.pendingAttendance[rollcallId] && !data.attendance[rollcallId];
-  const method = local?.method ?? rollcall?.method ?? 'number';
+  const method = local?.method ?? rollcall?.method ?? receiptMethod ?? 'number';
   const showQuery = !simulated && data.developerMode && data.attendanceCodeQuery;
   const panelHeight = method === 'number' ? phase === 'failed' ? 316 : phase === 'input' && eligible && !showQuery ? 184 : 256 : 408;
   useEffect(() => {
@@ -78,7 +79,10 @@ export default function Attendance() {
     busyRef.current = false;
     setPhase(result);
     setMessage(feedback);
-    if (local && result !== 'failed') endSimulation(local.id);
+    if (local && result !== 'failed') {
+      setReceiptMethod(local.method);
+      endSimulation(local.id);
+    }
   }
   async function locate() {
     if (!mounted.current || !navigation.isFocused() || !eligible || busyRef.current || phase !== 'input' || closing.current) return;

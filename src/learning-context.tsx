@@ -80,7 +80,8 @@ function useLearningValue() {
   const schoolWeek = selectedWeek && selectedWeek.term === data.schedule?.jwTermCode ? selectedWeek.week : currentScheduleWeek;
   const week = Math.max(timetable.minWeek, Math.min(timetable.weeks, schoolWeek));
   function selectWeek(value: number) {
-    if (schedule) setSelectedWeek(value === currentScheduleWeek ? null : { term: schedule.jwTermCode, week: value });
+    const next = Math.max(timetable.minWeek, Math.min(timetable.weeks, value));
+    if (schedule) setSelectedWeek(next === currentScheduleWeek ? null : { term: schedule.jwTermCode, week: next });
   }
   const [simulation, setSimulation] = useState<Simulation | null>(null);
   const sequence = useRef(0);

@@ -42,7 +42,8 @@
       "allowBackup": false
     },
     "platforms": [
-      "android"
+      "android",
+      "ios"
     ]
   }
 }

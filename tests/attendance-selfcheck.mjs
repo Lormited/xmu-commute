@@ -54,8 +54,9 @@ runInNewContext(readFileSync(new URL('react-navigation/native-stack/views/Native
 });
 
 // Drive the real screen callbacks; native dismissal is represented separately from requesting back.
-function screen(learning, id, { location = {}, underlyingIds = [], queryReply = async () => '0000', uploadReply = async () => {}, demoMode = false } = {}) {
-  let simulationRoute;
+function screen(learning, params, { location = {}, parent, queryReply = async () => '0000', uploadReply = async () => {} } = {}) {
+  const stackState = parent?.stackState ?? { routes: [{ key: 'tabs-1', name: '(tabs)' }], index: 0 };
+  let route, nativeScene;
   const uploads = [], queries = [];
   const screenHooks = [], providerHooks = [];
   let hooks = screenHooks, context;
@@ -113,7 +114,7 @@ function screen(learning, id, { location = {}, underlyingIds = [], queryReply = 
     require(name) {
       if (name === 'react') return react;
       if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: 'android' }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
-      if (name === 'expo-router') return { useLocalSearchParams: () => ({ ...(simulationRoute ? { simulationId: simulationRoute } : { id }), ...(demoMode ? { demo: '1' } : {}) }), useNavigation: () => navigation, useIsFocused: () => focused };
+      if (name === 'expo-router') return { useLocalSearchParams: () => route.params, useNavigation: () => navigation, useIsFocused: () => focused };
       if (name === 'expo-location') return { Accuracy: { High: 4 }, ...location };
       if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ bottom: 0 }) };
       if (name === '@/learning-context') return { useLearning: () => context };
@@ -140,10 +141,12 @@ function screen(learning, id, { location = {}, underlyingIds = [], queryReply = 
     }).outputText;
     const push = route => {
       navigationLog.push(route);
-      if (route.pathname === '/attendance') {
-        simulationRoute = route.params.simulationId;
-        screenHooks.length = 0;
+      if (route === '/') {
+        stackState.routes.splice(1);
+        stackState.index = 0;
+        unmount();
       }
+      if (route.pathname === '/attendance') pushAttendance(route.params);
     };
     const dependencies = {
       react, 'react/jsx-runtime': require('react/jsx-runtime'),
@@ -162,10 +165,15 @@ function screen(learning, id, { location = {}, underlyingIds = [], queryReply = 
     for (const effect of effects) effect();
     return predicate => find(predicate, pageTree);
   }
-  function render() {
+  const renderProvider = parent?.renderProvider ?? (() => {
     hooks = providerHooks; cursor = 0; effects = [];
     context = provider.LearningProvider({ children: null }).props.value;
     for (const effect of effects) effect();
+    return context;
+  });
+  function render() {
+    context = renderProvider();
+    if (!stackState.routes.includes(route)) return;
     hooks = screenHooks; cursor = 0; effects = []; tree = exports.default();
     for (const effect of effects) effect();
   }
@@ -177,8 +185,6 @@ function screen(learning, id, { location = {}, underlyingIds = [], queryReply = 
       if (match) return match;
     }
   }
-  const routes = [{ key: 'tabs-1', name: '(tabs)' }, ...[...underlyingIds, id].map(routeId => ({ key: 'attendance-' + routeId, name: 'attendance', params: { id: routeId } }))];
-  const stackState = { routes, index: routes.length - 1 };
   const layout = {};
   const Stack = Object.assign(() => null, { Screen: 'StackScreen' });
   runInNewContext(layoutSource + '\nexports.navigation = Navigation;', {
@@ -196,21 +202,38 @@ function screen(learning, id, { location = {}, underlyingIds = [], queryReply = 
   });
   const layoutTree = layout.navigation();
   const attendanceProps = find(node => node.props?.name === 'attendance', layoutTree).props;
-  const descriptors = Object.fromEntries(routes.map(route => [route.key, { navigation, options: route.name === 'attendance' ? attendanceProps.options : {} }]));
-  const emit = runInNewContext('(' + routeListenerSource + ')', { state: stackState, screens: { attendance: { props: attendanceProps } }, descriptors, screenListeners: undefined });
-  const pop = () => { stackState.routes = routes.slice(0, -1); stackState.index = stackState.routes.length - 1; };
-  const stack = () => nativeStack.NativeStackView({ state: stackState, descriptors, emit, pop, isPreloaded: () => false, isRemovalPrevented: () => false,
-    unstable_nativeProps: find(node => node.type === Stack, layout.navigation()).props.unstable_nativeProps });
-  const nativeScene = stack().props.children.props.children.at(-1).props;
-  function dismiss() { pop(); for (const slot of screenHooks) slot.cleanup?.(); }
+  function stack() {
+    const descriptors = Object.fromEntries(stackState.routes.map(item => [item.key, { navigation, options: item.name === 'attendance' ? attendanceProps.options : {} }]));
+    const emit = runInNewContext('(' + routeListenerSource + ')', { state: stackState, screens: { attendance: { props: attendanceProps } }, descriptors, screenListeners: undefined });
+    return nativeStack.NativeStackView({ state: stackState, descriptors, emit, pop, isPreloaded: () => false, isRemovalPrevented: () => false,
+      unstable_nativeProps: find(node => node.type === Stack, layout.navigation()).props.unstable_nativeProps });
+  }
+  function pushAttendance(params) {
+    route = { key: 'attendance-' + stackState.routes.length, name: 'attendance', params };
+    stackState.index = stackState.routes.push(route) - 1;
+    nativeScene = stack().props.children.props.children.at(-1).props;
+  }
+  function unmount() {
+    for (const slot of screenHooks) slot.cleanup?.();
+    screenHooks.length = 0;
+  }
+  function pop(count, key) {
+    assert.equal(count, 1);
+    assert.equal(stackState.routes.at(-1).key, key);
+    stackState.routes.pop();
+    stackState.index = stackState.routes.length - 1;
+    unmount();
+  }
+  function dismiss() { pop(1, route.key); }
   function transitionEnd(closing) {
     if (closing) nativeScene.onDisappear(); else nativeScene.onAppear();
     stack().props.children.props.onFinishTransitioning?.();
     render();
   }
+  pushAttendance(params);
   render();
   return {
-    id,
+    stackState, renderProvider,
     get state() { return context.data; },
     get context() { return context; },
     rerender: render,
@@ -229,7 +252,8 @@ function screen(learning, id, { location = {}, underlyingIds = [], queryReply = 
     transitionEnd,
     nativeDismiss(gesture = false) {
       if (gesture) nativeScene.onDismissed({ nativeEvent: { dismissCount: 1 } });
-      dismiss(); transitionEnd(true);
+      else dismiss();
+      transitionEnd(true);
     },
     advance(ms) {
       const end = now + ms;
@@ -268,7 +292,7 @@ test('local number receipt leaves school history, cards and worker untouched', a
 });
 
 test('debug QR and location simulate permission, receipt and ending on the current home page', async () => {
-  for (const [method, receipt] of [['qr', 'ended'], ['radar', 'failed']]) {
+  for (const [method, receipt] of [['qr', 'ended'], ['qr', 'success'], ['radar', 'ended'], ['radar', 'success'], ['radar', 'failed']]) {
     const { app, answers } = await realScreen();
     const lab = () => app.page('../app/lab.tsx');
     const home = () => app.page('../app/(tabs)/index.tsx');
@@ -286,7 +310,11 @@ test('debug QR and location simulate permission, receipt and ending on the curre
     if (receipt === 'failed') {
       assert.ok(app.find(node => node.props?.children === '签到失败，请重试'));
       assert.ok(home()(card)); lab()(button('结束模拟签到')).props.onPress(); app.rerender();
-    } else assert.ok(app.find(node => node.props?.children === '签到已结束'));
+    } else {
+      assert.ok(app.find(node => node.props?.children === (receipt === 'ended' ? '签到已结束' : '签到成功（模拟）')));
+      const panel = app.find(node => node.props?.accessibilityViewIsModal);
+      assert.equal(panel.props.style.at(-1).height, 408, method + ' ' + receipt);
+    }
     assert.equal(home()(card), undefined);
     assert.equal(app.state.history.length, 0); assert.equal(app.state.rollcalls.length, 2);
     assert.deepEqual(answers, []); assert.deepEqual(app.uploads, []); assert.deepEqual(app.queries, []);
@@ -316,7 +344,7 @@ test('the number sheet hides the test query until both developer settings are en
 
 test('a missing worker record shows a query error without filling or submitting', async () => {
   const { learning } = await realScreen();
-  const app = screen(learning, '81', { queryReply: async () => {
+  const app = screen(learning, { id: '81' }, { queryReply: async () => {
     throw Object.assign(new Error('HTTP_ERROR'), { code: 'HTTP_ERROR', httpStatus: 404 });
   } });
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
@@ -329,7 +357,7 @@ test('a missing worker record shows a query error without filling or submitting'
 
 test('the query button is locked while filling and upload rejection cannot undo the school receipt', async () => {
   const { learning } = await realScreen();
-  const app = screen(learning, '81', { uploadReply: async () => {
+  const app = screen(learning, { id: '81' }, { uploadReply: async () => {
     throw new Error('offline');
   } });
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
@@ -367,7 +395,7 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
   };
   const learning = createLearning(device);
   assert.equal(await learning.login(), true);
-  const app = screen(learning, selectedId, { location, demoMode });
+  const app = screen(learning, { id: selectedId, ...(demoMode ? { demo: '1' } : {}) }, { location });
   await app.flush();
   return { app, learning, answers, device };
 }
@@ -380,7 +408,7 @@ async function notificationScreen(app, learning, id) {
     if (name === 'react-native') return { Platform: { OS: 'android' } };
     if (name === 'expo-router') return { useRootNavigationState: () => ({ key: 'root' }), router: { push: route => {
       app.blur();
-      opened = screen(learning, route.params.id, { underlyingIds: [app.id] });
+      opened = screen(learning, route.params, { parent: app });
     } } };
     if (name === './learning-context') return { useLearning: () => app.context };
     if (name === './school-reminder-device') return { schoolLearning: learning };
@@ -399,6 +427,34 @@ async function notificationScreen(app, learning, id) {
   await opened.flush();
   return opened;
 }
+
+test('dismissing a school notification over a simulation settles only the school receipt', async () => {
+  const { app, answers, learning } = await realScreen();
+  const openIds = [];
+  const dismissed = learning.attendanceDismissed;
+  learning.attendanceDismissed = event => { openIds.push(Array.from(event.openIds)); dismissed(event); };
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true }); app.rerender();
+  app.page('../app/lab.tsx')(node => node.props?.label === '发起模拟签到').props.onPress(); app.rerender();
+  app.page('../app/(tabs)/index.tsx')(node => node.props?.label === '模拟签到，数字签到，去签到').props.onPress(); app.rerender();
+  const simulation = app.context.simulation;
+  app.enter('02');
+  const school = await notificationScreen(app, learning, '81');
+  school.transitionEnd(false);
+  assert.deepEqual(openIds.at(-1), ['81']);
+  school.enter('0007'); await school.flush();
+  assert.equal(school.state.pendingAttendance['81'], 'success');
+  school.nativeDismiss(true); app.focus();
+  assert.deepEqual(openIds.at(-1), []);
+  assert.equal(app.state.attendance['81'], 'success');
+  assert.equal(app.context.simulation.id, simulation.id);
+  assert.equal(app.find(node => node.type === 'TextInput').props.value, '02');
+  app.enter(simulation.code); await app.flush();
+  assert.ok(app.find(node => node.props?.children === '签到成功（模拟）'));
+  app.nativeDismiss();
+  assert.deepEqual(openIds.at(-1), []);
+  assert.deepEqual(answers, [{ id: '81', code: '0007' }]);
+  assert.deepEqual(app.state.attendance, { '81': 'success' });
+});
 
 test('stacked notification sheets submit independently and remove only the card whose exit finished', async () => {
   for (const outcome of ['success', 'ended', 'failed']) {
@@ -547,9 +603,9 @@ test('closing an unavailable activity preserves an underlying school receipt', a
   await real.app.flush();
   assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
 
-  const invalid = screen(real.learning, '00001', { underlyingIds: ['81'], demoMode: true });
+  const invalid = screen(real.learning, { id: '00001', demo: '1' }, { parent: real.app });
   await invalid.flush();
-  invalid.transitionEnd(true);
+  invalid.nativeDismiss();
   assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
 });
 
