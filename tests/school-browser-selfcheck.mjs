@@ -1581,7 +1581,7 @@ test('number PUT uses the uncertain-result fallback for unconfirmed responses an
   assert.equal(f.calls.length, 1); assert.equal(f.logs.length, 0);
 });
 
-test('location PUT keeps all actual coordinates, nullable fields and the current activity without persisting them', async () => {
+test('location PUT converts coordinates to GCJ-02 and keeps nullable fields without persisting them', async () => {
   const f = await boundFixture();
   f.handler = async url => response(url, { success: true, message: '学校确认定位签到' });
   const receipt = await f.schoolDevice.submitLocation('location/82', {
@@ -1593,7 +1593,7 @@ test('location PUT keeps all actual coordinates, nullable fields and the current
   assert.equal(call.url, 'https://lnt.xmu.edu.cn/api/rollcall/location%2F82/answer');
   assert.equal(call.options.method, 'PUT');
   assert.equal(new Headers(call.options.headers).get('Content-Type'), 'application/json');
-  assert.deepEqual(position, { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: 0, speed: 0 });
+  assert.deepEqual(position, { latitude: 24.43836134127115, longitude: 118.10796917066408, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: 0, speed: 0 });
   assert.match(deviceId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(f.calls.length, 1); assert.equal(f.logs.length, 0); assert.deepEqual(f.cacheMoves, []);
 });

@@ -8,7 +8,7 @@ import { defaultSettings, settingsFrom, lntTermFrom, type GlobalSettings, type A
 import { captureSchoolCookies, schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
 import type { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
-import { isPosition } from './location-attendance.ts';
+import { isPosition, wgs84ToGcj02 } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
 import './runtime-logs';
 import { examTermCode, examsFrom, examCacheFrom, type ExamCache } from './exams.ts';
@@ -673,7 +673,8 @@ export const schoolDevice: SchoolDevice = {
   },
   async submitLocation(rollcallId, position, account) {
     if (!isPosition(position)) throw fail('INVALID_ATTENDANCE');
-    const { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed } = position;
+    const [latitude, longitude] = wgs84ToGcj02(position.latitude, position.longitude);
+    const { accuracy, altitude, altitudeAccuracy, heading, speed } = position;
     return answerRollcall(rollcallId, 'location', { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed }, numberReceipt, account);
   },
   async submitQr(rollcallId, data, account) {
