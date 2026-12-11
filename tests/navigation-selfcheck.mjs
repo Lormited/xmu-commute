@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { jsx, jsxs } from 'react/jsx-runtime';
-import ts from 'typescript';
+import { ES2022, transpileSource } from './test-module.mjs';
 import { StackRouter } from 'expo-router/build/react-navigation/routers/StackRouter.js';
 import { TabRouter } from 'expo-router/build/react-navigation/routers/TabRouter.js';
 import { RouterActionHandling } from 'expo-router/build/react-navigation/routers/types.js';
@@ -17,9 +17,7 @@ const accountSource = readFileSync(new URL('../app/accounts.tsx', import.meta.ur
 assert.match(accountSource, /router\.dismissTo\('\/'\)/);
 const stack = StackRouter({ initialRouteName: '(tabs)' });
 const layout = {};
-const layoutSource = ts.transpileModule(readFileSync(new URL('../app/(tabs)/_layout.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const layoutSource = transpileSource('../app/(tabs)/_layout.tsx', ES2022);
 const Tabs = Object.assign(() => null, { Screen: 'Screen' });
 runInNewContext(layoutSource, { exports: layout, require: name => ({
   'react/jsx-runtime': { jsx, jsxs }, 'expo-router': { Tabs },

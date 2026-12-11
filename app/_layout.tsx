@@ -6,6 +6,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useFonts } from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';
 import { LearningProvider, useLearning } from '@/learning-context';
+import { styleSheets } from '@/style-options';
 import { SchoolBrowserHost } from '@/school-browser-view';
 import { NotificationBridge } from '@/notification-bridge';
 import { VersionUpdateProvider } from '@/version-update-view';
@@ -34,11 +35,8 @@ function Navigation() {
       <Stack.Screen name="attendance" options={{ ...contentSheetOptions, contentStyle: { backgroundColor: '#f9f2f8' } }} />
       <Stack.Screen name="version-update" options={contentSheetOptions} />
       <Stack.Screen name="accounts" options={contentSheetOptions} />
-      <Stack.Screen name="list-styles" options={contentSheetOptions} />
-      <Stack.Screen name="course-styles" options={contentSheetOptions} />
-      <Stack.Screen name="debug-choice" options={contentSheetOptions} />
+      {Object.keys(styleSheets).map(name => <Stack.Screen key={name} name={name} options={contentSheetOptions} />)}
       <Stack.Screen name="exam-reminder-settings" options={contentSheetOptions} />
-      <Stack.Screen name="conflict-styles" options={contentSheetOptions} />
       <Stack.Screen name="conflicts" options={contentSheetOptions} />
     </Stack>
   </View>;

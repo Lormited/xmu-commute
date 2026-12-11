@@ -34,7 +34,7 @@ export function scheduleRowsFrom(rowsValue: unknown): SchoolScheduleRow[] {
   if (response?.success !== true) throw Error('INVALID_SCHEDULE');
   return scheduleRows(response.pkjgList);
 }
-export function scheduleRows(value: unknown): SchoolScheduleRow[] {
+function scheduleRows(value: unknown): SchoolScheduleRow[] {
   if (!Array.isArray(value)) throw Error('INVALID_SCHEDULE');
   const rows = value.map(row => ({ WID: text(row?.WID), BJDM: text(row?.BJDM), KCMC: text(row?.KCMC),
     JASMC: row?.JASMC == null ? '' : text(row.JASMC), JSXM: row?.JSXM == null ? '' : text(row.JSXM),
@@ -43,6 +43,15 @@ export function scheduleRows(value: unknown): SchoolScheduleRow[] {
   rows.forEach(row => teachingWeeks(row.ZCMC));
   if (rows.some(row => row.XQ > 7 || row.KSJCDM > row.JSJCDM || row.JSJCDM > 100 || row.KSSJ >= row.JSSJ)) throw Error('INVALID_SCHEDULE');
   return rows;
+}
+export function scheduleCacheFrom(value: unknown, scheduleAt: unknown): SchoolSchedule | null {
+  if (value === null && scheduleAt === null) return null;
+  if (!value || !Number.isFinite(scheduleAt)) throw Error('INVALID_CACHE');
+  const { jwTermCode, name, currentWeek, weeks, weekAt, rows } = value as SchoolSchedule;
+  if (typeof jwTermCode !== 'string' || !/^\d{4}[123]$/.test(jwTermCode) || typeof name !== 'string'
+    || !Number.isSafeInteger(currentWeek) || !Array.isArray(weeks) || !weeks.every(week => Number.isSafeInteger(week) && week > 0)
+    || !weeks.includes(currentWeek) || !Number.isFinite(weekAt)) throw Error('INVALID_CACHE');
+  return { jwTermCode, name, currentWeek, weeks, weekAt, rows: scheduleRows(rows) };
 }
 function termsFrom(value: unknown): Pick<SchoolSchedule, 'jwTermCode' | 'name'>[] {
   const response = value as { success?: boolean; datas?: { kfdxnxqcx?: { rows?: unknown } } } | null;
@@ -128,15 +137,17 @@ export function nextReminderWindow(schedule: SchoolSchedule | null, now: number)
   }
   return next;
 }
-type CourseArrangement = { day: number; start: number; length: number; time: string; room: string; weeks: string[] };
-function mergeCourseArrangements(arrangements: CourseArrangement[]) {
-  const groups = new Map<string, CourseArrangement>();
-  for (const arrangement of arrangements) {
-    const { day, start, length, time, room, weeks } = arrangement;
-    const key = JSON.stringify([day, start, length, time, room]);
+function lessonSlot(row: SchoolScheduleRow) {
+  return { day: row.XQ - 1, start: row.KSJCDM - 1, length: row.JSJCDM - row.KSJCDM + 1, time: row.KSSJ + ' — ' + row.JSSJ };
+}
+function courseArrangements(rows: SchoolScheduleRow[]) {
+  const groups = new Map<string, ReturnType<typeof lessonSlot> & { room: string; weeks: string[] }>();
+  for (const row of rows) {
+    const slot = lessonSlot(row);
+    const key = JSON.stringify([slot.day, slot.start, slot.length, slot.time, row.JASMC]);
     const previous = groups.get(key);
-    if (previous) previous.weeks = [...new Set([...previous.weeks, ...weeks])];
-    else groups.set(key, { ...arrangement });
+    if (!previous) groups.set(key, { ...slot, room: row.JASMC, weeks: [row.ZCMC] });
+    else if (!previous.weeks.includes(row.ZCMC)) previous.weeks.push(row.ZCMC);
   }
   return [...groups.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time) || a.start - b.start);
 }
@@ -210,9 +221,8 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     const id = courseId(row);
     const { color, tint } = byCourse.get(id) ?? courseColors[byCourse.size % courseColors.length];
     const course = { id, title: row.KCMC, teacher: [...teachers].join('、'), room: [...rooms].join('、'), color, tint };
-    const session = { id: row.WID + ':' + sessions.length, courseId: id, day: row.XQ - 1, start: row.KSJCDM - 1,
-      length: row.JSJCDM - row.KSJCDM + 1, room: course.room, teacher: course.teacher,
-      time: row.KSSJ + ' — ' + row.JSSJ, planId: row.JCFADM, weeks: row.ZCMC };
+    const session = { id: row.WID + ':' + sessions.length, courseId: id, ...lessonSlot(row),
+      room: course.room, teacher: course.teacher, planId: row.JCFADM, weeks: row.ZCMC };
     sessions.push(session);
     bySession.set(session.id, course);
     if (arrangements.get(id)![0] === row) byCourse.set(id, course);
@@ -227,12 +237,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     sessions, periods,
     name, currentWeek: weekFor(now), weekFor, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
     sessionsForWeek(week: number): Session[] { return sessionsByWeek.get(week)?.slice() ?? []; },
-    courseArrangements(id: string) {
-      return mergeCourseArrangements((arrangements.get(id) ?? []).map(row => ({
-        day: row.XQ - 1, start: row.KSJCDM - 1, length: row.JSJCDM - row.KSJCDM + 1,
-        time: row.KSSJ + ' — ' + row.JSSJ, room: row.JASMC, weeks: [row.ZCMC],
-      })));
-    },
+    courseArrangements: (id: string) => courseArrangements(arrangements.get(id) ?? []),
     courseFor(id: string, session?: Session): Course | undefined {
       const candidate = session ? bySession.get(session.id) : byCourse.get(id);
       const course = candidate?.id === id ? candidate : lntCourses.get(id);

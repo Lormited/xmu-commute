@@ -4,10 +4,9 @@ import * as exams from '../src/exams.ts';
 import * as schedule from '../src/schedule.ts';
 import * as learning from '../src/learning.ts';
 import * as learningModel from '../src/learning-model.ts';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
+import { ES2022, transpileSource } from './test-module.mjs';
 import { createRuntimeLogger } from '../src/runtime-logger.ts';
 
 const require = createRequire(import.meta.url);
@@ -18,9 +17,7 @@ const lesson = (id, start, end) => ({ WID: id, BJDM: id, KCMC: id, XQ: 1, KSJCDM
 const calendar = rows => ({ weekAt: monday(12), currentWeek: 9, weeks: [9, 10], rows });
 
 function load(path, dependencies, globals = {}) {
-  const source = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const source = transpileSource(path, ES2022);
   const exports = {};
   runInNewContext(source, { exports, __DEV__: true, setTimeout, clearTimeout,
     require: name => name in dependencies ? dependencies[name] : name === './scheduled-reminder-queue'

@@ -1,5 +1,5 @@
 import { decodeHTMLStrict } from 'entities';
-import { coursesOnDay, readSchedule, scheduleRows, type SchoolSchedule } from './schedule.ts';
+import { coursesOnDay, readSchedule, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
 import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './learning-model.ts';
 import { isPosition, type Position } from './location-attendance.ts';
@@ -50,13 +50,18 @@ export type SchoolHistory = {
   rollcall_time: string; title: string; student_status: string; status: string;
   student_status_detail: string | null; is_number?: boolean; is_radar?: boolean; type?: string;
 };
-export type LearningSnapshot = GlobalSettings & {
-  accounts: Account[];
-  account: Account | null; todos: SchoolTodo[]; todosAt: number | null;
+type LearningData = {
+  todos: SchoolTodo[]; todosAt: number | null;
   term: SchoolTerm | null; courses: SchoolCourse[]; coursesAt: number | null;
   schedule: SchoolSchedule | null; scheduleAt: number | null;
-  rollcalls: Rollcall[]; rollcallsAt: number | null; attendance: CompletedAttendance; pendingAttendance: CompletedAttendance;
-  exams: ExamCache | null; examRefreshing: boolean; examMessage: string | null; history: SchoolHistory[]; historyAt: number | null; historyRefreshing: boolean; historyMessage: string | null;
+  rollcalls: Rollcall[]; rollcallsAt: number | null; attendance: CompletedAttendance;
+  history: SchoolHistory[]; historyAt: number | null;
+};
+type SavedLearning = LearningData & { version: 1; account: Account };
+export type LearningSnapshot = LearningData & GlobalSettings & {
+  accounts: Account[]; account: Account | null; pendingAttendance: CompletedAttendance;
+  exams: ExamCache | null; examRefreshing: boolean; examMessage: string | null;
+  historyRefreshing: boolean; historyMessage: string | null;
   homeRefreshAt: Date | null;
   authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; loginProgress: string | null; message: string | null; metadataRestoreFailed: boolean; reminderCleanupFailed: boolean;
 };
@@ -288,8 +293,6 @@ function historyFrom(value: unknown, course: SchoolCourse, day?: string): School
 const sortHistory = (items: SchoolHistory[]) => items.sort((a, b) => Date.parse(b.rollcall_time) - Date.parse(a.rollcall_time));
 const remainingRollcalls = (rollcalls: Rollcall[], attendance: CompletedAttendance) =>
   rollcalls.filter(({ id }) => !Object.hasOwn(attendance, id));
-type SavedLearning = { version: 1; account: Account; todos: SchoolTodo[]; todosAt: number | null;
-  term: SchoolTerm | null; courses: SchoolCourse[]; coursesAt: number | null; schedule: SchoolSchedule | null; scheduleAt: number | null; rollcalls: Rollcall[]; rollcallsAt: number | null; attendance: CompletedAttendance; history: SchoolHistory[]; historyAt: number | null };
 const loginFailures: Record<string, string> = {
   native: '学校登录组件加载失败，请检查安装版本',
   pkce: '学校登录准备失败，请重试',
@@ -312,15 +315,7 @@ function cacheFrom(value: unknown): SavedLearning | null {
       : term && Number.isSafeInteger(term.id) && term.id > 0 && typeof term.name === 'string' && term.name.trim() && Number.isFinite(data.coursesAt))) throw Error('INVALID_CACHE');
   const courses = term ? coursesFrom(data.courses, term) : [];
   if (courses.length !== data.courses.length) throw Error('INVALID_CACHE');
-  let schedule: SchoolSchedule | null = null;
-  if (cachedSchedule !== null) {
-    if (!cachedSchedule || !Number.isFinite(scheduleAt)) throw Error('INVALID_CACHE');
-    const { jwTermCode, name, currentWeek, weeks, weekAt, rows } = cachedSchedule;
-    if (typeof jwTermCode !== 'string' || !/^\d{4}[123]$/.test(jwTermCode) || typeof name !== 'string'
-      || !Number.isSafeInteger(currentWeek) || !Array.isArray(weeks) || !weeks.every(week => Number.isSafeInteger(week) && week > 0)
-      || !weeks.includes(currentWeek) || !Number.isFinite(weekAt)) throw Error('INVALID_CACHE');
-    schedule = { jwTermCode, name, currentWeek, weeks, weekAt, rows: scheduleRows(rows) };
-  } else if (scheduleAt !== null) throw Error('INVALID_CACHE');
+  const schedule = scheduleCacheFrom(cachedSchedule, scheduleAt);
   if (!Array.isArray(data.history) || !(historyAt === null ? data.history.length === 0 : Number.isFinite(historyAt))) throw Error('INVALID_CACHE');
   const owners = new Map(courses.map(course => [course.id, course]));
   const history = sortHistory(data.history.map(item => {
@@ -362,6 +357,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   let initialLogin: Promise<boolean> | null = null;
   let changingAccount = false;
   const current = (version: number) => generation === version;
+  function enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
+    const result = writing.then(write);
+    writing = result.then(() => {}, () => {});
+    return result;
+  }
   function handleSessionFailure(error: unknown, version: number): string | null {
     const message = loginRetryMessage(error);
     if (message && identity === version && state.authenticated) {
@@ -374,7 +374,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     return message;
   }
   const completed = () => ({ ...state.attendance, ...state.pendingAttendance });
-  async function saveLearning(changes: Partial<SavedLearning> = {}, exams?: ExamCache) {
+  async function saveLearning(changes: Partial<LearningData> = {}, exams?: ExamCache) {
     const { account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt, rollcalls, rollcallsAt, history, historyAt } = { ...state, ...changes };
     if (!account) throw Error('INVALID_CACHE');
     const attendance = completed();
@@ -404,7 +404,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (signal.aborted || !valid() || !sameSession() || !handleSessionFailure(error, version)) throw error;
       return [];
     }
-    const saved = writing.then(async () => {
+    return enqueueWrite(async () => {
       if (!valid() || !sameSession()) return [];
       const rollcalls = remainingRollcalls(activities, state.attendance);
       const unchanged = rollcalls.length === state.rollcalls.length && rollcalls.every((activity, index) => {
@@ -422,8 +422,6 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       if (changed) publish({ rollcalls, rollcallsAt });
       return valid() && sameSession() ? state.rollcalls : [];
     });
-    writing = saved.then(() => {}, () => {});
-    return saved;
   }
   function rememberAttendance() {
     const version = identity;
@@ -582,7 +580,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             return undefined;
           }
         }
-        const next: Partial<SavedLearning> = {};
+        const next: Partial<LearningData> = {};
         let historySaved = false;
         const revisionAtReadStart = pollRevision;
         const day = historyDate(refreshAt);
@@ -684,7 +682,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         }
         progress('正在保存学习数据');
         failure = attendanceNeedsSave ? attendanceSaveFailure : '学校本机数据保存失败，已保留原数据';
-        const saved = writing.then(async () => {
+        const success = await enqueueWrite(async () => {
           if (!current(version)) return false;
           if (!login && pollRevision !== revisionAtReadStart) {
             delete next.rollcalls;
@@ -697,8 +695,6 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             ...(current(version) ? { message } : {}) });
           return current(version);
         });
-        writing = saved.then(() => {}, () => {});
-        const success = await saved;
         active.historySaved = success && historySaved;
         if (success && newAccount && changesCurrent) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
         if (success && sessionFailure) {
@@ -811,15 +807,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (!current(version)) return false;
         const historyAt = now();
         failure = '历史签到保存失败，已保留原数据';
-        const saved = writing.then(async () => {
+        return await enqueueWrite(async () => {
           if (!current(version)) return false;
           await saveLearning({ history, historyAt });
           if (identity !== sessionIdentity) return false;
           publish({ history, historyAt });
           return current(version);
         });
-        writing = saved.then(() => {}, () => {});
-        return await saved;
       } catch (error) {
         diagnosticError = error;
         if (current(version) && !handleSessionFailure(error, sessionIdentity)) publish({ historyMessage: failure });
@@ -844,15 +838,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       try {
         const exams = await device.readExams!(account);
         if (!valid()) return false;
-        const saved = writing.then(async () => {
+        const success = await enqueueWrite(async () => {
           if (!valid()) return false;
           await device.saveExams!(account, exams);
           if (!valid()) return false;
           publish({ exams });
           return true;
         });
-        writing = saved.then(() => {}, () => {});
-        const success = await saved;
         void logRuntime('school-request', success ? 'success' : 'cancelled', undefined, Date.now() - started);
         return success;
       } catch (error) {

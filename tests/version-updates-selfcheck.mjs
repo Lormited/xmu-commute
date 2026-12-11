@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
-import ts from 'typescript';
+import { ES2022, transpileSource } from './test-module.mjs';
 import { checkLatestRelease, createVersionUpdateChecks, createVersionPresses, releaseAssetUrl, versionCode } from '../src/version-updates.ts';
 
 const assetFor = version => ({ name: 'xmuc-v1.apk', browser_download_url: `https://github.com/Lormited/xmu-commute/releases/download/v${version}/xmuc-v1.apk` });
@@ -189,9 +189,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     './haptics': { withLightFeedback: action => value => { feedback++; action(value); } },
   };
   const exports = {};
-  const source = ts.transpileModule(readFileSync(new URL('../src/version-update-view.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const source = transpileSource('../src/version-update-view.tsx', ES2022);
   runInNewContext(source, { exports, require: name => modules[name], alert: message => alerts.push([message]), setTimeout, clearTimeout });
   function provider(automatic = false) {
     hooks = providerHooks; cursor = 0;
@@ -214,7 +212,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     }
   }
   return {
-    provider, settings, sheet, find, alerts, nativeToasts, navigations, automaticChanges,
+    provider, settings, sheet, find, native, alerts, nativeToasts, navigations, automaticChanges,
     debugRow: () => exports.VersionUpdateDebugRow(),
     get checks() { return checks; },
     get reads() { return reads; },
@@ -255,6 +253,15 @@ try {
   assert.ok(app.find(sheet, node => hasText(node, '厦课 0.10.0')));
   assert.ok(app.find(sheet, node => node.props?.children === latest.body));
   const button = label => app.find(app.sheet(), node => node.props?.label === label);
+  async function checkActionFailure(label, method, message) {
+    mock.method(app.native, method, async () => { throw Error(method); }, { times: 1 });
+    button(label).props.onPress();
+    assert.equal(button(label).props.busy, true);
+    await tick();
+    assert.equal(button(label).props.busy, false);
+    assert.ok(app.find(app.sheet(), node => node.type === 'Note' && node.props.children === message));
+  }
+  await checkActionFailure('下载', 'download', '下载启动失败，请重试。');
   button('下载').props.onPress();
   await tick();
   sheet = app.sheet();
@@ -283,6 +290,7 @@ try {
   app.unmountSheet();
   app.task.status = 'downloaded'; app.task.progress = 100;
   app.press(); await tick(500);
+  await checkActionFailure('安装', 'install', '无法打开安装界面，请重试。');
   button('安装').props.onPress(); await tick();
   button('安装').props.onPress(); await tick();
   assert.equal(app.installs, 2);
@@ -374,9 +382,7 @@ try {
 {
   const data = { ready: false, autoCheckUpdates: true };
   const layout = {};
-  const source = ts.transpileModule(readFileSync(new URL('../app/_layout.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const source = transpileSource('../app/_layout.tsx', ES2022);
   runInNewContext(source + '\nexports.AppContent = AppContent;', { exports: layout, require: name => ({
     'react/jsx-runtime': { jsx, jsxs },
     '@/learning-context': { useLearning: () => ({ real: true, data }) },

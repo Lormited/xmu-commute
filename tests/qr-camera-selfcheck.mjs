@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
-import ts from 'typescript';
+import { ES2022, transpileSource } from './test-module.mjs';
+import { findElement } from './react-tree.mjs';
 
 const require = createRequire(import.meta.url);
-const source = ts.transpileModule(readFileSync(new URL('../src/qr-attendance.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const source = transpileSource('../src/qr-attendance.tsx', ES2022);
 
 function camera(initialPermission, requestFails = false) {
   let permission = initialPermission, cursor = 0, tree, requests = 0, settings = 0;
@@ -29,11 +27,7 @@ function camera(initialPermission, requestFails = false) {
     return require(name);
   } });
   function render() { cursor = 0; tree = exports.QrAttendance({ onScan: raw => scans.push(raw) }); effects.splice(0).forEach(effect => effect()); }
-  function find(predicate, node = tree) {
-    if (!node || typeof node !== 'object') return;
-    if (predicate(node)) return node;
-    for (const child of React.Children.toArray(node.props?.children)) { const found = find(predicate, child); if (found) return found; }
-  }
+  const find = (predicate, node = tree) => findElement(node, predicate);
   render();
   return { render, find, scans, get requests() { return requests; }, get settings() { return settings; },
     unmount: () => hooks.forEach(slot => slot.cleanup?.()) };

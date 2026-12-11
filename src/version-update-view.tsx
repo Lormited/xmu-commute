@@ -89,6 +89,8 @@ export function VersionUpdateSheet() {
   const content = update?.content;
   const download = content && 'download' in content ? content.download : null;
   const release = content && 'release' in content ? content.release : null;
+  const target = release ?? download;
+  const downloaded = download?.status === 'downloaded';
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const downloading = download?.status === 'downloading';
@@ -122,8 +124,7 @@ export function VersionUpdateSheet() {
     return () => { active = false; clearTimeout(timer); subscription.remove(); };
   }, [downloading, show]);
 
-  async function start() {
-    const target = release ?? download;
+  async function handlePrimaryPress() {
     if (!target || !show || working) return;
     if ('simulated' in target) {
       setError('模拟版本仅用于验收。');
@@ -133,38 +134,25 @@ export function VersionUpdateSheet() {
     setWorking(true);
     setError('');
     try {
-      show({ download: await device.download(releaseAssetUrl(target.version)) });
+      if (downloaded) await device.install();
+      else show({ download: await device.download(releaseAssetUrl(target.version)) });
     } catch {
-      setError('下载启动失败，请重试。');
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  async function install() {
-    if (!device || working) return;
-    setWorking(true);
-    setError('');
-    try {
-      await device.install();
-    } catch {
-      setError('无法打开安装界面，请重试。');
+      setError(downloaded ? '无法打开安装界面，请重试。' : '下载启动失败，请重试。');
     } finally {
       setWorking(false);
     }
   }
 
   return <SheetScreen title="版本更新" height="auto">
-    {content && <>
-      <Text style={s.title}>厦课 {release?.version ?? download?.version}</Text>
+    {target && <>
+      <Text style={s.title}>厦课 {target.version}</Text>
       {!!release?.body && <Text style={s.body}>{release.body}</Text>}
       {downloading ? <>
         <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: download.progress }} style={{ height: 8, borderRadius: 4, backgroundColor: '#e8dfea', overflow: 'hidden' }}>
           <View style={{ height: 8, width: `${download.progress}%`, backgroundColor: c.accent }} />
         </View>
         <Text style={[s.small, { textAlign: 'center' }]}>{download.progress}%</Text>
-      </> : download?.status === 'downloaded' ? <Button label="安装" busy={working} onPress={() => void install()} />
-        : <Button label={download?.status === 'failed' ? '重新下载' : '下载'} busy={working} onPress={() => void start()} />}
+      </> : <Button label={downloaded ? '安装' : download?.status === 'failed' ? '重新下载' : '下载'} busy={working} onPress={handlePrimaryPress} />}
       {!!error && <Note tone="warning">{error}</Note>}
     </>}
   </SheetScreen>;

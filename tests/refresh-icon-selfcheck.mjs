@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { jsx, jsxs } from 'react/jsx-runtime';
-import ts from 'typescript';
+import { loadInCurrentRealm } from './test-module.mjs';
 
 // Exercise Screen with deterministic React effects and Reanimated frames.
 let cursor = 0;
@@ -70,10 +69,7 @@ const dependencies = {
   './status-motion': { DrawnCheck: 'DrawnCheck' },
   './haptics': { withLightFeedback: action => action },
 };
-const exports = {};
-const source = readFileSync(new URL('../src/ui.tsx', import.meta.url), 'utf8');
-const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
-new Function('require', 'exports', outputText)(name => dependencies[name] ?? {}, exports);
+const exports = loadInCurrentRealm('../src/ui.tsx', name => dependencies[name] ?? {});
 function find(element, predicate) {
   if (!element || typeof element !== 'object') return;
   if (predicate(element)) return element;

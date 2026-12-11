@@ -2,13 +2,16 @@ import { useState } from 'react';
 import { Alert, Switch, Text, TextInput } from 'react-native';
 import { router } from 'expo-router';
 import { useLearning } from '@/learning-context';
-import { accountCardStyles, methods, outcomes } from '@/debug-options';
 import { Button, Choice, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
 import { withLightFeedback } from '@/haptics';
-import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
+import { styleSheets } from '@/style-options';
 import { cleanCode, type Method, type AttendanceResult } from '@/learning-model';
 import { sendTestReminder, type TestReminder } from '@/test-reminders';
 import { VersionUpdateDebugRow } from '@/version-update-view';
+
+const methods = { number: '四位数字码', qr: '二维码', radar: '雷达' } as const;
+const outcomes = { success: '签到成功', ended: '签到已结束', failed: '签到失败' } as const;
+
 export default function Lab() {
   const { data, simulation, startSimulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
   const [code, setCode] = useState('0000');
@@ -34,10 +37,9 @@ export default function Lab() {
   return <DetailScreen title="调试设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>外观</Text>
     <RowGroup>
-      <SettingRow haptic icon="card-outline" title="账号卡片" value={accountCardStyles[data.accountCardStyle]} onPress={() => router.push('/debug-choice')} />
-      <SettingRow haptic icon={courseStyleIcon} title="课程样式" value={courseStyles[data.courseStyle]} onPress={() => router.push('/course-styles')} />
-      <SettingRow haptic icon={listStyleIcon} title="作业样式" value={listStyles[data.listStyle]} onPress={() => router.push('/list-styles')} />
-      <SettingRow haptic icon={conflictStyleIcon} title="冲突课程样式" last value={conflictStyles[data.conflictStyle]} onPress={() => router.push('/conflict-styles')} />
+      {Object.entries(styleSheets).map(([route, sheet], index, sheets) =>
+        <SettingRow key={route} haptic icon={sheet.icon} title={sheet.title} value={sheet.currentLabel(data)}
+          last={index === sheets.length - 1} onPress={() => router.push(`/${route}`)} />)}
     </RowGroup>
     <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
     <RowGroup>

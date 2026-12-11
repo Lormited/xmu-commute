@@ -7,14 +7,14 @@ import { runInNewContext } from 'node:vm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import React from 'react';
 import { CookieJar } from 'tough-cookie';
-import ts from 'typescript';
+import { ES2022, transpileSource } from './test-module.mjs';
+import { findElement } from './react-tree.mjs';
 import * as examsModule from '../src/exams.ts';
 import * as learningModule from '../src/learning.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 import * as model from '../src/learning-model.ts';
 import * as gestures from '../src/gestures.ts';
 import * as styleOptions from '../src/style-options.ts';
-import * as debugOptions from '../src/debug-options.ts';
 import * as browserModule from '../src/school-browser.ts';
 import * as scheduleModule from '../src/schedule.ts';
 import * as attendanceModule from '../src/attendance.ts';
@@ -66,9 +66,7 @@ const authorization = IDENTITY + '/auth?' + new URLSearchParams({ redirect_uri: 
 const androidNavigation = url => ({ target: 1, url, loading: true, title: '', canGoBack: false, canGoForward: false });
 function loadModule(path, mocks, globals = {}) {
   const exports = {};
-  const source = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const source = transpileSource(path, ES2022);
   runInNewContext(source, { exports, __DEV__: true, JSON, URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
     require: name => Object.hasOwn(mocks, name) ? mocks[name] : require(name), ...globals });
   return exports;
@@ -1844,7 +1842,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   }
   const profilePage = loadPage('../app/(tabs)/profile.tsx', pageMocks);
   function renderProfile() { cursor = 120; return profilePage.default(); }
-  const labPage = loadPage('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/debug-options': debugOptions, '@/style-options': styleOptions,
+  const labPage = loadPage('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/style-options': styleOptions,
     '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' } });
   const aboutPage = loadPage('../app/about.tsx', { ...pageMocks, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const historyPage = loadPage('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
@@ -1862,16 +1860,19 @@ function pages(f, { development = true, reminders = null } = {}) {
   const learningMocks = { react, 'react-native': native, 'expo-router': { router }, './learning-context': learningContext,
     './learning-model': model, './ui': ui };
   const courseList = loadPage('../src/course-list.tsx', learningMocks);
-  const learningPage = loadPage('../src/learning-screen.tsx', { ...learningMocks,
-    './course-list': courseList, './swipe-pages': { SwipePages: 'SwipePages' } });
-  function renderLearning() { cursor = 180; return learningPage.LearningScreen(); }
+  const learningPage = loadPage('../app/(tabs)/learning.tsx', { ...pageMocks,
+    '@/course-list': courseList, '@/swipe-pages': { SwipePages: 'SwipePages' } });
+  const styleSheet = loadPage('../src/style-sheet.tsx', {
+    ...learningMocks, './course-list': courseList, './style-options': styleOptions,
+  });
+  function renderLearning() { cursor = 180; return learningPage.default(); }
   const params = { id: '3' };
   const courseDetail = loadPage('../app/course.tsx', { ...pageMocks,
     'expo-router': { router, useLocalSearchParams: () => params } });
   const todoDetails = loadPage('../app/todo.tsx', { ...pageMocks, react, 'expo-file-system': { Directory: { pickDirectoryAsync: async () => f.todoDirectory } }, '@/school-reminder-device': { schoolLearning: f.learning }, '@/learning': learningModule,
     'expo-router': { useLocalSearchParams: () => params } });
   const schedulePage = loadPage('../app/(tabs)/schedule.tsx', { ...pageMocks, react,
-    'expo-router': { router, useFocusEffect: callback => scheduleFocusEffects.push(callback) }, '@/style-options': styleOptions, '@/swipe-pages': { SwipePages: 'SwipePages' } });
+    'expo-router': { router, useFocusEffect: callback => scheduleFocusEffects.push(callback) }, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   function renderSchedule() { scheduleFocusEffects.length = 0; return schedulePage.default(); }
   const conflictsPage = loadPage('../app/conflicts.tsx', { ...pageMocks, 'expo-router': { router, useLocalSearchParams: () => params } });
   function expand(node) {
@@ -1879,13 +1880,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     if (typeof node.type === 'function' && !Object.values(ui).includes(node.type)) return expand(node.type(node.props));
     return React.cloneElement(node, undefined, ...React.Children.toArray(node.props.children).map(expand));
   }
-  function find(node, predicate) {
-    if (!node || typeof node !== 'object') return;
-    if (predicate(node.props, node)) return node;
-    for (const child of React.Children.toArray(node.props?.children)) {
-      const match = find(child, predicate); if (match) return match;
-    }
-  }
+  const find = (root, predicate) => findElement(root, node => predicate(node.props, node));
   function screen(page) {
     const root = page === 'today' ? renderToday() : page === 'schedule' ? renderSchedule()
       : page === 'learning' ? renderLearning() : renderProfile();
@@ -1926,8 +1921,12 @@ function pages(f, { development = true, reminders = null } = {}) {
       return layout.props.tabBar({ state: { index: 0, routes: ['index', 'schedule', 'learning', 'profile'].map(name => ({ name, key: name })) },
         emitter: { emit: () => ({ defaultPrevented }) }, navigateToTab });
     },
-    stylePage: name => loadPage(`../app/${name}-styles.tsx`, { ...pageMocks,
-      '@/style-options': styleOptions, '@/course-list': courseList }).default(),
+    stylePage(route) {
+      const page = loadPage(`../app/${route}.tsx`, {
+        '@/style-sheet': styleSheet,
+      });
+      return expand(page.default());
+    },
     lab() { cursor = 160; return labPage.default(); },
     courseList: (preview = false) => courseList.CourseList({ preview }),
     courseDetail: (id, session, week) => { Object.assign(params, { id, session, week }); return courseDetail.default(); },
@@ -2071,7 +2070,7 @@ test('offline home and learning open the same account-scoped todo with one pulse
   assert.doesNotMatch(detail, /锁定/);
   assert.ok(detail.indexOf('附件') < detail.indexOf('正文'));
   assert.match(JSON.stringify(app.todoDetail(expected.params.id, '999')), /这项作业当前不可用/);
-  const previewRow = app.find(app.stylePage('list'), props => props?.todo);
+  const previewRow = app.find(app.stylePage('list-styles'), props => props?.todo);
   assert.equal(previewRow.type(previewRow.props).props.onPress, undefined);
   assert.equal(f.calls.length, 0);
 });
@@ -2261,17 +2260,34 @@ test('course cards and bottom-tab changes vibrate once; style choices retain the
   blockedTab.type(blockedTab.props).props.onPress();
   assert.equal(app.pulses, before);
   assert.deepEqual(tabs, ['schedule', 'learning', 'profile']);
-  for (const [page, title, field, value] of [
-    ['course', '双列卡片', 'courseStyle', 'grid'],
-    ['conflict', '重叠', 'conflictStyle', 'stack'],
-    ['list', '独立浅底', 'listStyle', 'soft'],
+  assert.ok(app.find(app.stylePage('debug-choice'), props => props?.children === '请先开启开发者模式。'));
+  await app.render().setSettings({ developerModeUnlocked: true, developerMode: true }); app.render();
+  for (const [page, heading, title, field, value] of [
+    ['debug-choice', '账号卡片', '原版 · 学号在上', 'accountCardStyle', 'original'],
+    ['course-styles', '课程样式', '双列卡片', 'courseStyle', 'grid'],
+    ['conflict-styles', '冲突课程样式', '重叠', 'conflictStyle', 'stack'],
+    ['list-styles', '作业样式', '独立浅底', 'listStyle', 'soft'],
   ]) {
-    const choice = app.find(app.stylePage(page), props => props?.title === title);
+    const row = () => app.find(app.lab(), props => props?.title === heading);
+    row().props.onPress();
+    assert.deepEqual(app.navigations.at(-1), ['push', '/' + page]);
+    const sheet = app.stylePage(page);
+    assert.equal(sheet.props.title, heading);
+    const choice = app.find(sheet, props => props?.title === title);
+    assert.equal(choice.props.selected, false);
     const tap = choice.type(choice.props);
     tap.type(tap.props).props.onPress();
     assert.equal(app.pulses, before, title);
     await tick();
     assert.equal(app.render().data[field], value);
+    assert.equal(row().props.value, title);
+    assert.ok(app.find(app.stylePage(page), props => props?.title === title).props.selected);
+  }
+  for (const [page, label, target] of [
+    ['debug-choice', '查看效果', '/profile'], ['conflict-styles', '查看课表', '/schedule'],
+  ]) {
+    app.find(app.stylePage(page), props => props?.label === label).props.onPress();
+    assert.deepEqual(app.navigations.at(-1), ['dismissTo', target]);
   }
 });
 
@@ -2544,6 +2560,8 @@ test('empty style previews render noninteractive labels in each selected layout'
   let context = app.render();
   for (const courseStyle of ['grid', 'list']) {
     await context.setSettings({ courseStyle }); context = app.render();
+    const sheet = app.stylePage('course-styles');
+    assert.ok(app.find(sheet, props => props?.children === '课程名称'));
     const list = app.courseList(true);
     assert.ok(app.find(list, props => props?.children === '课程名称'));
     assert.equal(!!app.find(list, props => props?.name === 'book-outline'), courseStyle === 'list');
@@ -2551,7 +2569,7 @@ test('empty style previews render noninteractive labels in each selected layout'
   }
   for (const listStyle of ['space', 'soft', 'group']) {
     await context.setSettings({ listStyle }); context = app.render();
-    const group = app.find(app.stylePage('list'), (_, node) => node.type?.name === 'RowGroup');
+    const group = app.find(app.stylePage('list-styles'), (_, node) => node.type?.name === 'RowGroup');
     const container = group.type(group.props);
     const [row] = React.Children.toArray(container.props.children);
     assert.ok(row);

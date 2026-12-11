@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
-import ts from 'typescript';
+import { transpileSource } from './test-module.mjs';
+import { findElement } from './react-tree.mjs';
 import { configureRuntimeLogger, createRuntimeLogger, trackRuntime } from '../src/runtime-logger.ts';
 
 test('only approved diagnostic values reach the store', () => {
@@ -61,9 +62,7 @@ test('a tracked operation returns the original result or failure without leaking
 
 test('the runtime logs page reads on focus, refreshes, shares and clears via the native module', async () => {
   const require = createRequire(import.meta.url);
-  const source = ts.transpileModule(readFileSync(new URL('../app/runtime-logs.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-  }).outputText;
+  const source = transpileSource('../app/runtime-logs.tsx');
   const exports = {}, calls = [], hooks = [];
   let cursor = 0, focus, saved = 'old\nnew\n', tree;
   const native = {
@@ -81,11 +80,7 @@ test('the runtime logs page reads on focus, refreshes, shares and clears via the
     if (name === '@/ui') return { Button: 'Button', Note: 'Note', Screen: 'Screen', s: {} };
     return require(name);
   } });
-  function find(predicate, node = tree) {
-    if (!node || typeof node !== 'object') return;
-    if (predicate(node)) return node;
-    for (const child of React.Children.toArray(node.props?.children)) { const found = find(predicate, child); if (found) return found; }
-  }
+  const find = (predicate, node = tree) => findElement(node, predicate);
   function render() { cursor = 0; tree = exports.default(); }
   async function flush() { await new Promise(resolve => setImmediate(resolve)); render(); }
   render(); focus(); await flush();

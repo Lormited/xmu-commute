@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import ts from 'typescript';
+import { loadInCurrentRealm } from './test-module.mjs';
 
 const feedback = [];
 const platform = { OS: 'android' };
@@ -11,15 +10,10 @@ const haptics = {
   impactAsync: async style => { feedback.push(style); },
 };
 function load(path, dependencies) {
-  const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } });
-  const exports = {};
-  const require = name => {
+  return loadInCurrentRealm(path, name => {
     assert.ok(name in dependencies, `unexpected dependency ${name}`);
     return dependencies[name];
-  };
-  new Function('require', 'exports', outputText)(require, exports);
-  return exports;
+  });
 }
 
 const { lightFeedback, withLightFeedback } = load('../src/haptics.ts', { 'expo-haptics': haptics, 'react-native': { Platform: platform } });

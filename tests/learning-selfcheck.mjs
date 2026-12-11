@@ -66,6 +66,21 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
 
+test('a failed poll save rejects without publishing and the next poll can save', async t => {
+  const f = fixture(previous);
+  await f.learning.restore();
+  const activity = { rollcall_id: 81, course_id: 3, course_title: '学校活动', is_number: true };
+  f.device.read = async () => ({ rollcalls: [activity] });
+  const failure = Error('save failed');
+  t.mock.method(f.device, 'save', async () => { throw failure; }, { times: 1 });
+  const poll = () => f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true);
+
+  await assert.rejects(poll(), error => error === failure);
+  assert.deepEqual(f.learning.getSnapshot().rollcalls, []);
+  assert.deepEqual((await poll()).map(item => item.id), ['81']);
+  assert.deepEqual(f.learning.getSnapshot().rollcalls, JSON.parse(f.stored()).rollcalls);
+});
+
 test('one refresh shares the detail of repeated homework and stores only learning fields', async () => {
   const f = fixture(previous);
   await f.learning.restore();

@@ -6,26 +6,19 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
+import { ES2022, transpileSource } from './test-module.mjs';
+import { findElement } from './react-tree.mjs';
 import * as data from '../src/learning-model.ts';
 import * as schedule from '../src/schedule.ts';
-import * as debugOptions from '../src/debug-options.ts';
 import * as styleOptions from '../src/style-options.ts';
 import { createLearning, defaultSettings, todayAttendanceStatuses, todoView } from '../src/learning.ts';
 
 const require = createRequire(import.meta.url);
-const source = ts.transpileModule(readFileSync(new URL('../app/attendance.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-const layoutSource = ts.transpileModule(readFileSync(new URL('../app/_layout.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const source = transpileSource('../app/attendance.tsx', ES2022);
+const layoutSource = transpileSource('../app/_layout.tsx', ES2022);
 
-const providerSource = ts.transpileModule(readFileSync(new URL('../src/learning-context.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-const bridgeSource = ts.transpileModule(readFileSync(new URL('../src/notification-bridge.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const providerSource = transpileSource('../src/learning-context.tsx', ES2022);
+const bridgeSource = transpileSource('../src/notification-bridge.tsx', ES2022);
 
 // Execute the installed router's native callbacks and screen-listener selection.
 const routerBuild = new URL('../node_modules/expo-router/build/', import.meta.url);
@@ -136,9 +129,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
   const navigationLog = [];
   function page(path) {
     const pageExports = {};
-    const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-    }).outputText;
+    const code = transpileSource(path);
     const push = route => {
       navigationLog.push(route);
       if (route === '/') {
@@ -153,7 +144,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       'expo-router': { router: { push, dismissTo: push } },
       'react-native': { Text: 'Text', View: 'View', Switch: 'Switch', TextInput: 'TextInput', useWindowDimensions: () => ({ width: 400 }) },
       '@/learning-context': { useLearning: () => context }, '@/learning-model': data, '@/learning': { todayAttendanceStatuses },
-      '@/debug-options': debugOptions, '@/style-options': styleOptions, '@/schedule': schedule,
+      '@/style-options': styleOptions, '@/schedule': schedule,
       '@/haptics': { withLightFeedback: action => action }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' },
       '@/test-reminders': {}, '@/today-course-card': { TodayCourseCard: 'TodayCourseCard' },
       '@/ui': new Proxy({ s: {}, c: {}, settingSwitchColors: {} }, { get: (target, key) => target[key] ?? key }),
@@ -177,14 +168,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
     hooks = screenHooks; cursor = 0; effects = []; tree = exports.default();
     for (const effect of effects) effect();
   }
-  function find(predicate, node = tree) {
-    if (!node || typeof node !== 'object') return;
-    if (predicate(node)) return node;
-    for (const child of React.Children.toArray(node.props?.children)) {
-      const match = find(predicate, child);
-      if (match) return match;
-    }
-  }
+  const find = (predicate, node = tree) => findElement(node, predicate);
   const layout = {};
   const Stack = Object.assign(() => null, { Screen: 'StackScreen' });
   runInNewContext(layoutSource + '\nexports.navigation = Navigation;', {
@@ -193,6 +177,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       if (name === 'react-native') return { Platform: { OS: 'android' }, View: 'View' };
       if (name === 'expo-router') return { Stack, useNavigationContainerRef: () => ({ getRootState: () => stackState }) };
       if (name === '@/learning-context') return { useLearning: () => context ?? { reducedMotion: false } };
+      if (name === '@/style-options') return styleOptions;
       if (name === '@/school-browser-view') return { SchoolBrowserHost: () => null };
       if (name === '@/notification-bridge') return { NotificationBridge: () => null };
       if (name === '@/version-update-view') return { VersionUpdateProvider: ({ children }) => children };
@@ -303,8 +288,8 @@ test('debug QR and location simulate permission, receipt and ending on the curre
     const button = label => node => node.props?.label === label;
     assert.equal(lab()(button('发起模拟签到')), undefined);
     await app.context.setSettings({ developerModeUnlocked: true, developerMode: true }); app.rerender();
-    lab()(node => node.props?.title === debugOptions.methods[method]).props.onPress();
-    lab()(node => node.props?.title === debugOptions.outcomes[receipt]).props.onPress();
+    lab()(node => node.props?.title === (method === 'qr' ? '二维码' : '雷达')).props.onPress();
+    lab()(node => node.props?.title === { ended: '签到已结束', success: '签到成功', failed: '签到失败' }[receipt]).props.onPress();
     lab()(button('发起模拟签到')).props.onPress(); app.rerender();
     const card = button('模拟签到，' + data.methodLabel[method] + '，去签到');
     home()(card).props.onPress(); app.rerender();
