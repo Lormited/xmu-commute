@@ -120,14 +120,13 @@ test('rapid exam offset updates compose inside the settings write queue', async 
   assert.deepEqual(learning.getSnapshot().examOffsets, [60, 1440, 15, 30]);
 });
 
-test('exam reminder defaults and migration keep the selected offsets independent of enabled state', () => {
+test('exam reminder defaults and current settings keep the selected offsets independent of enabled state', () => {
   const initial = defaultSettings();
   assert.equal(initial.examReminders, false);
   assert.deepEqual(initial.examOffsets, [60, 1440]);
   const { examReminders, ...old } = initial;
-  assert.deepEqual(settingsFrom({ ...old, examOffsets: [] }).examOffsets, [60, 1440]);
-  assert.equal(settingsFrom({ ...old, examOffsets: [] }).examReminders, false);
-  assert.equal(settingsFrom({ ...old, examOffsets: [15, 30] }).examReminders, true);
+  assert.throws(() => settingsFrom(old), /INVALID_SETTINGS/);
+  assert.throws(() => settingsFrom({ ...initial, examOffsets: [] }), /INVALID_SETTINGS/);
   const disabled = settingsFrom({ ...initial, examOffsets: [15, 30] });
   assert.equal(disabled.examReminders, false);
   assert.deepEqual(settingsFrom({ ...disabled, examReminders: true }).examOffsets, [15, 30]);

@@ -195,8 +195,8 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     hooks = providerHooks; cursor = 0;
     context = exports.VersionUpdateProvider({ automatic, children: null }).props.value;
   }
-  function settings(preview = false) {
-    return exports.VersionUpdateSettings({ automatic: true, onAutomaticChange: enabled => automaticChanges.push(enabled), preview, onUnlock: () => unlocks++ });
+  function settings() {
+    return exports.VersionUpdateSettings({ automatic: true, onAutomaticChange: enabled => automaticChanges.push(enabled), onUnlock: () => unlocks++ });
   }
   function sheet() {
     provider();
@@ -223,8 +223,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     get installs() { return installs; },
     get task() { return task; },
     unmountSheet() { for (const hook of sheetHooks) hook.cleanup?.(); sheetHooks.length = 0; },
-    setPlatform(platform) { modules['react-native'].Platform.OS = platform; },
-    press(preview = false) { settings(preview).props.children[1].props.onPress(); },
+    press() { settings().props.children[1].props.onPress(); },
   };
 }
 mock.timers.enable({ apis: ['setTimeout'] });
@@ -287,10 +286,6 @@ try {
   assert.equal(app.installs, 2);
   assert.equal(app.downloads, 2);
   app.unmountSheet();
-  app.setPlatform('web');
-  app.press(true); await tick(500);
-  assert.equal(app.alerts.at(-1)[0], '请在正式版检查更新');
-  assert.equal(app.checks, 1);
 
   const automatic = updateView(installed => checkLatestRelease(installed, response({ ...latest, body: null })));
   automatic.provider(true); await tick();
@@ -382,7 +377,7 @@ try {
   }).outputText;
   runInNewContext(source + '\nexports.AppContent = AppContent;', { exports: layout, require: name => ({
     'react/jsx-runtime': { jsx, jsxs },
-    '@/demo-context': { useDemo: () => ({ real: true, data }) },
+    '@/learning-context': { useLearning: () => ({ real: true, data }) },
     '@/version-update-view': { VersionUpdateProvider: 'UpdateProvider' },
     '@/school-browser-view': { SchoolBrowserHost: 'BrowserHost' },
     '@/notification-bridge': { NotificationBridge: 'NotificationBridge' },

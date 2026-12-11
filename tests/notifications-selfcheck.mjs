@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as schedule from '../src/schedule.ts';
 import * as learning from '../src/learning.ts';
-import * as demoData from '../src/demo-data.ts';
+import * as learningModel from '../src/learning-model.ts';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
@@ -115,7 +115,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       getPresentedNotificationsAsync: async () => presented.filter(notice => !dismissed.includes(notice.request.identifier)),
       dismissNotificationAsync: identifier => fixture.dismissNotice(identifier) },
     './class-notifications': { settleClassAccount: async () => {}, syncClassReminders: async () => true },
-    './exam-notifications': { settleExamAccount: async () => {}, syncExamReminders: async () => true }, './learning': learning, './demo-data': demoData, './school-device': { schoolDevice: device }, './schedule': schedule,
+    './exam-notifications': { settleExamAccount: async () => {}, syncExamReminders: async () => true }, './learning': learning, './learning-model': learningModel, './school-device': { schoolDevice: device }, './schedule': schedule,
     './runtime-logger': { logRuntime: createRuntimeLogger((...fields) => runtimeRecords.push(fields)) },
   }, { AbortController, Date: { now: () => now },
     setTimeout: (callback, ms) => { timers.set(callback, now + ms); return callback; }, clearTimeout: callback => timers.delete(callback) }));
@@ -785,8 +785,8 @@ test('a cold sync dismisses only presented attendance notifications from other a
   await fixture.schoolLearning.restore();
   const notice = (identifier, data) => ({ request: { identifier, content: { data } } });
   fixture.presented.push(
-    notice('school-attendance:41:legacy', { source: 'school', rollcallId: 'legacy' }),
-    notice('school-attendance:41:mismatch', { source: 'school', rollcallId: 'unrelated' }),
+    notice('school-attendance:41:unknown', { source: 'school', rollcallId: 'unknown' }),
+    notice('school-attendance:41:mismatch', { source: 'school', accountId: 42, rollcallId: 'unrelated' }),
     notice('school-attendance:42:81', { source: 'school', accountId: 42, rollcallId: '81' }),
     notice('school-attendance:41:81', { source: 'school', accountId: 41, rollcallId: '81' }),
     notice('other:42:81', { source: 'other', accountId: 42 }),
@@ -794,11 +794,11 @@ test('a cold sync dismisses only presented attendance notifications from other a
   fixture.files.set('school-reminders-41.json', JSON.stringify({ accountId: 41, sent: ['81'] }));
   const settings = fixture.files.get('settings');
   await fixture.syncSchoolReminders();
-  assert.deepEqual(fixture.dismissed, ['school-attendance:41:legacy', 'school-attendance:42:81']);
+  assert.deepEqual(fixture.dismissed, ['school-attendance:42:81']);
   assert.equal(fixture.files.has('school-reminders-41.json'), true);
   assert.equal(fixture.files.get('settings'), settings);
   await fixture.syncSchoolReminders();
-  assert.equal(fixture.dismissed.length, 2);
+  assert.deepEqual(fixture.dismissed, ['school-attendance:42:81']);
 });
 
 test('unreadable account metadata preserves attendance notifications until ownership is restored', async () => {
@@ -1060,12 +1060,10 @@ test('cold and warm taps wait for readiness and accept only the current account 
   const makeResponse = (identifier, data, date = monday(10), actionIdentifier = 'default') =>
     ({ actionIdentifier, notification: { date, request: { identifier, content: { data } } } });
   const cold = makeResponse('cold', { source: 'school', rollcallId: '81', accountId: 41 });
-  let last = cold, listener, cleanup, cleared = 0, removed = 0, cancelledSchedules = 0, ready = false, key;
+  let last = cold, listener, cleanup, cleared = 0, removed = 0, ready = false, key;
   const routes = [], dismissed = [];
   const api = { DEFAULT_ACTION_IDENTIFIER: 'default',
     dismissNotificationAsync: async identifier => { dismissed.push(identifier); },
-    getAllScheduledNotificationsAsync: async () => [{ identifier: 'school-attendance:41:legacy' }, { identifier: 'school-exam:41:1:60' }],
-    cancelScheduledNotificationAsync: async id => { assert.equal(id, 'school-attendance:41:legacy'); cancelledSchedules++; },
     addNotificationResponseReceivedListener(callback) { listener = callback; return { remove() { removed++; } }; },
     getLastNotificationResponse: () => last,
     clearLastNotificationResponse: () => { last = null; cleared++; },
@@ -1073,7 +1071,7 @@ test('cold and warm taps wait for readiness and accept only the current account 
   const bridge = load('../src/notification-bridge.tsx', {
     react: { useEffect: effect => { cleanup = effect(); } }, 'react-native': { Platform: { OS: 'android' } },
     'expo-router': { router: { push: route => routes.push(route) }, useRootNavigationState: () => ({ key }) },
-    'expo-notifications': api, './demo-context': { useDemo: () => ({ data: { ready } }) },
+    'expo-notifications': api, './learning-context': { useLearning: () => ({ data: { ready } }) },
     './school-reminder-device': { schoolLearning: { getSnapshot: () => ({ authenticated: true, account: { lntId: 41 } }) } },
     './runtime-logger': { logRuntime: () => {} },
   });
@@ -1082,10 +1080,8 @@ test('cold and warm taps wait for readiness and accept only the current account 
   key = 'root';
   bridge.NotificationBridge(); await flush();
   assert.equal(listener, undefined);
-  assert.equal(cancelledSchedules, 0);
   ready = true;
   bridge.NotificationBridge(); await flush();
-  assert.equal(cancelledSchedules, 1);
   listener(structuredClone(cold)); await flush();
   assert.deepEqual(routes.map(route => route.params.id), ['81']);
   assert.equal(cleared, 1);
@@ -1304,15 +1300,15 @@ test('exam reminder off cancels future alarms while delivered notices remain for
 });
 
 test('class reminder settings default off and retain the selected minutes across toggles and restoration', () => {
-  const { classReminders, classReminderMinutes, ...legacy } = learning.defaultSettings();
+  const settings = learning.defaultSettings();
+  const { classReminders, classReminderMinutes, ...incomplete } = settings;
   assert.equal(classReminders, false);
   assert.equal(classReminderMinutes, 10);
-  assert.equal(learning.settingsFrom(legacy).classReminders, false);
-  assert.equal(learning.settingsFrom(legacy).classReminderMinutes, 10);
-  const changed = learning.settingsFrom({ ...legacy, classReminders: true, classReminderMinutes: 999 });
+  assert.throws(() => learning.settingsFrom(incomplete), /INVALID_SETTINGS/);
+  const changed = learning.settingsFrom({ ...settings, classReminders: true, classReminderMinutes: 999 });
   const disabled = learning.settingsFrom({ ...changed, classReminders: false });
   assert.equal(learning.settingsFrom({ ...disabled, classReminders: true }).classReminderMinutes, 999);
-  for (const value of [0, 1000, 1.5, '10']) assert.throws(() => learning.settingsFrom({ ...legacy, classReminderMinutes: value }));
+  for (const value of [0, 1000, 1.5, '10']) assert.throws(() => learning.settingsFrom({ ...settings, classReminderMinutes: value }));
 });
 test('class reminders schedule each future arrangement across weeks and reconcile changes', async () => {
   let now = monday(7);
@@ -1415,7 +1411,7 @@ test('debug reminder buttons deliver isolated synthetic system notifications on 
     scheduleNotificationAsync: async item => { sent.push(item); },
   };
   const { sendTestReminder } = load('../src/test-reminders.ts', {
-    'react-native': { Platform: platform }, 'expo-notifications': api, './demo-data': demoData,
+    'react-native': { Platform: platform }, 'expo-notifications': api, './learning-model': learningModel,
   }, { Date: TestDate });
   for (const kind of ['attendance', 'exam', 'class']) assert.equal(await sendTestReminder(kind), true);
   assert.deepEqual(channels.map(item => item[0]), ['school-attendance', 'school-exam', 'school-class']);

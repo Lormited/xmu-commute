@@ -6,13 +6,14 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useDemo } from './demo-context';
-import { type Resource } from './demo-state';
-import { type Todo } from './demo-data';
+import { useLearning } from './learning-context';
+import { type Todo } from './learning-model';
 import { usePressGuard } from './press-guard';
 import { PageScroll, PageScrollContext } from './page-scroll';
 import { DrawnCheck } from './status-motion';
 import { withLightFeedback } from './haptics';
+
+type Resource = 'jw' | 'lnt' | 'courses' | 'history';
 
 export const c = { ink: '#343434', secondary: '#555555', muted: '#666666', accent: '#5f5f5f', icon: '#8c7c9b', pale: '#eee7f4', line: 'rgba(185,171,196,0.18)', green: '#648b73', red: '#ae6565', amber: '#8b6d42' };
 export const settingSwitchColors = { trackColor: { false: '#ded6e4', true: c.icon }, thumbColor: Platform.OS === 'android' ? '#fff' : undefined };
@@ -36,16 +37,16 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
   children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number; allowRefresh?: boolean;
 }) {
   const insets = useSafeAreaInsets();
-  const demo = useDemo();
-  const { state, reducedMotion, real, data } = demo;
-  const history = real && resource === 'history';
-  const refresh = history ? demo.refreshHistory : demo.refresh;
-  const refreshing = history ? demo.historyRefreshing : demo.refreshing;
+  const learning = useLearning();
+  const { reducedMotion, data } = learning;
+  const history = resource === 'history';
+  const refresh = history ? learning.refreshHistory : learning.refresh;
+  const refreshing = history ? learning.historyRefreshing : learning.refreshing;
   const message = history ? data.historyMessage : data.message;
-  const syncResult = history ? (message ? 'offline' : demo.historySyncResult) : demo.syncResult;
-  const enabled = allowRefresh && Boolean(tab || resource) && state.loggedIn;
-  const signingIn = real && data.loggingIn;
-  const loginRequired = real && !!data.account && !data.authenticated && !signingIn;
+  const syncResult = history ? (message ? 'offline' : learning.historySyncResult) : learning.syncResult;
+  const enabled = allowRefresh && Boolean(tab || resource) && !!data.account;
+  const signingIn = data.loggingIn;
+  const loginRequired = !!data.account && !data.authenticated && !signingIn;
   const pull = useSharedValue(0);
   const rotation = useSharedValue(0);
   const spin = useSharedValue(0);
@@ -78,8 +79,8 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
       </Tap>}
     </View>
     {loginRequired ? <View style={{ marginHorizontal: 24, marginBottom: 12 }}><SchoolLoginNotice /></View>
-      : <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || (real && message) ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : real && message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'offline' ? '无网络，保留现有数据' : ''}</Text>}
-    <PageScrollContext.Provider value={{ tab, enabled: enabled && (!real || data.authenticated && !signingIn), pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
+      : <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || message ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'offline' ? '无网络，保留现有数据' : ''}</Text>}
+    <PageScrollContext.Provider value={{ tab, enabled: enabled && data.authenticated && !signingIn, pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
 export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number; allowRefresh?: boolean }) {
@@ -92,14 +93,12 @@ export function DetailScreen({ title, children, resource }: { title: string; chi
 export function SheetScreen({ title, children, height = 332 }: { title: string; children: ReactNode; height?: number | 'auto' }) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
-  const overlay = Platform.OS === 'web';
   const fitContent = height === 'auto';
   const panelSize: ViewStyle = fitContent
-    ? { maxHeight: Math.min(620, overlay ? windowHeight * 0.88 : windowHeight - insets.top - insets.bottom - 8) }
-    : { height, maxHeight: overlay ? '88%' : undefined };
-  return <View style={overlay ? { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(52,37,65,.22)' } : { ...(fitContent ? { paddingBottom: 8 } : { height: height + 8 }), backgroundColor: '#fcf8fc' }}>
-    {overlay && <Tap label={'关闭' + title + '遮罩'} onPress={goBack} style={StyleSheet.absoluteFill} />}
-    <View accessibilityViewIsModal role={overlay ? 'dialog' : undefined} style={{ ...panelSize, borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden', backgroundColor: '#fcf8fc' }}>
+    ? { maxHeight: Math.min(620, windowHeight - insets.top - insets.bottom - 8) }
+    : { height };
+  return <View style={{ ...(fitContent ? { paddingBottom: 8 } : { height: height + 8 }), backgroundColor: '#fcf8fc' }}>
+    <View accessibilityViewIsModal style={{ ...panelSize, borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden', backgroundColor: '#fcf8fc' }}>
       <View style={[s.between, { paddingLeft: 24, paddingRight: 14, minHeight: 68 }]}><Text accessibilityRole="header" style={s.headerTitle}>{title}</Text><Tap label={'关闭' + title} onPress={goBack} style={s.iconButton}><Icon name="close" /></Tap></View>
       <Animated.ScrollView style={fitContent ? { flexGrow: 0, flexShrink: 1 } : undefined} bounces alwaysBounceVertical overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 20), gap: 9 }}>{children}</Animated.ScrollView>
     </View>
@@ -122,18 +121,18 @@ export function Note({ children, tone = 'neutral', action, onPress }: { children
   return <View style={[s.note, { backgroundColor: tone === 'warning' ? '#faf3e8' : tone === 'success' ? '#edf4ef' : '#f5eff8' }]}><View style={[s.inline, { alignItems: 'flex-start', gap: 9 }]}><Icon name={tone === 'success' ? 'checkmark-circle-outline' : 'information-circle-outline'} color={color} size={18} /><Text selectable style={{ flex: 1, fontSize: 13, lineHeight: 21, color: c.secondary }}>{children}</Text></View>{action && onPress && <Tap onPress={onPress} label={action} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 27 }}><Text style={s.actionText}>{action} →</Text></Tap>}</View>;
 }
 export function SchoolLoginNotice() {
-  const { data, login } = useDemo();
+  const { data, login } = useLearning();
   const message = '学校登录失效，请重新登录';
   const cached = [data.todosAt, data.coursesAt, data.scheduleAt, data.historyAt, data.rollcallsAt, data.exams].some(value => value !== null);
   return <Note tone="warning" action="学校统一登录" onPress={login}>{message}。{cached ? '已保留本机缓存' : '暂无本机缓存'}{data.message && data.message !== message ? `。${data.message}` : ''}</Note>;
 }
 export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
-  const { state, refresh, refreshing, real, data, login } = useDemo();
-  const status = real ? (resource === 'lnt' && data.todos.length) || (resource === 'courses' && data.courses.length) || (resource === 'jw' && data.schedule?.rows.length) || (resource === 'history' && data.history.length) ? 'ready' : resource === 'history' && data.historyRefreshing ? 'loading' : 'empty' : state.load;
-  if (!state.loggedIn) return <StateCard icon="lock-closed-outline" title="登录后查看学习数据" action="学校统一登录" busy={real && data.loggingIn} onPress={async () => { const ok = await login(); if (real && ok) router.dismissTo('/'); return ok; }} />;
-  if (status === 'loading') return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 18 }}><View style={s.inline}><ActivityIndicator color={c.accent} /><Text accessibilityLiveRegion="polite" style={s.body}>正在加载</Text></View>{[1, 0.75, 0.45].map((size, i) => <View key={i} style={{ height: 14, width: (size * 100 + '%') as '100%', borderRadius: 7, backgroundColor: '#e9e1ed' }} />)}{!real && <Button secondary label="完成加载演示" onPress={refresh} busy={refreshing} />}</Glass>;
+  const { data, login } = useLearning();
+  const status = (resource === 'lnt' && data.todos.length) || (resource === 'courses' && data.courses.length) || (resource === 'jw' && data.schedule?.rows.length) || (resource === 'history' && data.history.length) ? 'ready' : resource === 'history' && data.historyRefreshing ? 'loading' : 'empty';
+  if (!data.account) return <StateCard icon="lock-closed-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={async () => { const ok = await login(); if (ok) router.dismissTo('/'); return ok; }} />;
+  if (status === 'loading') return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 18 }}><View style={s.inline}><ActivityIndicator color={c.accent} /><Text accessibilityLiveRegion="polite" style={s.body}>正在加载</Text></View>{[1, 0.75, 0.45].map((size, i) => <View key={i} style={{ height: 14, width: (size * 100 + '%') as '100%', borderRadius: 7, backgroundColor: '#e9e1ed' }} />)}</Glass>;
   const fetchedAt = resource === 'lnt' ? data.todosAt : resource === 'courses' ? data.coursesAt : resource === 'jw' ? data.scheduleAt : data.historyAt;
-  if (real && fetchedAt === null) return <StateCard icon="file-tray-outline" title="尚未获取数据" description="请刷新或重新登录后查看。" />;
+  if (fetchedAt === null) return <StateCard icon="file-tray-outline" title="尚未获取数据" description="请刷新或重新登录后查看。" />;
   if (status === 'empty' && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
   return <>{children}</>;
 }
@@ -141,15 +140,15 @@ export function StateCard({ icon, title, description, action, onPress, busy, hap
   return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 16 }}><View style={s.bigIcon}><Icon name={icon} color={c.accent} size={28} /></View><Text accessibilityRole="header" style={s.cardTitle}>{title}</Text>{description && <Text selectable style={s.body}>{description}</Text>}{action && onPress && <Button haptic={haptic} secondary label={action} onPress={onPress} busy={busy} />}</Glass>;
 }
 export function RowGroup({ children }: { children: ReactNode }) {
-  const { state } = useDemo();
-  return <View style={state.listStyle === 'group' ? s.groupList : { gap: state.listStyle === 'soft' ? 8 : 0 }}>{children}</View>;
+  const { data } = useLearning();
+  return <View style={data.listStyle === 'group' ? s.groupList : { gap: data.listStyle === 'soft' ? 8 : 0 }}>{children}</View>;
 }
 function useRowStyle() {
-  const { state } = useDemo();
-  return { variant: state.listStyle, rowStyle: state.listStyle === 'soft' ? s.softRow : undefined };
+  const { data } = useLearning();
+  return { variant: data.listStyle, rowStyle: data.listStyle === 'soft' ? s.softRow : undefined };
 }
 export function TodoRow({ todo, last = false, flushTop = false, preview = false }: { todo: Todo; last?: boolean; flushTop?: boolean; preview?: boolean }) {
-  const { real, data } = useDemo();
+  const { data } = useLearning();
   const { variant, rowStyle } = useRowStyle();
   const style = [s.todoRow, rowStyle, flushTop && variant === 'space' && { paddingTop: 0, minHeight: 61 }];
   const label = todo.title + '，' + todo.course + (todo.deadline ? '，' + todo.deadline : '');
@@ -159,7 +158,7 @@ export function TodoRow({ todo, last = false, flushTop = false, preview = false 
     {variant === 'group' && !last && <View style={s.insetRule} />}
   </>;
   return preview ? <View accessible accessibilityLabel={label} style={style}>{content}</View>
-    : <Tap haptic label={label} onPress={() => router.push({ pathname: '/todo', params: { id: todo.id, ...(real && data.account ? { accountId: String(data.account.lntId) } : {}) } })} style={style}>{content}</Tap>;
+    : <Tap haptic label={label} onPress={() => router.push({ pathname: '/todo', params: { id: todo.id, ...(data.account ? { accountId: String(data.account.lntId) } : {}) } })} style={style}>{content}</Tap>;
 }
 export function SettingRow({ icon, title, value, onPress, danger = false, trailing, last = false, haptic = false, disabled = false }: { icon: IconName; title: string; value?: string; onPress?: () => void; danger?: boolean; trailing?: ReactNode; last?: boolean; haptic?: boolean; disabled?: boolean }) {
   const { variant, rowStyle } = useRowStyle();

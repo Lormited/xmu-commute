@@ -36,7 +36,7 @@ platform.OS = 'android';
 
 const { usePressGuard } = load('../src/press-guard.ts', {
   react: { useRef: current => ({ current }) },
-  './demo-data': await import('../src/demo-data.ts'),
+  './gestures': await import('../src/gestures.ts'),
   './haptics': { lightFeedback },
 });
 let presses = 0;

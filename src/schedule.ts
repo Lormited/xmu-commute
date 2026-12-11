@@ -1,4 +1,4 @@
-import { TERM, academicTermLabel, courseFor as demoCourseFor, sessionsForWeek as demoSessionsForWeek, courses as courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './demo-data.ts';
+import { academicTermLabel, courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './learning-model.ts';
 import type { Account, LearningSnapshot, SchoolDevice } from './learning.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
@@ -135,15 +135,6 @@ function mergeCourseArrangements(arrangements: CourseArrangement[]) {
     else groups.set(key, { ...arrangement });
   }
   return [...groups.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time) || a.start - b.start);
-}
-
-export function demoCourseArrangements(id: string, longText: boolean) {
-  const course = demoCourseFor(id, longText);
-  if (!course) return [];
-  return mergeCourseArrangements(Array.from({ length: TERM.weeks }, (_, index) => index + 1).flatMap(week =>
-    demoSessionsForWeek(week).filter(session => session.courseId === id).map(session => ({
-      day: session.day, start: session.start, length: session.length, time: sessionTime(session), room: session.room ?? course.room, weeks: [session.weeks ?? ('1-' + TERM.weeks + '周')],
-    }))));
 }
 
 export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'schedule'>, now = new Date()) {

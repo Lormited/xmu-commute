@@ -2,7 +2,7 @@ import { requireOptionalNativeModule } from 'expo';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
-import { methodLabel, type Rollcall } from './demo-data';
+import { methodLabel, type Rollcall } from './learning-model';
 import { createLearning, type Account } from './learning';
 import { nextReminderWindow } from './schedule';
 import { schoolDevice } from './school-device';
@@ -87,10 +87,7 @@ async function dismissAttendanceNotices(matches: (accountId: number, rollcallId:
   for (const { request: { identifier, content: { data } } } of await api.getPresentedNotificationsAsync()) {
     const { source, accountId, rollcallId } = data ?? {};
     if (source !== 'school' || typeof rollcallId !== 'string') continue;
-    const legacyAccountId = Number(identifier.split(':')[1]);
-    const legacy = accountId === undefined && Number.isSafeInteger(legacyAccountId) && legacyAccountId > 0
-      && identifier === `${channelId}:${legacyAccountId}:${rollcallId}`;
-    if (legacy || typeof accountId === 'number' && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId, rollcallId)) {
+    if (typeof accountId === 'number' && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId, rollcallId)) {
       await api.dismissNotificationAsync(identifier);
     }
   }

@@ -613,6 +613,22 @@ test('damaged learning caches record fixed diagnostics during restore, selection
   } finally { configureRuntimeLogger(() => {}); }
 });
 
+test('failed first save returns to the previous account and requires login when its cache is damaged', async () => {
+  const damaged = { ...JSON.parse(previous), coursesAt: null };
+  const f = fixture(JSON.stringify(damaged));
+  await f.learning.restore();
+  assert.equal(f.learning.getSnapshot().authenticated, false);
+  f.loginAs({ lntId: 43, studentNumber: '004343', name: '第二账号' });
+  f.device.save = async () => { throw Error('CACHE_STORAGE'); };
+  assert.equal(await f.learning.login(), false);
+  const restored = f.learning.getSnapshot();
+  assert.deepEqual(restored.account, boundAccount);
+  assert.deepEqual(restored.accounts, [boundAccount]);
+  assert.deepEqual(restored.todos, []);
+  assert.equal(restored.authenticated, false);
+  assert.equal(await f.learning.refresh(), false);
+});
+
 test('login waits for cold restoration and cancellation retains the existing account', async () => {
   const f = fixture(previous), gate = deferred(), load = f.device.load;
   f.device.load = async () => { await gate.promise; return load(); };

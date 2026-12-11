@@ -1,7 +1,7 @@
 import { decodeHTMLStrict } from 'entities';
 import { readSchedule, scheduleRowsFrom, schoolScheduleView, schoolWeekday, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
-import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './demo-data.ts';
+import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './learning-model.ts';
 import { isPosition, type Position } from './location-attendance.ts';
 import { qrData } from './qr.ts';
 import { defaultExamOffsets, examOffsets, type ExamOffset, type ExamCache } from './exams.ts';
@@ -22,23 +22,17 @@ export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, 
   developerModeUnlocked: false, developerMode: false, attendanceCodeQuery: false });
 export function settingsFrom(value: unknown): GlobalSettings {
   const settings = value as GlobalSettings;
-  if (!settings || ![settings.refreshSchedule, settings.reminders, settings.showWeekends, settings.autoCheckUpdates].every(value => typeof value === 'boolean')
+  if (!settings || ![settings.refreshSchedule, settings.reminders, settings.showWeekends, settings.autoCheckUpdates,
+    settings.examReminders, settings.classReminders, settings.developerModeUnlocked, settings.developerMode, settings.attendanceCodeQuery].every(value => typeof value === 'boolean')
     || !['space', 'soft', 'group'].includes(settings.listStyle) || !['grid', 'list'].includes(settings.courseStyle)
-    || !['original', 'stacked'].includes(settings.accountCardStyle) || !['stack', 'fold'].includes(settings.conflictStyle)) throw Error('INVALID_SETTINGS');
-  const { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle } = settings;
-  const offsets = settings.examOffsets ?? defaultExamOffsets;
-  if (!Array.isArray(offsets) || offsets.some(offset => !examOffsets.includes(offset))) throw Error('INVALID_SETTINGS');
-  const examReminders = settings.examReminders === undefined ? !!settings.examOffsets?.length : settings.examReminders;
-  if (typeof examReminders !== 'boolean') throw Error('INVALID_SETTINGS');
-  const classReminders = settings.classReminders ?? false, classReminderMinutes = settings.classReminderMinutes ?? 10;
-  if (typeof classReminders !== 'boolean' || !Number.isInteger(classReminderMinutes) || classReminderMinutes < 1 || classReminderMinutes > 999) throw Error('INVALID_SETTINGS');
-  const developerModeUnlocked = settings.developerModeUnlocked ?? false;
-  const developerMode = settings.developerMode ?? false;
-  const attendanceCodeQuery = settings.attendanceCodeQuery ?? false;
-  if (![developerModeUnlocked, developerMode, attendanceCodeQuery].every(value => typeof value === 'boolean')) throw Error('INVALID_SETTINGS');
-  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle, examReminders, classReminders, classReminderMinutes,
-    developerModeUnlocked, developerMode: developerModeUnlocked && developerMode, attendanceCodeQuery,
-    examOffsets: offsets.length ? examOffsets.filter(offset => offsets.includes(offset)) : [...defaultExamOffsets] };
+    || !['original', 'stacked'].includes(settings.accountCardStyle) || !['stack', 'fold'].includes(settings.conflictStyle)
+    || !Array.isArray(settings.examOffsets) || !settings.examOffsets.length || settings.examOffsets.some(offset => !examOffsets.includes(offset))
+    || !Number.isInteger(settings.classReminderMinutes) || settings.classReminderMinutes < 1 || settings.classReminderMinutes > 999) throw Error('INVALID_SETTINGS');
+  const { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
+    examReminders, classReminders, classReminderMinutes, developerModeUnlocked, developerMode, attendanceCodeQuery } = settings;
+  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
+    examReminders, examOffsets: examOffsets.filter(offset => settings.examOffsets.includes(offset)), classReminders, classReminderMinutes,
+    developerModeUnlocked, developerMode: developerModeUnlocked && developerMode, attendanceCodeQuery };
 }
 export type SchoolTodo = {
   id: number; course_id: number; course_name: string;
@@ -403,6 +397,25 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       return false;
     }
   }
+  function accountSnapshot(data: Awaited<ReturnType<SchoolDevice['load']>>) {
+    const { learning, account, selected, accounts, settings, exams = null } = data;
+    let saved: SavedLearning | null = null;
+    let message: string | null = null;
+    try { saved = cacheFrom(learning); }
+    catch (error) { void logRuntime('cache-read', 'failed', error); message = '学校本机数据读取失败，请重试或退出清理'; }
+    if (selected && !saved && !message) message = '学校学习数据缺失，请重新登录';
+    return { ...empty, ...saved, ...settings, exams, accounts, account: account ?? selected, authenticated: !!account && !!saved,
+      reminderCleanupFailed: !!data.reminderCleanupFailed, message };
+  }
+  async function publishAccount(data: Awaited<ReturnType<SchoolDevice['load']>>, version: number, homeRefreshAt: Date | null = null) {
+    if (!current(version)) return;
+    const snapshot = accountSnapshot(data);
+    const cleaned = await cleanReminderOwner(snapshot.account?.lntId ?? null);
+    if (!current(version)) return;
+    const reminderCleanupFailed = snapshot.reminderCleanupFailed || !cleaned;
+    attendanceNeedsSave = false;
+    publish({ ...snapshot, homeRefreshAt, reminderCleanupFailed, message: snapshot.message ?? (reminderCleanupFailed ? reminderCleanupFailure : null) });
+  }
   function restore(retryCleanup = false): Promise<boolean> {
     if (changingAccount) return Promise.resolve(false);
     if (restoring) return restoring;
@@ -411,21 +424,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const version = generation;
     const attempt = (async () => {
       try {
-        const { learning, account, selected, accounts, settings, exams = null, reminderCleanupFailed: deviceCleanupFailed = false } = await device.load();
-        if (!current(version)) return false;
-        let saved: SavedLearning | null = null;
-        let message: string | null = null;
-        try { saved = cacheFrom(learning); }
-        catch (error) { void logRuntime('cache-read', 'failed', error); message = '学校本机数据读取失败，请重试或退出清理'; }
-        const cachedAccount = saved?.account ?? null;
-        const selectedAccount = account ?? selected ?? cachedAccount;
-        const ownerCleaned = await cleanReminderOwner(selectedAccount?.lntId ?? null);
-        if (!current(version)) return false;
-        const reminderCleanupFailed = deviceCleanupFailed || !ownerCleaned;
-        if (selected && !saved && !message) message = '学校学习数据缺失，请重新登录';
-        attendanceNeedsSave = false;
-        publish({ ...empty, ...saved, ...settings, exams, accounts, account: selectedAccount, ready: true, authenticated: !!account && !!saved, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null) });
-        return true;
+        await publishAccount(await device.load(), version);
+        return current(version);
       } catch {
         if (current(version)) {
           publish(retryCleanup ? { message: reminderCleanupFailure } : { ready: true, metadataRestoreFailed: true, message: '学校本机数据读取失败，请重试或退出清理' });
@@ -457,8 +457,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const started = Date.now();
     const refreshAt = new Date(now());
     let diagnosticError: unknown;
-    const fullBatch = mode === 'full';
-    const includeSchedule = fullBatch || state.refreshSchedule;
+    const includeSchedule = login || state.refreshSchedule;
     const progress = (loginProgress: string) => { if (login && current(version)) publish({ loginProgress }); };
     publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : { homeRefreshAt: refreshAt }) });
     const previous = state;
@@ -510,24 +509,24 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
 
         async function updateHistory(courses: SchoolCourse[], schedule: SchoolSchedule | null, sameTerm: boolean) {
           let historyCourses = courses;
-          if (!fullBatch) {
+          if (!login) {
             const timetable = schoolScheduleView({ courses, schedule }, refreshAt);
             const todayIds = new Set(timetable.sessionsForWeek(timetable.currentWeek)
               .filter(session => session.day === schoolWeekday(refreshAt)).map(session => session.courseId));
             historyCourses = courses.filter(course => todayIds.has(String(course.id)));
           }
-          if (!fullBatch && !historyCourses.length) return;
+          if (!login && !historyCourses.length) return;
           const previous = sameTerm ? next.history ?? state.history : [];
-          const fetched = await resource('历史签到读取失败', () => readHistory(historyCourses, account!, fullBatch ? undefined : day));
+          const fetched = await resource('历史签到读取失败', () => readHistory(historyCourses, account!, login ? undefined : day));
           if (!current(version)) return;
           if (fetched !== undefined) {
             const ids = new Set(historyCourses.map(course => course.id));
-            next.history = sortHistory(fullBatch ? fetched : [
+            next.history = sortHistory(login ? fetched : [
               ...previous.filter(item => !ids.has(item.course_id) || historyDate(new Date(item.rollcall_time)) !== day),
               ...fetched,
             ]);
             next.historyAt = now();
-            historySaved = fullBatch;
+            historySaved = login;
           } else {
             next.history = previous;
             next.historyAt = sameTerm ? state.historyAt : null;
@@ -574,12 +573,12 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             }
           }
           // When timetable refresh is enabled, ordinary history must use the updated timetable.
-          if (fullBatch && next.courses !== undefined) await updateHistory(next.courses, null, state.term?.id === next.term?.id);
+          if (login && next.courses !== undefined) await updateHistory(next.courses, null, state.term?.id === next.term?.id);
           else if (!includeSchedule && next.courses !== undefined)
             await updateHistory(next.courses, state.schedule, state.term?.id === next.term?.id);
         })();
         const rollcallsRead = (async () => {
-          if (!fullBatch && pollingRollcalls(account)) return;
+          if (!login && pollingRollcalls(account)) return;
           const reading = { identity, accountId: account.lntId, at: now(), result: device.read('rollcalls', undefined, account).then(rollcallsFrom) };
           foregroundRollcalls = reading;
           try {
@@ -594,10 +593,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (!current(version)) return false;
 
         progress('正在读取教务数据');
-        const examSkipped = fullBatch && !!device.readExams && !fetchedTerm;
+        const examSkipped = login && !!device.readExams && !fetchedTerm;
         const [schedule, exams] = await Promise.all([
           includeSchedule ? resource('教务课表更新失败', () => readSchedule(device, account, now, state.schedule)) : undefined,
-          fullBatch && device.readExams && fetchedTerm
+          login && device.readExams && fetchedTerm
             ? resource('考试安排更新失败', () => device.readExams!(account, fetchedTerm))
             : undefined,
         ]);
@@ -606,7 +605,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           next.schedule = schedule;
           next.scheduleAt = now();
         }
-        if (!fullBatch && schedule !== undefined && next.courses !== undefined) {
+        if (!login && schedule !== undefined && next.courses !== undefined) {
           await updateHistory(next.courses, schedule, state.term?.id === next.term?.id);
         }
         if (!current(version)) return false;
@@ -619,7 +618,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (examSkipped) labels.push('考试安排未更新（当前学期读取失败）');
         const message = labels.length ? labels.join('；') + '，已保留可用数据' : null;
         const examMessage = examSkipped ? '当前学期读取失败，考试安排未更新' : failures.some(({ label }) => label === '考试安排更新失败') ? '考试安排更新失败，已保留原数据' : null;
-        if (fullBatch && newAccount && !Object.keys(next).length && exams === undefined) {
+        if (login && newAccount && !Object.keys(next).length && exams === undefined) {
           failure = message ?? '学校学习数据读取失败，请重试';
           throw diagnosticError ?? Error('INVALID_RESPONSE');
         }
@@ -627,13 +626,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         failure = attendanceNeedsSave ? attendanceSaveFailure : '学校本机数据保存失败，已保留原数据';
         const saved = writing.then(async () => {
           if (!current(version)) return false;
-          if (!fullBatch && pollRevision !== revisionAtReadStart) {
+          if (!login && pollRevision !== revisionAtReadStart) {
             delete next.rollcalls;
             delete next.rollcallsAt;
           }
           if (Object.keys(next).length || exams !== undefined || attendanceNeedsSave) await saveLearning(next, exams);
           if (identity !== loginIdentity) return false;
-          publish({ ...next, ...(exams !== undefined ? { exams } : {}), ...(fullBatch ? { examMessage, historyMessage: null } : {}),
+          publish({ ...next, ...(exams !== undefined ? { exams } : {}), ...(login ? { examMessage, historyMessage: null } : {}),
             accounts: newAccount ? [...state.accounts, account] : state.accounts,
             ...(current(version) ? { message } : {}) });
           return current(version);
@@ -657,10 +656,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
               return device.load().catch(() => null);
             });
             if (restored && current(version)) {
-              let cached: SavedLearning | null = null;
-              try { cached = cacheFrom(restored.learning); } catch {}
-              publish({ ...empty, ...cached, ...restored.settings, accounts: restored.accounts, account: restored.selected,
-                authenticated: !!restored.account, exams: restored.exams ?? null, reminderCleanupFailed: restored.reminderCleanupFailed ?? false, loggingIn: true, message: failure });
+              const snapshot = accountSnapshot(restored);
+              publish({ ...snapshot, loggingIn: true, message: snapshot.message ? failure + '。' + snapshot.message : failure });
             } else if (current(version)) {
               reminderOwnerKnown = false;
               publish({ ...previous, ...settingsFrom(state), authenticated: false, loggingIn: true, refreshing: false,
@@ -841,17 +838,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       await writing;
       if (remove) await Promise.all(ids.map(stopReminders));
       if (changingSelected) await settleReminderAccount();
-      const { account, selected, learning, accounts, settings, exams = null, reminderCleanupFailed: deviceCleanupFailed = false } = await (remove ? device.remove(ids) : device.select(target));
-      const ownerCleaned = await cleanReminderOwner(selected?.lntId ?? null);
-      const reminderCleanupFailed = deviceCleanupFailed || !ownerCleaned;
-      attendanceNeedsSave = false;
-      let saved: SavedLearning | null = null;
-      let message: string | null = null;
-      try { saved = cacheFrom(learning); }
-      catch (error) { void logRuntime('cache-read', 'failed', error); message = '学校本机数据读取失败，请重试或退出清理'; }
-      publish({ ...empty, ...saved, ...settings, exams, accounts, account: selected, authenticated: !!account && !!saved, reminderCleanupFailed, message: message ?? (reminderCleanupFailed ? reminderCleanupFailure : null),
-        homeRefreshAt: selected && !account ? new Date(now()) : null });
-      if (reminderCleanupFailed) {
+      const data = await (remove ? device.remove(ids) : device.select(target));
+      await publishAccount(data, generation, data.selected && !data.account ? new Date(now()) : null);
+      if (state.reminderCleanupFailed) {
         void logRuntime('account-switch', 'failed', Error('CLEANUP_FAILED'), Date.now() - started);
         return false;
       }

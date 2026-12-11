@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { methodLabel, schoolClock } from './demo-data';
+import { methodLabel, schoolClock } from './learning-model';
 import { prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
 
 export type TestReminder = 'attendance' | 'exam' | 'class';

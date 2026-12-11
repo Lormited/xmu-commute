@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { canActivatePress, movedBeyondTap } from './demo-data';
+import { canActivatePress, movedBeyondTap } from './gestures';
 import { lightFeedback } from './haptics';
 
 export function usePressGuard(onPress: () => void, haptic = false) {

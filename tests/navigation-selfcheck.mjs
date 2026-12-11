@@ -9,7 +9,7 @@ import { RouterActionHandling } from 'expo-router/build/react-navigation/routers
 import { resolveNavigationDestination } from 'expo-router/build/global-state/resolveNavigationDestination.js';
 
 const courseSource = readFileSync(new URL('../app/course.tsx', import.meta.url), 'utf8');
-assert.match(courseSource, /router\.dismissTo\(real \? '\/learning' : '\/profile'\)/);
+assert.match(courseSource, /router\.dismissTo\('\/learning'\)/);
 const accountSource = readFileSync(new URL('../app/accounts.tsx', import.meta.url), 'utf8');
 assert.match(accountSource, /router\.dismissTo\('\/'\)/);
 const stack = StackRouter({ initialRouteName: '(tabs)' });

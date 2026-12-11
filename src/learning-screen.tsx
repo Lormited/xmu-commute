@@ -1,13 +1,13 @@
+import { useState } from 'react';
 import { View } from 'react-native';
-import { useDemo } from './demo-context';
+import { useLearning } from './learning-context';
 import { SwipePages } from './swipe-pages';
 import { CourseList } from './course-list';
 import { ResourceBlock, RowGroup, Screen, Segments, TodoRow } from './ui';
 
 export function LearningScreen() {
-  const { state, dispatch, todos } = useDemo();
-  const page = state.learningPage;
-  const setPage = (value: number) => dispatch({ type: 'learning-page', value: value === 1 ? 1 : 0 });
+  const { todos } = useLearning();
+  const [page, setPage] = useState(0);
   return <Screen tab scroll={false} resource="lnt" title="学习">
     <View style={{ marginHorizontal: 24, marginBottom: 18 }}><Segments labels={['作业', '课程']} index={page} onChange={setPage} /></View>
     <SwipePages index={page} max={1} onChange={setPage}>{index => index === 0

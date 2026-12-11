@@ -1,13 +1,13 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { useDemo } from './demo-context';
-import { sessionTime, todayAttendanceLabel, type Session, type TodayAttendance } from './demo-data';
+import { useLearning } from './learning-context';
+import { sessionTime, todayAttendanceLabel, type Session, type TodayAttendance } from './learning-model';
 import { Glass, Icon, c } from './ui';
 
 export function TodayCourseCard({ session, width, attendance = 'not-started' }: { session: Session; width?: number; attendance?: TodayAttendance }) {
-  const { state, timetable } = useDemo();
+  const { timetable } = useLearning();
   const course = timetable.courseFor(session.courseId, session)!;
   const color = attendance === 'signed' ? c.green : attendance === 'not-signed' ? c.red : c.muted;
-  return <Glass style={[k.card, { width, minHeight: state.longText ? 246 : 218 }]}>
+  return <Glass style={[k.card, { width, minHeight: 218 }]}>
       <View style={k.header}>
         <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[k.courseIcon, { backgroundColor: course.tint }]}><Icon name="school-outline" size={22} /></View>
         <Text selectable style={[k.meta, k.time]}>{sessionTime(session)}</Text>

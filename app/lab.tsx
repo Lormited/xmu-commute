@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { Alert, Switch, Text, TextInput } from 'react-native';
 import { router } from 'expo-router';
-import { useDemo } from '@/demo-context';
-import { accountCardStyles, methods, outcomes, scenarios } from '@/debug-options';
-import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
+import { useLearning } from '@/learning-context';
+import { accountCardStyles, methods, outcomes } from '@/debug-options';
+import { Button, Choice, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
 import { withLightFeedback } from '@/haptics';
 import { conflictStyles, conflictStyleIcon, courseStyles, courseStyleIcon, listStyles, listStyleIcon } from '@/style-options';
-import { DEMO_CODE, cleanCode } from '@/demo-data';
+import { cleanCode, type Method, type AttendanceResult } from '@/learning-model';
 import { sendTestReminder, type TestReminder } from '@/test-reminders';
 import { VersionUpdateDebugRow } from '@/version-update-view';
 export default function Lab() {
-  const { state, dispatch, real, data, setSettings, schoolRemindersAvailable } = useDemo();
-  const [demoCode, setDemoCode] = useState(DEMO_CODE);
+  const { data, simulation, startSimulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
+  const [code, setCode] = useState('0000');
+  const [method, setMethod] = useState<Method>('number');
+  const [outcome, setOutcome] = useState<AttendanceResult>('success');
   const [testing, setTesting] = useState(false);
   async function testReminder(kind: TestReminder) {
     if (testing || !schoolRemindersAvailable) return;
@@ -24,19 +26,18 @@ export default function Lab() {
       setTesting(false);
     }
   }
-  function choose(kind: string) { router.push({ pathname: '/debug-choice', params: { kind } }); }
   function startSimulatedAttendance() {
-    dispatch({ type: 'start-rollcall', attendanceStartAt: new Date().toISOString(), code: demoCode.length === 4 ? demoCode : DEMO_CODE });
-    router.push('/attendance');
+    startSimulation({ method, outcome, code });
+    router.dismissTo('/');
   }
   if (!data.developerMode) return <DetailScreen title="调试设置"><Note>请先在关于页开启开发者模式。</Note></DetailScreen>;
   return <DetailScreen title="调试设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>外观</Text>
     <RowGroup>
-      <SettingRow haptic icon="card-outline" title="账号卡片" value={accountCardStyles[state.accountCardStyle]} onPress={() => choose('account-card')} />
-      <SettingRow haptic icon={courseStyleIcon} title="课程样式" value={courseStyles[state.courseStyle]} onPress={() => router.push('/course-styles')} />
-      <SettingRow haptic icon={listStyleIcon} title="作业样式" value={listStyles[state.listStyle]} onPress={() => router.push('/list-styles')} />
-      <SettingRow haptic icon={conflictStyleIcon} title="冲突课程样式" last value={conflictStyles[state.conflictStyle]} onPress={() => router.push('/conflict-styles')} />
+      <SettingRow haptic icon="card-outline" title="账号卡片" value={accountCardStyles[data.accountCardStyle]} onPress={() => router.push('/debug-choice')} />
+      <SettingRow haptic icon={courseStyleIcon} title="课程样式" value={courseStyles[data.courseStyle]} onPress={() => router.push('/course-styles')} />
+      <SettingRow haptic icon={listStyleIcon} title="作业样式" value={listStyles[data.listStyle]} onPress={() => router.push('/list-styles')} />
+      <SettingRow haptic icon={conflictStyleIcon} title="冲突课程样式" last value={conflictStyles[data.conflictStyle]} onPress={() => router.push('/conflict-styles')} />
     </RowGroup>
     <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
     <RowGroup>
@@ -47,22 +48,14 @@ export default function Lab() {
       <SettingRow haptic icon="calendar-outline" title="发起考试提醒" disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('exam')} />
       <SettingRow haptic icon="time-outline" title="发起课前提醒" last disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('class')} />
     </RowGroup>
-    {!real && <>
-      <Text accessibilityRole="header" style={s.sectionTitle}>模拟活动</Text>
-      <Text style={s.small}>模拟签到码</Text>
-      <TextInput value={demoCode} onChangeText={value => setDemoCode(cleanCode(value))} accessibilityLabel="模拟签到码"
-        inputMode="numeric" keyboardType="number-pad" maxLength={4} placeholder="0000" selectionColor="#8c7c9b"
-        style={{ minHeight: 51, borderRadius: 19, backgroundColor: '#eee7f4', color: '#343434', textAlign: 'center', fontSize: 20, letterSpacing: 7 }} />
-      <RowGroup>
-        <SettingRow haptic icon="options-outline" title="演示场景" value={scenarios[state.scenario]} onPress={() => choose('scenario')} />
-        <SettingRow haptic icon="scan-outline" title="签到方式" value={methods[state.method]} onPress={() => choose('method')} />
-        <SettingRow haptic icon="checkmark-circle-outline" title="模拟回执" value={outcomes[state.outcome]} last onPress={() => choose('outcome')} />
-      </RowGroup>
-      <Note>仅虚构数据。无网络保留已有数据，其余场景重置演示记录。</Note>
-      <Button haptic label="体验所选签到" disabled={!state.loggedIn || state.load !== 'ready' || state.scenario === 'offline'} onPress={() => {
-        startSimulatedAttendance();
-      }} />
-      <Button secondary label="重置全部演示" onPress={() => { dispatch({ type: 'reset' }); router.dismissTo('/'); }} />
+    <Text accessibilityRole="header" style={s.sectionTitle}>模拟签到</Text>
+    {simulation ? <Button secondary label="结束模拟签到" onPress={() => endSimulation(simulation.id)} /> : <>
+      <Text style={s.small}>签到方式</Text>
+      {(Object.keys(methods) as Method[]).map(key => <Choice key={key} title={methods[key]} selected={method === key} onPress={() => setMethod(key)} />)}
+      {method === 'number' && <TextInput value={code} onChangeText={value => setCode(cleanCode(value))} accessibilityLabel="模拟签到码" inputMode="numeric" maxLength={4} placeholder="四位签到码" style={s.detailBox} />}
+      <Text style={s.small}>模拟回执</Text>
+      {(Object.keys(outcomes) as AttendanceResult[]).map(key => <Choice key={key} title={outcomes[key]} selected={outcome === key} onPress={() => setOutcome(key)} />)}
+      <Button haptic label="发起模拟签到" disabled={method === 'number' && code.length !== 4} onPress={startSimulatedAttendance} />
     </>}
   </DetailScreen>;
 }

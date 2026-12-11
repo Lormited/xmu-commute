@@ -1,4 +1,4 @@
-import type { AttendanceResult, Rollcall } from './demo-data.ts';
+import type { AttendanceResult, Rollcall } from './learning-model.ts';
 
 export type AttendanceReceipt = { result: AttendanceResult; message: string };
 export type CompletedAttendance = Record<string, 'success' | 'ended'>;

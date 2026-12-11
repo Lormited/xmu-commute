@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { useDemo } from '@/demo-context';
+import { useLearning } from '@/learning-context';
 import { examOffsets, type ExamOffset } from '@/exams';
 import { Choice, Note, SheetScreen } from '@/ui';
 
 const labels = { 15: '15 分钟', 30: '30 分钟', 60: '1 小时', 1440: '1 天' };
 
 export default function ExamReminderSettings() {
-  const { data, setSettings } = useDemo();
+  const { data, setSettings } = useLearning();
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<ExamOffset[] | null>(null);
   async function save(offsets: ExamOffset[]) {

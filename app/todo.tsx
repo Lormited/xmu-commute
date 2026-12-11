@@ -2,8 +2,7 @@ import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Directory } from 'expo-file-system';
 import { useLocalSearchParams } from 'expo-router';
-import { useDemo } from '@/demo-context';
-import { fullTodoDeadline, todoFixtures } from '@/demo-data';
+import { useLearning } from '@/learning-context';
 import { downloadableHomeworkUpload, homeworkText, todoDetail, type HomeworkUpload } from '@/learning';
 import { schoolLearning } from '@/school-reminder-device';
 import { DetailScreen, Icon, Note, c, s } from '@/ui';
@@ -16,13 +15,11 @@ function attachmentSize(bytes: number) {
 
 export default function TodoDetail() {
   const { id, accountId } = useLocalSearchParams<{ id: string; accountId?: string }>();
-  const { state, real, data } = useDemo();
+  const { data } = useLearning();
   const [downloading, setDownloading] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState('');
-  const schoolTodo = real ? todoDetail(data, id, accountId) : undefined;
-  const demoTodo = real ? undefined : todoFixtures(state.longText).find(item => item.id === id);
-  const todo = real ? schoolTodo : demoTodo && { ...demoTodo, deadline: fullTodoDeadline(demoTodo.endTime) };
-  const detail = schoolTodo?.detail;
+  const todo = todoDetail(data, id, accountId);
+  const detail = todo?.detail;
   async function download(upload: HomeworkUpload) {
     setDownloading(true);
     setDownloadMessage('');
@@ -39,7 +36,7 @@ export default function TodoDetail() {
     } catch { setDownloadMessage('附件未保存'); }
     finally { setDownloading(false); }
   }
-  if (!state.loggedIn || !todo) return <DetailScreen title="作业详情"><Note>这项作业当前不可用。</Note></DetailScreen>;
+  if (!data.account || !todo) return <DetailScreen title="作业详情"><Note>这项作业当前不可用。</Note></DetailScreen>;
   return <DetailScreen title="作业详情">
     <Text selectable style={s.title}>{todo.title}</Text><Text selectable style={s.body}>{todo.course}</Text>
     <View style={s.detailBox}>

@@ -11,8 +11,8 @@ import ts from 'typescript';
 import * as examsModule from '../src/exams.ts';
 import * as learningModule from '../src/learning.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
-import * as demoData from '../src/demo-data.ts';
-import * as demoState from '../src/demo-state.ts';
+import * as model from '../src/learning-model.ts';
+import * as gestures from '../src/gestures.ts';
 import * as styleOptions from '../src/style-options.ts';
 import * as debugOptions from '../src/debug-options.ts';
 import * as browserModule from '../src/school-browser.ts';
@@ -56,7 +56,7 @@ const learningFixture = (overrides = {}) => ({
 });
 const cacheEnvelope = (learning, session = null) => {
   const account = learning?.account ?? session?.account;
-  return JSON.stringify({ version: 4, selectedId: account?.lntId ?? null,
+  return JSON.stringify({ version: 5, selectedId: account?.lntId ?? null,
     settings: { ...learningModule.defaultSettings(), refreshSchedule: learning?.refreshSchedule ?? false },
     accounts: account ? [{ account, learning: learning?.account ? learning : null, session }] : [] });
 };
@@ -218,15 +218,22 @@ async function initialize(f) {
   f.schoolBrowser.loaded(page, academicPage);
   await tick();
 }
-test('unsupported top-level cache versions reach the invalid-cache path without deleting the file', async () => {
+test('old cache versions are discarded and the next settings write survives reopening', async () => {
   const learning = learningFixture();
-  for (const data of [learning, { version: 2, activeAccountId: 42, accounts: { 42: learning } }]) {
-    const raw = JSON.stringify(data);
-    const f = fixture(new Map([[cacheName, raw]]));
-    await assert.rejects(f.schoolDevice.load(), { code: 'INVALID_CACHE' });
-    await f.learning.restore();
-    assert.match(f.learning.getSnapshot().message, /本机数据读取失败/);
-    assert.equal(f.files.get(cacheName), raw);
+  const oldAccount = JSON.parse(cacheEnvelope(learning));
+  oldAccount.settings.reminders = true;
+  for (const data of [learning, { version: 2 }, { version: 3 }, { ...oldAccount, version: 4 }]) {
+    const f = fixture(new Map([[cacheName, JSON.stringify(data)], ['school-reminders-42.json', '{}']]));
+    const loaded = await f.schoolDevice.load();
+    assert.deepEqual(Array.from(loaded.accounts), []);
+    assert.equal(loaded.selected, null);
+    assert.equal(loaded.learning, null);
+    assert.deepEqual(loaded.settings, learningModule.defaultSettings());
+    assert.equal(f.files.has('school-reminders-42.json'), false);
+    await f.schoolDevice.saveSettings({ showWeekends: true });
+    const reopened = await fixture(f.files).schoolDevice.load();
+    assert.equal(reopened.settings.showWeekends, true);
+    assert.equal(reopened.account, null);
     assert.deepEqual(f.calls, []);
   }
 });
@@ -242,23 +249,6 @@ test('current learning data loads without an authenticated school session or net
   assert.equal(f.learning.getSnapshot().authenticated, false);
   assert.ok(f.learning.getSnapshot().account);
   assert.equal(await f.learning.refresh(), false);
-  assert.deepEqual(f.calls, []);
-});
-
-test('v3 cache upgrade removes obsolete and unowned reminder files', async () => {
-  const files = new Map([[cacheName, JSON.stringify({ version: 3 })],
-    ['school-reminders.json', '{}'], ['school-reminders.tmp', '{}'], ['school-reminders-42.json', '{}'], ['unrelated.json', '{}']]);
-  const f = fixture(files);
-  assert.equal(await f.learning.restore(), true);
-  assert.equal(f.learning.getSnapshot().account, null);
-  assert.equal(files.has('school-reminders.json'), false);
-  assert.equal(files.has('school-reminders.tmp'), false);
-  assert.equal(await f.learning.setSettings({ showWeekends: true }), true);
-  const reopened = fixture(files);
-  assert.equal(await reopened.learning.restore(), true);
-  assert.equal(reopened.learning.getSnapshot().showWeekends, true);
-  assert.equal(files.has('school-reminders-42.json'), false);
-  assert.equal(files.has('unrelated.json'), true);
   assert.deepEqual(f.calls, []);
 });
 
@@ -283,7 +273,7 @@ test('a current learning cache keeps its data and gains a durable session on man
   assert.deepEqual([...files.keys()], ['school-learning.json']);
 });
 
-test('pre-login preferences round-trip in a v4 envelope without an account', async () => {
+test('pre-login preferences round-trip in the current envelope without an account', async () => {
   const f = fixture();
   const preferences = { version: 1, refreshSchedule: true };
   await f.schoolDevice.saveSettings({ refreshSchedule: true });
@@ -292,6 +282,18 @@ test('pre-login preferences round-trip in a v4 envelope without an account', asy
   assert.equal(loaded.learning, null);
   assert.equal(loaded.settings.refreshSchedule, true);
   assert.equal(loaded.account, null);
+});
+
+test('current cache with incomplete settings reports a storage failure and preserves the file', async () => {
+  const data = JSON.parse(cacheEnvelope(learningFixture()));
+  delete data.settings.examReminders;
+  const raw = JSON.stringify(data);
+  const f = fixture(new Map([[cacheName, raw]]));
+  assert.equal(await f.learning.restore(), false);
+  assert.equal(f.learning.getSnapshot().metadataRestoreFailed, true);
+  assert.equal(await f.learning.setSettings({ reminders: true }), false);
+  assert.equal(f.files.get(cacheName), raw);
+  assert.deepEqual(f.calls, []);
 });
 
 test('global settings persist through the device when the selected learning cache is damaged', async () => {
@@ -338,7 +340,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(f.learning.getSnapshot().todos[0]?.title, '第二账号待办');
   const history = f.learning.getSnapshot().history;
   assert.deepEqual(Array.from(history, item => item.status), ['on_sick_leave', 'on_call_leave_early']);
-  assert.deepEqual(Array.from(history, item => demoData.historyLabel(historyView(item).status)), ['未知', '未知']);
+  assert.deepEqual(Array.from(history, item => model.historyLabel(historyView(item).status)), ['未知', '未知']);
   assert.deepEqual(selectedEntry(f).learning.history.map(item => item.status), ['on_sick_leave', 'on_call_leave_early']);
   const saved = f.files.get(cacheName);
   const cancelled = f.learning.login(); await tick(); f.schoolBrowser.cancel();
@@ -363,6 +365,8 @@ test('two authorized accounts keep independent caches and sessions across switch
   choices[0].props.onPress();
   assert.equal(app.find(app.accountsPage(true, 'logout'), props => props?.label === '确定').props.disabled, false);
 
+  app.find(app.lab(), props => props?.label === '发起模拟签到').props.onPress(); app.render();
+  assert.ok(app.attendanceEntry('模拟签到'));
   app.todoClock.now = Date.parse('2026-11-17T10:30:00+08:00');
   app.render();
   assert.equal(app.today().props.title, '11月16日 · 星期一');
@@ -376,6 +380,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(f.learning.getSnapshot().todos[0].title, todo.title);
   assert.equal(f.learning.getSnapshot().history.length, 0);
   app.render();
+  assert.equal(app.attendanceEntry('模拟签到'), undefined, 'switching accounts clears the previous account’s simulation');
   const home = app.today();
   assert.equal(home.props.title, '11月17日 · 星期二');
   const carousel = app.find(home, props => props?.horizontal);
@@ -398,7 +403,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(reopened.learning.getSnapshot().account.lntId, 43);
   assert.deepEqual(Array.from(reopened.learning.getSnapshot().accounts, item => item.lntId), [43]);
   assert.equal(await reopened.learning.selectAccount(43), true);
-  assert.deepEqual(Array.from(reopened.learning.getSnapshot().history, item => demoData.historyLabel(historyView(item).status)), ['未知', '未知']);
+  assert.deepEqual(Array.from(reopened.learning.getSnapshot().history, item => model.historyLabel(historyView(item).status)), ['未知', '未知']);
   assert.equal(await reopened.learning.logout(), true);
   const final = fixture(f.files); await final.learning.restore();
   assert.equal(final.learning.getSnapshot().accounts.length, 0);
@@ -1309,7 +1314,7 @@ test('failed file replacement keeps the old cache and removes temporary data', a
 });
 test('the profile cleanup clears an invalid cache and enables official login', async () => {
   const f = fixture(new Map([[cacheName, '{invalid-json'], ['school-reminders-42.json', '{}'], ['school-reminders-43.tmp', '{}'],
-    ['school-reminders.json', '{}'], ['school-reminders.tmp', '{}'], ['unrelated.json', '{}']])), app = pages(f);
+    ['unrelated.json', '{}']])), app = pages(f);
   await f.learning.restore();
   const context = app.render();
   assert.equal(context.data.authenticated, false);
@@ -1365,7 +1370,7 @@ test('authentication, cookie snapshot or cache storage failure preserves cached 
     const failed = app.render();
     assert.equal(failed.data.authenticated, false);
     assert.equal(failed.data.account?.lntId ?? null, cached ? recoveryAccount.lntId : null);
-    assert.equal(failed.state.loggedIn, cached, 'cached content stays visible without granting a new session');
+
     assert.deepEqual(failed.data.todos, cached ? [todo] : []);
     assert.equal(f.files.get('school-learning.json'), cached ? saved : undefined);
     if (phase !== 'token') assert.equal(failed.data.message, '登录状态保存失败，请重新登录');
@@ -1717,11 +1722,12 @@ test('cancellation drains late login results; unreadable-cache cleanup survives 
   }
 });
 // Execute the Provider and page callbacks with native rendering/effects replaced.
-function pages(f, previewMode = false, development = true, remindersEnabled = null, platform = "android") {
+function pages(f, { development = true, reminders = null } = {}) {
+  const loadPage = (path, mocks, globals) => loadModule(path, mocks, { __DEV__: development, ...globals });
   let context, cursor = 0, pulses = 0, stateUpdates = 0;
   let effectIndex = 0;
   const providerEffects = [];
-  let preview = demoState.demoReducer(demoState.initialState(), { type: 'scenario', scenario: 'signed-out' });
+
   const slots = [], navigations = [], focusEffects = [], effects = [];
   const todayEffects = [], todayFocusEffects = [], settingsFocusEffects = [], scheduleFocusEffects = [];
   const derivations = { timetable: 0, history: 0 };
@@ -1739,7 +1745,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     static now() { return todoClock.now; }
   }
   const react = { ...React, useEffect: effect => effects.push(effect), useMemo: factory => factory(), useCallback: callback => callback,
-    useReducer: () => [preview, event => { preview = demoState.demoReducer(preview, event); }],
+
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     useRef: value => slots[cursor++] ??= { current: value },
     useState(value) {
@@ -1754,11 +1760,11 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   const native = { Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { addEventListener(_event, listener) {
     todoClock.listeners.add(listener);
     return { remove() { todoClock.listeners.delete(listener); } };
-  } }, Platform: { OS: platform }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
+  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400, height: f.windowHeight ?? 800 }) };
-  const provider = loadModule('../src/demo-context.tsx', {
-    react: { ...react, useMemo: memo, useCallback: (callback, deps) => memo(() => callback, deps), useEffect(effect, deps) {
+  const learningContext = loadPage('../src/learning-context.tsx', {
+    react: { ...react, useContext: () => context, useMemo: memo, useCallback: (callback, deps) => memo(() => callback, deps), useEffect(effect, deps) {
       const index = effectIndex++, previous = providerEffects[index];
       if (!previous || deps.some((value, position) => !Object.is(value, previous.deps[position]))) {
         const entry = { deps, cleanup: null };
@@ -1769,12 +1775,12 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
           return entry.cleanup;
         });
       }
-    } }, 'react-native': native, './demo-state': demoState, './demo-data': demoData,
-    './schedule': schedule, './learning': learningViews, './school-device': f, './exam-notifications': { syncExamReminders: async () => true },
-    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: remindersEnabled !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
-      stopSchoolReminders: async () => {}, syncSchoolReminders: remindersEnabled?.sync ?? (async () => remindersEnabled),
+    } }, 'react-native': native, './learning-model': model,
+    './schedule': schedule, './learning': learningViews,
+    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: reminders !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
+      syncSchoolReminders: reminders?.sync ?? (async () => reminders),
       refreshAttendanceNotices: f.refreshAttendanceNotices ?? (async () => {}),
-      setSchoolReminders: remindersEnabled?.set },
+      setSchoolReminders: reminders?.set },
   }, { Date: TodoDate,
     setTimeout(callback, delay) {
       const timer = { delay, callback() { todoClock.timers.delete(timer); callback(); } };
@@ -1782,12 +1788,11 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
       return timer;
     },
     clearTimeout(timer) { todoClock.timers.delete(timer); },
-    __DEV__: development, process: { env: { EXPO_PUBLIC_PREVIEW: previewMode ? '1' : undefined } } });
-  const demo = { useDemo: () => context };
+  });
   let scrollConfig, drag, nativeScroll, holdSpring = false;
   const shared = value => ({ get: () => value, set: next => { if (next?.pendingSpring !== true) value = next; } });
-  const pageScroll = loadModule('../src/page-scroll.tsx', {
-    react: { ...react, useContext: () => scrollConfig }, 'react-native': native, './demo-context': demo, './demo-data': demoData,
+  const pageScroll = loadPage('../src/page-scroll.tsx', {
+    react: { ...react, useContext: () => scrollConfig }, 'react-native': native, './learning-context': learningContext, './gestures': gestures,
     'react-native-reanimated': { __esModule: true, default: { View: 'View', ScrollView: 'ScrollView' },
       Easing: { bezier: () => null }, useSharedValue: shared, useAnimatedScrollHandler: handlers => { nativeScroll = handlers; return handlers; },
       useAnimatedStyle: factory => factory(), withSpring: value => holdSpring ? { pendingSpring: true } : value, withTiming: value => value },
@@ -1797,14 +1802,14 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
   });
   const router = Object.fromEntries(['push', 'back', 'navigate', 'replace', 'dismissTo'].map(name => [name, value => navigations.push([name, value])]));
-  const haptics = loadModule('../src/haptics.ts', { 'react-native': native, 'expo-haptics': {
+  const haptics = loadPage('../src/haptics.ts', { 'react-native': native, 'expo-haptics': {
     AndroidHaptics: { Virtual_Key: 'virtual-key' },
     performAndroidHapticsAsync: async type => { assert.equal(type, 'virtual-key'); pulses++; },
     ImpactFeedbackStyle: { Light: 'light' }, impactAsync: async () => assert.fail('Android must use the system virtual-key pulse'),
   } });
-  const pressGuard = loadModule('../src/press-guard.ts', { react, './demo-data': demoData, './haptics': haptics });
-  const ui = loadModule('../src/ui.tsx', {
-    react, 'react-native': native, './demo-context': demo, 'expo-router': { router },
+  const pressGuard = loadPage('../src/press-guard.ts', { react, './gestures': gestures, './haptics': haptics });
+  const ui = loadPage('../src/ui.tsx', {
+    react, 'react-native': native, './learning-context': learningContext, 'expo-router': { router },
     'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView', ScrollView: 'AnimatedScrollView' },
       useSharedValue: shared, useAnimatedStyle: factory => factory(), cancelAnimation() {}, withTiming: value => value,
       withRepeat: value => value, Easing: { linear: value => value } },
@@ -1812,9 +1817,9 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }, './press-guard': pressGuard,
     './page-scroll': pageScroll, './status-motion': {}, './haptics': haptics,
   });
-  const todayCard = loadModule('../src/today-course-card.tsx', { 'react-native': native, './demo-context': demo, './demo-data': demoData, './ui': ui });
-  const pageMocks = { react, 'react-native': native, 'expo-router': { router, useFocusEffect: callback => focusEffects.push(callback) }, '@/demo-context': demo,
-    '@/demo-state': demoState, '@/demo-data': demoData, '@/schedule': schedule, '@/ui': ui,
+  const todayCard = loadPage('../src/today-course-card.tsx', { 'react-native': native, './learning-context': learningContext, './learning-model': model, './ui': ui });
+  const pageMocks = { react, 'react-native': native, 'expo-router': { router, useFocusEffect: callback => focusEffects.push(callback) }, '@/learning-context': learningContext,
+    '@/learning-model': model, '@/schedule': schedule, '@/ui': ui,
     '@/today-course-card': todayCard, '@/learning': learningModule };
   function memo(factory, deps) {
     const index = cursor++, slot = slots[index];
@@ -1823,7 +1828,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     }
     return slots[index].value;
   }
-  const today = loadModule('../app/(tabs)/index.tsx', { ...pageMocks,
+  const today = loadPage('../app/(tabs)/index.tsx', { ...pageMocks,
     react: { ...react, useMemo: memo, useCallback: (callback, deps) => memo(() => callback, deps),
       useEffect: (effect, deps) => memo(() => todayEffects.push(effect), deps) },
     'expo-router': { router, useFocusEffect: callback => todayFocusEffects.push(callback) },
@@ -1834,37 +1839,38 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     todayEffects.splice(0).forEach(effect => effect());
     return page;
   }
-  const profilePage = loadModule('../app/(tabs)/profile.tsx', pageMocks);
+  const profilePage = loadPage('../app/(tabs)/profile.tsx', pageMocks);
   function renderProfile() { cursor = 120; return profilePage.default(); }
-  const labPage = loadModule('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/debug-options': debugOptions, '@/style-options': styleOptions,
+  const labPage = loadPage('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/debug-options': debugOptions, '@/style-options': styleOptions,
     '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' } });
-  const aboutPage = loadModule('../app/about.tsx', { ...pageMocks, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
-  const historyPage = loadModule('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
+  const aboutPage = loadPage('../app/about.tsx', { ...pageMocks, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
+  const historyPage = loadPage('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   let accountsFocused = true, accountsMode;
-  const accountsPage = loadModule('../app/accounts.tsx', { ...pageMocks, 'expo-router': { router, useNavigation: () => ({ isFocused: () => accountsFocused }), useLocalSearchParams: () => ({ mode: accountsMode }) } });
-  const classSettings = loadModule('../src/class-reminder-settings.tsx', { react, 'react-native': native,
-    './demo-context': demo, './haptics': haptics, './school-reminder-device': { syncClassReminders: async () => true }, './ui': ui });
-  const settingsPage = loadModule('../app/settings.tsx', { ...pageMocks,
+  const accountsPage = loadPage('../app/accounts.tsx', { ...pageMocks, 'expo-router': { router, useNavigation: () => ({ isFocused: () => accountsFocused }), useLocalSearchParams: () => ({ mode: accountsMode }) } });
+  const classSettings = loadPage('../src/class-reminder-settings.tsx', { react, 'react-native': native,
+    './learning-context': learningContext, './haptics': haptics, './school-reminder-device': { syncClassReminders: async () => true }, './ui': ui });
+  const settingsPage = loadPage('../app/settings.tsx', { ...pageMocks,
     'expo-router': { router, useFocusEffect: callback => settingsFocusEffects.push(callback) },
     '@/haptics': haptics, '@/class-reminder-settings': classSettings,
     '@/school-reminder-device': { isBatteryOptimizationExempt: () => f.batteryExempt === true },
   });
-  const examsPage = loadModule('../app/exams.tsx', pageMocks);
-  const learningMocks = { 'react-native': native, 'expo-router': { router }, './demo-context': demo,
-    './demo-data': demoData, './ui': ui };
-  const courseList = loadModule('../src/course-list.tsx', learningMocks);
-  const learningPage = loadModule('../src/learning-screen.tsx', { ...learningMocks,
-    './course-list': courseList, './style-options': styleOptions, './swipe-pages': { SwipePages: 'SwipePages' } });
+  const examsPage = loadPage('../app/exams.tsx', pageMocks);
+  const learningMocks = { react, 'react-native': native, 'expo-router': { router }, './learning-context': learningContext,
+    './learning-model': model, './ui': ui };
+  const courseList = loadPage('../src/course-list.tsx', learningMocks);
+  const learningPage = loadPage('../src/learning-screen.tsx', { ...learningMocks,
+    './course-list': courseList, './swipe-pages': { SwipePages: 'SwipePages' } });
+  function renderLearning() { cursor = 180; return learningPage.LearningScreen(); }
   const params = { id: '3' };
-  const courseDetail = loadModule('../app/course.tsx', { ...pageMocks,
+  const courseDetail = loadPage('../app/course.tsx', { ...pageMocks,
     'expo-router': { router, useLocalSearchParams: () => params } });
-  const todoDetails = loadModule('../app/todo.tsx', { ...pageMocks, react, 'expo-file-system': { Directory: { pickDirectoryAsync: async () => f.todoDirectory } }, '@/school-reminder-device': { schoolLearning: f.learning }, '@/learning': learningModule,
+  const todoDetails = loadPage('../app/todo.tsx', { ...pageMocks, react, 'expo-file-system': { Directory: { pickDirectoryAsync: async () => f.todoDirectory } }, '@/school-reminder-device': { schoolLearning: f.learning }, '@/learning': learningModule,
     'expo-router': { useLocalSearchParams: () => params } });
-  const schedulePage = loadModule('../app/(tabs)/schedule.tsx', { ...pageMocks, react,
+  const schedulePage = loadPage('../app/(tabs)/schedule.tsx', { ...pageMocks, react,
     'expo-router': { router, useFocusEffect: callback => scheduleFocusEffects.push(callback) }, '@/style-options': styleOptions, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   function renderSchedule() { scheduleFocusEffects.length = 0; return schedulePage.default(); }
-  const conflictsPage = loadModule('../app/conflicts.tsx', { ...pageMocks, 'expo-router': { router, useLocalSearchParams: () => params } });
+  const conflictsPage = loadPage('../app/conflicts.tsx', { ...pageMocks, 'expo-router': { router, useLocalSearchParams: () => params } });
   function expand(node) {
     if (!React.isValidElement(node)) return node;
     if (typeof node.type === 'function' && !Object.values(ui).includes(node.type)) return expand(node.type(node.props));
@@ -1879,7 +1885,7 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   }
   function screen(page) {
     const root = page === 'today' ? renderToday() : page === 'schedule' ? renderSchedule()
-      : page === 'learning' ? learningPage.LearningScreen() : renderProfile();
+      : page === 'learning' ? renderLearning() : renderProfile();
     const screen = root.type(root.props);
     return screen.type(screen.props);
   }
@@ -1906,19 +1912,19 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     },
     runStartupEffects: () => effects.splice(0).map(effect => effect()),
     pullToRefresh(page, distance, canceled) { return this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
-    learningPage: () => learningPage.LearningScreen(),
+    learningPage: renderLearning,
     settings() { cursor = 100; settingsFocusEffects.length = 0; return settingsPage.default(); },
     focusSettings() { const cleanups = settingsFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     examsPage: () => examsPage.default(),
     profile: renderProfile,
     tabBar(navigateToTab, defaultPrevented = false) {
       const Tabs = Object.assign(() => null, { Screen: 'Screen' });
-      const layout = loadModule('../app/(tabs)/_layout.tsx', { ...pageMocks, 'expo-router': { Tabs }, '@/haptics': haptics,
+      const layout = loadPage('../app/(tabs)/_layout.tsx', { ...pageMocks, 'expo-router': { Tabs }, '@/haptics': haptics,
         'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) } }).default();
       return layout.props.tabBar({ state: { index: 0, routes: ['index', 'schedule', 'learning', 'profile'].map(name => ({ name, key: name })) },
         emitter: { emit: () => ({ defaultPrevented }) }, navigateToTab });
     },
-    stylePage: name => loadModule(`../app/${name}-styles.tsx`, { ...pageMocks,
+    stylePage: name => loadPage(`../app/${name}-styles.tsx`, { ...pageMocks,
       '@/style-options': styleOptions, '@/course-list': courseList }).default(),
     lab() { cursor = 160; return labPage.default(); },
     courseList: (preview = false) => courseList.CourseList({ preview }),
@@ -1929,9 +1935,9 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
     focusSchedule() { const cleanups = scheduleFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     weekGrid: week => { const page = renderSchedule(); const pager = find(page, props => typeof props?.children === 'function'); return expand(pager.props.children(week)); },
     conflicts: (session, week) => { Object.assign(params, { session, week }); return conflictsPage.default(); },
-    render() { cursor = 0; effectIndex = 0; context = provider.DemoProvider({ children: null }).props.value; return context; },
+    render() { cursor = 0; effectIndex = 0; context = learningContext.LearningProvider({ children: null }).props.value; return context; },
     loginButton(page) {
-      if (context.real && context.data.account) {
+      if (context.data.account) {
         const name = page === 'lnt' ? 'learning' : page === 'jw' ? 'schedule' : page;
         const notice = find(screen(name), (_, node) => node.type === ui.SchoolLoginNotice);
         return notice?.type(notice.props);
@@ -1947,9 +1953,9 @@ function pages(f, previewMode = false, development = true, remindersEnabled = nu
   };
 }
 
-test('home content navigation, settings switches and valid pulls each vibrate once', () => {
-  const app = pages(fixture(), true);
-  app.render().dispatch({ type: 'scenario', scenario: 'normal' });
+test('home content navigation, settings switches and valid pulls each vibrate once', async () => {
+  const f = await boundFixture(); await f.learning.restore();
+  const app = pages(f, { reminders: { set: enabled => f.learning.setSettings({ reminders: enabled }) } });
   app.render();
   for (const action of ['全部课表', '查看全部']) {
     const section = app.find(app.today(), props => props?.action === action);
@@ -1978,9 +1984,9 @@ test('home content navigation, settings switches and valid pulls each vibrate on
   }
 });
 
-test('only the current pull at the top can refresh and vibrate before the previous spring settles', () => {
-  const app = pages(fixture(), true);
-  app.render().dispatch({ type: 'scenario', scenario: 'normal' }); app.render();
+test('only the current pull at the top can refresh and vibrate before the previous spring settles', async () => {
+  const f = await boundFixture(); await f.learning.restore();
+  const app = pages(f); app.render();
   const tree = app.pageTree(app.today());
   const config = app.find(tree, props => props?.value?.pull && props.value.rotation).props.value;
   app.pull(config, 200, true, { springPending: true });
@@ -2026,7 +2032,7 @@ test('history empty-day view all navigates with exactly one pulse', async () => 
   await f.learning.restore();
   const yesterday = new Date(Date.now() - 86_400_000);
   f.handler = async url => /\/course\/3\/student\/42\/rollcalls/.test(url) ? response(url, { rollcalls: [
-    { rollcall_id: 11, rollcall_time: demoData.historyDate(yesterday) + 'T04:00:00Z', title: 'Previous class', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true },
+    { rollcall_id: 11, rollcall_time: model.historyDate(yesterday) + 'T04:00:00Z', title: 'Previous class', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true },
   ] }) : undefined;
   assert.equal(await f.learning.refreshHistory(), true);
   const app = pages(f); app.render();
@@ -2109,7 +2115,7 @@ test('cached home without a school session does not accept pull feedback', async
   const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture())]]));
   await f.learning.restore();
   const app = pages(f), context = app.render();
-  assert.equal(context.state.loggedIn, true);
+  assert.equal(context.data.account?.lntId, recoveryAccount.lntId);
   assert.equal(context.data.authenticated, false);
   for (const page of ['today', 'schedule', 'learning', 'profile']) assert.equal(app.pullToRefresh(page), false);
   const scroll = app.find(app.pageTree(app.historyPage()), props => props?.value?.refresh).props.value;
@@ -2119,40 +2125,32 @@ test('cached home without a school session does not accept pull feedback', async
   assert.deepEqual(f.calls, []);
 });
 
-test('account sheets fit content and keep scrolling bounded for different account counts and windows', () => {
-  for (const platform of ['android', 'web']) {
-    const f = fixture(), app = pages(f, true, true, null, platform);
-    app.render();
-    for (const loggedIn of [false, true]) {
-      if (loggedIn) {
-        app.render().dispatch({ type: 'login' });
-        app.render();
-      }
-      for (const mode of [undefined, 'logout']) {
-        const sheet = app.accountsPage(true, mode);
-        assert.equal(sheet.props.height, 'auto');
-        assert.equal(!!app.find(sheet, props => props?.title === '林同学'), loggedIn);
-        const tree = sheet.type(sheet.props);
-        const panel = app.find(tree, props => props?.accessibilityViewIsModal);
-        assert.equal(panel.props.style.height, undefined);
-        assert.equal(panel.props.style.maxHeight, 620);
-        const scroll = app.find(panel, (_, node) => node.type === 'AnimatedScrollView');
-        assert.equal(scroll.props.style.flexGrow, 0);
-        assert.equal(scroll.props.style.flexShrink, 1);
-        assert.ok(app.find(scroll, props => props?.label === (mode === 'logout' ? '确定' : '新增账号')));
-        if (platform === 'android') {
-          assert.equal(tree.props.style.height, undefined);
-          assert.equal(tree.props.style.paddingBottom, 8);
-        }
-      }
+test('account sheets fit content and keep scrolling bounded for different account counts and windows', async () => {
+  for (const loggedIn of [false, true]) {
+    const f = loggedIn ? await boundFixture() : fixture(); await f.learning.restore();
+    const app = pages(f); app.render();
+    for (const mode of [undefined, 'logout']) {
+      const sheet = app.accountsPage(true, mode);
+      assert.equal(sheet.props.height, 'auto');
+      assert.equal(!!app.find(sheet, props => props?.title === recoveryAccount.name), loggedIn);
+      const tree = sheet.type(sheet.props);
+      const panel = app.find(tree, props => props?.accessibilityViewIsModal);
+      assert.equal(panel.props.style.height, undefined);
+      assert.equal(panel.props.style.maxHeight, 620);
+      const scroll = app.find(panel, (_, node) => node.type === 'AnimatedScrollView');
+      assert.equal(scroll.props.style.flexGrow, 0);
+      assert.equal(scroll.props.style.flexShrink, 1);
+      assert.ok(app.find(scroll, props => props?.label === (mode === 'logout' ? '确定' : '新增账号')));
+      assert.equal(tree.props.style.height, undefined);
+      assert.equal(tree.props.style.paddingBottom, 8);
     }
     f.windowHeight = 500;
     const sheet = app.accountsPage();
     const shortPanel = app.find(sheet.type(sheet.props), props => props?.accessibilityViewIsModal);
-    assert.equal(shortPanel.props.style.maxHeight, platform === 'web' ? 440 : 492);
+    assert.equal(shortPanel.props.style.maxHeight, 492);
     const fixedPanel = app.find(sheet.type({ ...sheet.props, height: 380 }), props => props?.accessibilityViewIsModal);
     assert.equal(fixedPanel.props.style.height, 380);
-    assert.equal(fixedPanel.props.style.maxHeight, platform === 'web' ? '88%' : undefined);
+    assert.equal(fixedPanel.props.style.maxHeight, undefined);
   }
 });
 
@@ -2163,7 +2161,7 @@ test('notification settings show background permission guidance until the batter
   f.refreshAttendanceNotices = async () => { attendanceChecks++; };
   f.openApplicationSettings = () => { opened++; };
   f.syncExamReminders = f.syncClassReminders = async () => { syncs++; return true; };
-  const app = pages(f, false, true, { set: enabled => f.learning.setSettings({ reminders: enabled }) });
+  const app = pages(f, { reminders: { set: enabled => f.learning.setSettings({ reminders: enabled }) } });
   app.render(); app.runStartupEffects(); await tick(); app.render(); app.runStartupEffects();
   const setting = () => app.find(app.settings(), props => props?.title === '签到提醒').props.trailing;
   const details = () => app.find(app.settings(), props => props?.action === '打开系统设置');
@@ -2221,34 +2219,16 @@ test('notification settings show background permission guidance until the batter
   assert.equal(reopened.find(reopened.settings(), props => props?.action === '打开系统设置'), undefined);
 });
 
-test('notification preview keeps the instructions without a system settings action', () => {
-  for (const platform of ['android', 'web']) {
-    const f = fixture(); f.batteryExempt = true;
-    const app = pages(f, true, true, null, platform);
-    app.render().dispatch({ type: 'list-style', value: 'group' });
-    app.render();
-    const detail = app.find(app.settings(), props => typeof props?.children === 'string' && props.children.includes('允许自启动'));
-    assert.ok(detail);
-    assert.match(detail.props.children, /省电策略设为无限制/);
-    assert.equal(detail.props.action, undefined);
-    assert.equal(detail.props.onPress, undefined);
-    const reminder = app.find(app.settings(), props => props?.title === '签到提醒');
-    reminder.props.trailing.props.onValueChange(true);
-    const rows = React.Children.toArray(app.settings().props.children);
-    assert.ok(app.find(rows[3], props => props?.label === '允许（演示）'));
-    assert.equal(rows[4].props.children, '通用');
-  }
-});
 
 test('the reminder toggle owns its sync without a second Provider effect', async () => {
   const f = fixture();
   await f.learning.restore();
   let syncs = 0;
   const sync = async () => { syncs++; return true; };
-  const app = pages(f, false, true, { sync, set: async enabled => {
+  const app = pages(f, { reminders: { sync, set: async enabled => {
     if (!await f.learning.setSettings({ reminders: enabled })) return false;
     return sync();
-  } });
+  } } });
   const context = app.render(); app.runStartupEffects(); await tick();
   assert.equal(syncs, 1);
   assert.equal(await context.changeSchoolReminders(true), true);
@@ -2257,27 +2237,13 @@ test('the reminder toggle owns its sync without a second Provider effect', async
   assert.equal(f.learning.getSnapshot().reminders, true);
 });
 
-test('course cards and bottom-tab changes vibrate once; style choices retain their original feedback', () => {
-  const app = pages(fixture(), true);
-  app.render().dispatch({ type: 'scenario', scenario: 'normal' });
-  app.render();
-  for (const [tree, label, params] of [
-    [app.today(), '查看设计思维与方法课程详情，未发起签到', { id: 'design' }],
-    [app.courseList(), '查看课程：设计思维与方法', { id: 'design' }],
-  ]) {
-    const card = app.find(tree, props => props?.label === label);
-    const before = app.pulses;
-    card.type(card.props).props.onPress();
-    assert.equal(app.pulses, before + 1, label);
-    assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/course', params }]);
-  }
-  const math = JSON.stringify(app.courseDetail('math'));
-  assert.match(math, /2026-2027学年 第1学期/);
-  assert.match(JSON.stringify(app.todoDetail('reading')), /2026年10月27日 18:00/);
-  assert.match(math, /周三 08:00 — 09:40/);
-  assert.match(math, /周五 10:10 — 11:50/);
-  assert.match(math, /1-18单周/);
-  assert.equal(JSON.stringify(app.courseDetail('math', 'math-wed', 9)), math);
+test('course cards and bottom-tab changes vibrate once; style choices retain their original feedback', async () => {
+  const f = await boundFixture(); await f.learning.restore();
+  const app = pages(f); app.render();
+  const card = app.find(app.courseList(), props => props?.label === '查看课程：学校课程');
+  card.type(card.props).props.onPress();
+  assert.equal(app.pulses, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/course', params: { id: '3' } }]);
   const tabs = [];
   const bar = app.tabBar(key => tabs.push(key));
   for (const label of ['今日', '课表', '学习', '我的']) {
@@ -2294,7 +2260,7 @@ test('course cards and bottom-tab changes vibrate once; style choices retain the
   assert.equal(app.pulses, before);
   assert.deepEqual(tabs, ['schedule', 'learning', 'profile']);
   for (const [page, title, field, value] of [
-    ['course', '留白列表', 'courseStyle', 'list'],
+    ['course', '双列卡片', 'courseStyle', 'grid'],
     ['conflict', '重叠', 'conflictStyle', 'stack'],
     ['list', '独立浅底', 'listStyle', 'soft'],
   ]) {
@@ -2302,7 +2268,8 @@ test('course cards and bottom-tab changes vibrate once; style choices retain the
     const tap = choice.type(choice.props);
     tap.type(tap.props).props.onPress();
     assert.equal(app.pulses, before, title);
-    assert.equal(app.render().state[field], value);
+    await tick();
+    assert.equal(app.render().data[field], value);
   }
 });
 
@@ -2312,7 +2279,7 @@ test('every login button opens the WebView directly; cancellation stays on the c
     const cancelled = app.loginButton(page).props.onPress(); await tick();
     assert.equal(f.schoolBrowser.getSnapshot().kind, 'authorize');
     f.schoolBrowser.cancel(); assert.equal(await cancelled, false);
-    assert.equal(app.render().state.loggedIn, false);
+    assert.equal(app.render().data.account, null);
     assert.deepEqual(app.navigations, []);
     if (failure === 'save') f.beforeMove = () => { f.failMove = f.cacheMoves.length > 0; };
     else f.handler = async url => url.includes('/' + failure) ? response(url, {}, 503) : undefined;
@@ -2320,7 +2287,7 @@ test('every login button opens the WebView directly; cancellation stays on the c
     await authorize(f); await initialize(f);
     if (failure === 'save') {
       assert.equal(await login, false);
-      assert.equal(app.render().state.loggedIn, false);
+      assert.equal(app.render().data.account, null);
       f.beforeMove = null; f.failMove = false;
       const retry = app.loginButton(page).props.onPress();
       await authorize(f); await initialize(f);
@@ -2329,7 +2296,7 @@ test('every login button opens the WebView directly; cancellation stays on the c
     }
     assert.equal(await login, true);
     const failed = app.render();
-    assert.equal(failed.state.loggedIn, true, 'authentication is visible before the first saved business batch');
+
     assert.deepEqual({ ...failed.data.account }, recoveryAccount); assert.equal(failed.data.authenticated, true);
     assert.equal(app.loginButton('profile'), undefined);
     assert.equal(f.schoolBrowser.getSnapshot(), null);
@@ -2339,21 +2306,12 @@ test('every login button opens the WebView directly; cancellation stays on the c
     assert.equal(app.render().data.account.studentNumber, '001234');
     assert.equal(f.calls.filter(call => call.url.includes('/api/login')).length, 1, 'refresh does not authenticate again');
     assert.deepEqual(app.navigations, page === 'today' ? [] : [['dismissTo', '/']]);
-    assert.equal(await f.learning.logout(), true); assert.equal(app.render().state.loggedIn, false);
+    assert.equal(await f.learning.logout(), true); assert.equal(app.render().data.account, null);
   }
   assert.equal(existsSync(new URL('../app/login.tsx', import.meta.url)), false);
   assert.doesNotMatch(readFileSync(new URL('../app/_layout.tsx', import.meta.url), 'utf8'), /name="login"/);
 });
 
-test('direct preview login restores demo data without school requests or route changes', async () => {
-  const f = fixture(), app = pages(f, true);
-  assert.equal(app.render().state.loggedIn, false);
-  assert.equal(await app.loginButton('profile').props.onPress(), true);
-  assert.equal(app.render().state.loggedIn, true);
-  assert.equal(f.schoolBrowser.getSnapshot(), null);
-  assert.equal(f.calls.length, 0); assert.deepEqual(app.navigations, []);
-  assert.equal(f.cookieLoads, 0, 'preview login never imports the native cookie library');
-});
 
 test('the real homepage refresh renders separate school activities and opens each exact id without fixture course lookup', async () => {
   const f = await boundFixture(learningFixture({ todos: [] })), app = pages(f);
@@ -2365,7 +2323,7 @@ test('the real homepage refresh renders separate school activities and opens eac
   ] }) : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   app.refreshButton().props.onPress(); await tick();
   const context = app.render();
-  assert.equal(context.state.load, 'ready');
+  assert.equal(context.data.rollcalls.length, 3);
   for (const [title, id] of [['学校数字码活动', '81'], ['学校二维码活动', '82'], ['学校定位活动', '83']]) {
     const entry = app.attendanceEntry(title); assert.ok(entry);
     entry.props.onPress();
@@ -2589,7 +2547,7 @@ test('learning tabs use independent school collections, preserve switching, and 
     const segments = app.find(page, props => props?.labels?.[0] === '作业');
     segments.props.onChange(1);
     context = app.render(); page = app.learningPage();
-    assert.equal(context.state.learningPage, 1);
+
     assert.doesNotMatch(JSON.stringify(page), /测试学期|第 \d+ 周/);
     let pager = app.find(page, props => typeof props?.children === 'function');
     assert.equal(pager.props.index, 1);
@@ -2601,10 +2559,10 @@ test('learning tabs use independent school collections, preserve switching, and 
     assert.equal(context.todos.length, hasCourses ? 0 : 1);
     assert.equal(React.Children.toArray(app.courseList().props.children).length, hasCourses ? 1 : 0);
     if (hasCourses) {
-      assert.equal(context.state.courseStyle, 'list');
+      assert.equal(context.data.courseStyle, 'list');
       for (const value of ['grid', 'list']) {
-        context.dispatch({ type: 'course-style', value }); await tick(); context = app.render();
-        assert.equal(context.state.courseStyle, value);
+        await context.setSettings({ courseStyle: value }); context = app.render();
+        assert.equal(context.data.courseStyle, value);
         const list = app.courseList();
         assert.equal(!!app.find(list, props => props?.name === 'book-outline'), value === 'list');
         assert.match(JSON.stringify(list), /学校课程/);
@@ -2613,15 +2571,15 @@ test('learning tabs use independent school collections, preserve switching, and 
         app.find(list, props => props?.label === '查看课程：学校课程').props.onPress();
         assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/course', params: { id: '3' } }]);
       }
-      assert.equal(React.Children.toArray(app.courseList(true).props.children).length, 2, 'style preview retains its fixtures');
+      assert.equal(React.Children.toArray(app.courseList(true).props.children).length, 1, 'style preview uses the saved course');
       const details = JSON.stringify(app.courseDetail('3'));
       assert.match(details, /学校课程/); assert.match(details, /2026-2027学年 第1学期/);
       assert.match(details, /上课时间/); assert.match(details, /暂无本学期排课/);
       assert.doesNotMatch(details, /海韵|测试学期|教学班代码|001-A|授课周/);
       assert.match(JSON.stringify(app.courseDetail('unknown')), /当前课程不可用/);
     }
-    pager.props.onChange(0); context = app.render();
-    assert.equal(context.state.learningPage, 0, 'the pager callback and segment callback keep one selection');
+    pager.props.onChange(0);
+    assert.equal(app.find(app.learningPage(), props => props?.labels?.[0] === '作业').props.index, 0, 'the pager callback and segment callback keep one selection');
     await f.learning.logout(); app.render();
     page = app.learningPage(); pager = app.find(page, props => typeof props?.children === 'function');
     const loggedOut = pager.props.children(1);
@@ -2660,10 +2618,10 @@ test('school timetable reaches today, selected weeks and conflict details throug
   app.todoClock.now = morning;
   await authorize(f); await initialize(f); assert.equal(await login, true);
   let context = app.render();
-  assert.equal(context.state.load, 'empty');
+  assert.equal(context.todos.length, 0);
   assert.equal(context.timetable.currentWeek, 8);
-  assert.equal(context.state.week, 8);
-  assert.equal(context.state.showWeekends, false);
+  assert.equal(context.week, 8);
+  assert.equal(context.data.showWeekends, false);
   assert.equal(context.timetable.sessionsForWeek(8).length, 3);
   assert.match(JSON.stringify(app.courseList()), /张老师/);
   assert.doesNotMatch(JSON.stringify(app.courseList()), /001-A|教学班代码/);
@@ -2675,7 +2633,9 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.ok(card, 'today displays school lessons even when there are no todos');
   const schoolBlock = app.find(today, props => props?.resource === 'jw' && props?.emptyTitle);
   assert.equal(schoolBlock.type(schoolBlock.props).props.title, undefined, 'the resource gate exposes school lessons');
-  card.props.onPress();
+  const pulses = app.pulses;
+  card.type(card.props).props.onPress();
+  assert.equal(app.pulses, pulses + 1);
   const route = app.navigations.at(-1)[1];
   assert.equal(route.pathname, '/course');
   const details = JSON.stringify(app.courseDetail(route.params.id, route.params.session, route.params.week));
@@ -2697,7 +2657,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.ok(wednesday); wednesday.props.onPress();
   const scheduleRoute = app.navigations.at(-1)[1];
   assert.equal(JSON.stringify(app.courseDetail(scheduleRoute.params.id, scheduleRoute.params.session, scheduleRoute.params.week)), details);
-  context.dispatch({ type: 'weekends', enabled: true }); context = app.render();
+  await context.setSettings({ showWeekends: true }); context = app.render();
   const grid = app.weekGrid(8);
   const overlap = app.find(grid, props => props?.label?.includes('2门课程重叠'));
   assert.ok(overlap); overlap.props.onPress();
@@ -2713,7 +2673,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const pagerFor = page => app.find(page, props => typeof props?.children === 'function');
   assert.equal(app.schedulePage().props.headerAction, false);
   pagerFor(app.schedulePage()).props.onChange(9); context = app.render();
-  assert.equal(context.state.week, 9);
+  assert.equal(context.week, 9);
   assert.deepEqual(context.timetable.sessionsForWeek(9), []);
   assert.equal(JSON.stringify(app.courseDetail('3', undefined, 9)), details);
   const emptyGrid = app.weekGrid(9); assert.match(JSON.stringify(emptyGrid), /08:00/);
@@ -2721,7 +2681,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const returnButton = app.schedulePage().props.headerAction;
   assert.equal(returnButton.props.label, '回到当前周');
   returnButton.props.onPress(); context = app.render();
-  assert.equal(context.state.week, 8);
+  assert.equal(context.week, 8);
   assert.equal(pagerFor(app.schedulePage()).props.index, 8);
   assert.equal(app.schedulePage().props.headerAction, false);
   pagerFor(app.schedulePage()).props.onChange(7); context = app.render();
@@ -2736,9 +2696,9 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.equal(app.todoClock.listeners.size, listenerCount + 1);
   context = app.render();
   assert.strictEqual(context.timetable, previousTimetable);
-  assert.equal(context.state.week, 7, 'returning to the tab preserves a manually selected week');
+  assert.equal(context.week, 7, 'returning to the tab preserves a manually selected week');
   app.schedulePage().props.headerAction.props.onPress(); context = app.render();
-  assert.equal(context.state.week, 9, 'returning to the current week uses the actual date even without refresh');
+  assert.equal(context.week, 9, 'returning to the current week uses the actual date even without refresh');
   assert.equal(app.schedulePage().props.headerAction, false);
   assert.ok(app.find(app.weekGrid(9), props => props?.accessibilityLabel === '今天，周一，11月23日'));
   app.todoClock.now += 7 * 86_400_000;
@@ -2747,7 +2707,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.equal(app.stateUpdates, updates + 1, 'foreground return updates the calendar date before the next render');
   context = app.render();
   assert.strictEqual(context.timetable, previousTimetable);
-  assert.equal(context.state.week, 10, 'foreground return follows the school calendar after clearing manual selection');
+  assert.equal(context.week, 10, 'foreground return follows the school calendar after clearing manual selection');
   assert.equal(app.schedulePage().props.headerAction, false);
   assert.strictEqual(context.todayDate, previousToday);
   assert.equal(f.calls.length, requestCount, 'calendar changes do not refresh school data');
@@ -2756,7 +2716,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.equal(await f.learning.refresh(), true);
   context = app.render();
   assert.equal(context.timetable.currentWeek, 10);
-  assert.equal(context.state.week, 10);
+  assert.equal(context.week, 10);
 });
 
 test('course list details retain the original fields and linked teacher outside the selected week', async () => {
@@ -2800,8 +2760,8 @@ test('history page entry, toolbar and pull context refresh history independently
   const now = new Date();
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   f.handler = async url => url.includes('/rollcalls') ? response(url, { rollcalls: [
-    { rollcall_id: 11, rollcall_time: demoData.historyDate(now) + 'T04:00:00Z', title: '本日课堂', student_status: 'on_call', status: 'on_call_fine', student_status_detail: '学校确认', is_number: true },
-    { rollcall_id: 12, rollcall_time: demoData.historyDate(yesterday) + 'T04:00:00Z', title: '昨日课堂', student_status: 'absent', status: 'absent', student_status_detail: null, type: 'qr_rollcall' },
+    { rollcall_id: 11, rollcall_time: model.historyDate(now) + 'T04:00:00Z', title: '本日课堂', student_status: 'on_call', status: 'on_call_fine', student_status_detail: '学校确认', is_number: true },
+    { rollcall_id: 12, rollcall_time: model.historyDate(yesterday) + 'T04:00:00Z', title: '昨日课堂', student_status: 'absent', status: 'absent', student_status_detail: null, type: 'qr_rollcall' },
     { rollcall_id: 13, rollcall_time: '2026-11-09T00:17:00Z', title: '2026-11-09 08:17 课堂签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true },
     { rollcall_id: 14, rollcall_time: '2026-09-09T00:07:00Z', title: '零点课堂', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true },
     { rollcall_id: 15, rollcall_time: '2026-11-09T01:17:00Z', title: '2026-11-09 23:59 课堂签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true },
@@ -2953,34 +2913,10 @@ test('a late history result cannot clear or replace the request after switching 
   assert.equal(app.render().historySyncResult, 'success');
 });
 
-test('preview history uses the existing simulated refresh and feedback without school requests', async () => {
-  const f = fixture();
-  const app = pages(f, true);
-  await app.render().login();
-  app.render();
-  const tree = app.pageTree(app.historyPage());
-  const button = app.find(tree, props => props?.label === '同步所有学习数据');
-  assert.ok(button);
-  const refreshAndComplete = action => {
-    action();
-    assert.equal(app.render().refreshing, true);
-    app.runStartupEffects();
-    assert.equal(app.todoClock.timer.delay, 850);
-    app.todoClock.timer.callback();
-    assert.equal(app.render().syncResult, 'success');
-    app.runStartupEffects();
-    assert.equal(app.todoClock.timer.delay, 1000);
-    app.todoClock.timer.callback();
-    assert.equal(app.render().syncResult, null);
-  };
-  refreshAndComplete(button.props.onPress);
-  const scroll = app.find(tree, props => props?.value?.refresh);
-  refreshAndComplete(() => app.pull(scroll.props.value));
-  assert.equal(f.calls.length, 0);
-});
 
 test('settings share the lavender switch colors, reminder icons and the minutes baseline', async () => {
-  const app = pages(fixture(), true);
+  const f = fixture(); await f.learning.restore();
+  const app = pages(f);
   await app.render().setSettings({ examReminders: true, classReminders: true, classReminderMinutes: 25 });
   app.render();
   const page = app.settings();
@@ -3006,27 +2942,16 @@ test('settings share the lavender switch colors, reminder icons and the minutes 
   assert.equal(input.props.style[0].lineHeight, unit.props.style.lineHeight);
 });
 
-test('settings timetable switch controls the real saved preference and preview stays local', async () => {
-  for (const preview of [false, true]) {
-    const raw = cacheEnvelope({ version: 1, refreshSchedule: false });
-    const f = fixture(preview ? undefined : new Map([[cacheName, raw]]));
-    if (!preview) await f.learning.restore();
-    const app = pages(f, preview); app.render();
-    const setting = () => app.find(app.settings(), props => props?.title === '刷新课表')?.props.trailing;
-    assert.ok(setting(), 'settings exposes the timetable refresh switch');
-    assert.equal(setting().props.value, false);
-    setting().props.onValueChange(true); await tick();
-    assert.equal(app.render().state.refreshSchedule, true);
-    assert.equal(setting().props.value, true);
-    if (preview) {
-      assert.equal(f.files.size, 0);
-      assert.equal(f.calls.length, 0);
-    } else {
-      assert.deepEqual(envelope(f), JSON.parse(cacheEnvelope({ refreshSchedule: true })));
-      const reopened = fixture(f.files); await reopened.learning.restore();
-      assert.equal(pages(reopened).render().state.refreshSchedule, true);
-    }
-  }
+test('settings timetable switch persists across reopening', async () => {
+  const f = fixture(); await f.learning.restore();
+  const app = pages(f); app.render();
+  const setting = () => app.find(app.settings(), props => props?.title === '刷新课表').props.trailing;
+  assert.equal(setting().props.value, false);
+  setting().props.onValueChange(true); await tick(); app.render();
+  assert.equal(setting().props.value, true);
+  assert.deepEqual(envelope(f), JSON.parse(cacheEnvelope({ refreshSchedule: true })));
+  const reopened = fixture(f.files); await reopened.learning.restore();
+  assert.equal(pages(reopened).render().data.refreshSchedule, true);
 });
 
 test('the settings page writes the global automatic update preference before reopening', async () => {
@@ -3038,16 +2963,6 @@ test('the settings page writes the global automatic update preference before reo
   assert.equal(setting().automatic, false);
   const reopened = fixture(f.files); await reopened.learning.restore();
   assert.equal(reopened.learning.getSnapshot().autoCheckUpdates, false);
-  for (const platform of ['web', 'android']) {
-    const previewFixture = fixture();
-    const preview = pages(previewFixture, true, true, null, platform); preview.render();
-    const previewSetting = () => preview.find(preview.about(), props => typeof props?.onAutomaticChange === 'function').props;
-    assert.equal(previewSetting().preview, true);
-    assert.equal(previewSetting().automatic, true);
-    previewSetting().onAutomaticChange(false); await tick(); preview.render();
-    assert.equal(previewSetting().automatic, false);
-    assert.equal(previewFixture.files.size, 0);
-  }
 });
 
 
@@ -3100,15 +3015,16 @@ test('provider startup shows cache and refreshes once using the restored setting
   for (const [enabled, reminders] of [[false, null], [true, false], [true, true]]) {
     const learning = learningFixture({ account: { ...recoveryAccount, name: '缓存账号' }, refreshSchedule: enabled,
       rollcalls: [{ id: '81', courseId: '3', method: 'number', title: '旧签到', time: '' }] });
-    const f = await boundFixture(learning), gate = deferred(), app = pages(f, false, true, reminders);
+    const f = await boundFixture(learning), gate = deferred(), app = pages(f, { reminders });
     f.handler = async url => { if (url.includes('/my-courses')) { await gate.promise; return response(url, { courses: [{ ...course, name: '启动刷新课程' }], pages: 1, total: 1 }); } };
     app.render(); app.runStartupEffects(); await tick();
     const cached = app.render();
+    gate.resolve();
+    assert.equal(await f.learning.refresh(), true);
     assert.equal(cached.data.account.name, recoveryAccount.name);
     assert.equal(cached.data.todosAt, 1000);
     assert.equal(cached.refreshing, true);
     assert.deepEqual(cached.data.rollcalls.map(item => item.id), ['81']);
-    gate.resolve(); assert.equal(await f.learning.refresh(), true);
     assert.equal(app.render().data.courses[0].name, '启动刷新课程');
     assert.deepEqual(app.render().data.rollcalls, []);
     assert.deepEqual(f.calls.map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, ...(enabled ? timetablePaths : [])].sort());
@@ -3178,16 +3094,51 @@ test('developer mode is unlocked from About and persists globally after closing 
   assert.ok(next.find(next.about(), props => props?.title === '调试设置'));
 });
 
-test('release debug settings show appearance and local reminder tests without mock attendance controls', async () => {
+for (const development of [true, false]) {
+  test((development ? 'debug' : 'release') + ' About switch clears the local attendance card and preserves school data', async () => {
+    const rollcall = { id: '81', courseId: '3', method: 'number', title: '学校签到', time: '' };
+    const f = await boundFixture(learningFixture({ rollcalls: [rollcall] }));
+    await f.learning.restore();
+    const app = pages(f, { development });
+    app.render();
+    const labEntry = () => app.find(app.about(), props => props?.title === '调试设置');
+    const start = () => app.find(app.lab(), props => props?.label === '发起模拟签到');
+    const toggle = () => app.find(app.about(), props => props?.title === '开发者模式').props.trailing;
+    assert.equal(labEntry(), undefined);
+    assert.equal(start(), undefined);
+    app.find(app.about(), props => typeof props?.onUnlock === 'function').props.onUnlock();
+    await tick(); app.render();
+    labEntry().props.onPress();
+    assert.deepEqual(app.navigations.at(-1), ['push', '/lab']);
+    const saved = selectedEntry(f).learning;
+    start().props.onPress(); app.render();
+    assert.deepEqual(app.navigations.at(-1), ['dismissTo', '/']);
+    assert.ok(app.attendanceEntry('模拟签到'));
+    assert.ok(app.attendanceEntry('学校签到'));
+    toggle().props.onValueChange(false); await tick(); app.render();
+    assert.equal(app.attendanceEntry('模拟签到'), undefined);
+    assert.equal(labEntry(), undefined);
+    assert.equal(start(), undefined);
+    toggle().props.onValueChange(true); await tick(); app.render();
+    assert.ok(start());
+    assert.equal(app.attendanceEntry('模拟签到'), undefined);
+    app.attendanceEntry('学校签到').props.onPress();
+    assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/attendance', params: { id: '81' } }]);
+    assert.deepEqual(selectedEntry(f).learning, saved);
+    assert.deepEqual(f.calls, []);
+  });
+}
+
+test('release debug settings expose appearance, reminder tests and local attendance', async () => {
   const f = fixture(), sent = [];
   f.sendTestReminder = async kind => { sent.push(kind); return true; };
-  const app = pages(f, true, false, { sync: async () => true, set: async () => true });
+  const app = pages(f, { development: false, reminders: { sync: async () => true, set: async () => true } });
   await f.learning.restore();
   await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true });
   const context = app.render();
-  assert.equal(context.real, true, 'a release APK cannot switch to mock school data through preview configuration');
-  assert.equal(context.state.loggedIn, false);
-  assert.deepEqual(context.state.rollcalls, []);
+
+  assert.equal(context.data.account, null);
+  assert.deepEqual(context.data.rollcalls, []);
   const lab = app.lab();
   const labRows = React.Children.toArray(lab.props.children);
   assert.equal(labRows[0].props.children, '外观');
@@ -3202,9 +3153,8 @@ test('release debug settings show appearance and local reminder tests without mo
   }
   assert.deepEqual(sent, ['attendance', 'exam', 'class']);
   assert.equal(app.learningPage().props.headerAction, undefined);
-  assert.equal(labRows.length, 4);
   assert.ok(app.find(labRows[3], (_props, node) => node.type === 'VersionUpdateDebugRow'));
-  assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
+  assert.ok(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'));
   assert.equal(app.find(app.settings(), props => props?.title === '调试设置'), undefined);
   assert.equal(app.find(app.about(), props => props?.title === '调试设置').props.icon, 'flask-outline');
   assert.equal(app.find(app.about(), props => props?.title === '开发者模式').props.icon, 'code-slash-outline');
@@ -3222,8 +3172,6 @@ test('release debug settings show appearance and local reminder tests without mo
   assert.ok(logEntry);
   logEntry.props.onPress();
   assert.deepEqual(app.navigations.at(-1), ['push', '/runtime-logs']);
-  assert.equal(app.find(lab, props => props?.title === '签到方式'), undefined);
-  assert.equal(app.find(lab, props => props?.label === '体验所选签到'), undefined);
 });
 
 
@@ -3345,7 +3293,7 @@ test('closing a successful attendance updates the school course selection and hi
   assert.strictEqual(app.render().todayDate, context.todayDate);
   f.handler = async url => url.includes('/api/course/3/student/42/rollcalls') ? response(url, { rollcalls: [{ rollcall_id: 81, rollcall_time: '2026-11-16T09:15:00+08:00', title: '本人签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true }] }) : undefined;
   const requestCount = f.calls.length;
-  app.render().dispatch({ type: 'attendance-dismissed', ids: ['81'] });
+  app.render().attendanceDismissed({ ids: ['81'] });
   assert.equal(f.learning.getSnapshot().refreshing, true);
   assert.equal(await f.learning.refresh(), true);
   const refreshed = app.render();
@@ -3355,7 +3303,7 @@ test('closing a successful attendance updates the school course selection and hi
   assert.equal(scrolls.at(-1).x, 312);
   assert.deepEqual(cards.map(card => card.props.children.props.attendance), ['signed', 'not-started']);
   assert.equal(app.attendanceEntry('测试签到'), undefined);
-  refreshed.dispatch({ type: 'attendance-dismissed', ids: ['81'] }); await tick();
+  refreshed.attendanceDismissed({ ids: ['81'] }); await tick();
   assert.strictEqual(app.render().todayDate, refreshed.todayDate);
   assert.deepEqual(f.calls.slice(requestCount).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, '/api/course/3/student/42/rollcalls'].sort());
 });
@@ -3530,10 +3478,7 @@ test('shared todo dates change only with the ordinary refresh; missing deadlines
   cleanups.forEach(cleanup => { if (typeof cleanup === 'function') cleanup(); });
   assert.equal(app.todoClock.timer, null);
   assert.equal(app.todoClock.listeners.size, 0);
-  const preview = pages(f, true);
-  preview.render(); preview.runStartupEffects();
-  assert.equal(preview.todoClock.timer, null, 'static previews do not start a date clock');
-  assert.equal(preview.todoClock.listeners.size, 0);
+
 });
 
 test('exam read opens the official exam app entry and preserves read-only failure', async () => {
@@ -3715,26 +3660,4 @@ test('real reminder settings report failed scheduling and retry the saved prefer
   assert.equal(await current.setSettings({ classReminderMinutes: 25 }), true);
   assert.deepEqual(Array.from(f.learning.getSnapshot().examOffsets), [15, 30]);
   assert.equal(f.learning.getSnapshot().classReminderMinutes, 25);
-});
-
-test('Web demo reminder preferences are local and retained while switching each reminder off', async () => {
-  const f = fixture();
-  const app = pages(f, true, true, null, 'web');
-  app.render();
-  const read = () => app.render();
-  assert.equal(read().data.examReminders, false);
-  assert.equal(read().data.classReminders, false);
-  await read().changeExamReminders(true);
-  await read().setSettings({ examOffsets: [15, 30], classReminders: true, classReminderMinutes: 25 });
-  await read().changeExamReminders(false);
-  await read().setSettings({ classReminders: false });
-  assert.equal(read().data.examReminders, false);
-  assert.equal(read().data.classReminders, false);
-  await read().changeExamReminders(true);
-  await read().setSettings({ classReminders: true });
-  assert.equal(read().data.examReminders, true);
-  assert.deepEqual(Array.from(read().data.examOffsets), [15, 30]);
-  assert.equal(read().data.classReminders, true);
-  assert.equal(read().data.classReminderMinutes, 25);
-  assert.equal(f.files.has(cacheName), false);
 });

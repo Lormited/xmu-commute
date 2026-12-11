@@ -1,23 +1,22 @@
 import { useState } from 'react';
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
-import { useDemo } from '@/demo-context';
-import { DEMO_STUDENT_ID } from '@/demo-data';
+import { useLearning } from '@/learning-context';
 import { Button, Choice, Note, RowGroup, SettingRow, SheetScreen } from '@/ui';
 
 export default function Accounts() {
-  const { data, state, real, login, logout, selectAccount } = useDemo();
+  const { data, login, logout, selectAccount } = useLearning();
   const { mode } = useLocalSearchParams<{ mode?: string }>();
   const removing = mode === 'logout';
   const navigation = useNavigation();
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
-  const accounts = real ? data.accounts : state.loggedIn ? [{ lntId: 0, name: '林同学', studentNumber: DEMO_STUDENT_ID }] : [];
+  const accounts = data.accounts;
   const selectedIds = selected.filter(id => accounts.some(account => account.lntId === id));
-  const disabled = busy || (real && data.loggingIn);
+  const disabled = busy || (data.loggingIn);
   async function choose(id?: number) {
     if (disabled) return;
     setBusy(true);
-    const ok = id === undefined ? await login() : real ? await selectAccount(id) : true;
+    const ok = id === undefined ? await login() : await selectAccount(id);
     setBusy(false);
     if (ok && navigation.isFocused()) router.dismissTo('/');
   }
@@ -38,10 +37,10 @@ export default function Accounts() {
       <Button label="确定" busy={disabled} disabled={!selectedIds.length} onPress={confirm} />
     </> : <>
       {accounts.length > 0 && <RowGroup>{accounts.map((account, index) =>
-        <SettingRow key={account.lntId} haptic disabled={disabled} icon="person-outline" title={account.name || account.studentNumber} value={!real || account.lntId === data.account?.lntId ? '当前账号' : account.studentNumber} last={index === accounts.length - 1} onPress={() => void choose(account.lntId)} />
+        <SettingRow key={account.lntId} haptic disabled={disabled} icon="person-outline" title={account.name || account.studentNumber} value={account.lntId === data.account?.lntId ? '当前账号' : account.studentNumber} last={index === accounts.length - 1} onPress={() => void choose(account.lntId)} />
       )}</RowGroup>}
       <Button haptic label="新增账号" busy={disabled} onPress={() => choose()} />
     </>}
-    {real && data.message && <Note tone="warning">{data.message}</Note>}
+    {data.message && <Note tone="warning">{data.message}</Note>}
   </SheetScreen>;
 }

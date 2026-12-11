@@ -6,10 +6,11 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
-import * as data from '../src/demo-data.ts';
+import * as data from '../src/learning-model.ts';
 import * as schedule from '../src/schedule.ts';
-import { createLearning, defaultSettings, historyView, todoView } from '../src/learning.ts';
-import { activeRollcalls, canAttend, demoReducer, initialState } from '../src/demo-state.ts';
+import * as debugOptions from '../src/debug-options.ts';
+import * as styleOptions from '../src/style-options.ts';
+import { createLearning, defaultSettings, todayAttendanceStatuses, todoView } from '../src/learning.ts';
 
 const require = createRequire(import.meta.url);
 const source = ts.transpileModule(readFileSync(new URL('../app/attendance.tsx', import.meta.url), 'utf8'), {
@@ -19,7 +20,7 @@ const layoutSource = ts.transpileModule(readFileSync(new URL('../app/_layout.tsx
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-const providerSource = ts.transpileModule(readFileSync(new URL('../src/demo-context.tsx', import.meta.url), 'utf8'), {
+const providerSource = ts.transpileModule(readFileSync(new URL('../src/learning-context.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const bridgeSource = ts.transpileModule(readFileSync(new URL('../src/notification-bridge.tsx', import.meta.url), 'utf8'), {
@@ -53,13 +54,9 @@ runInNewContext(readFileSync(new URL('react-navigation/native-stack/views/Native
 });
 
 // Drive the real screen callbacks; native dismissal is represented separately from requesting back.
-function screen(outcome = 'success', platform = 'android', learning = null, selectedId = null, location = {}, method = 'number', underlyingIds = [], queryReply = async () => '0000', uploadReply = async () => {}, demoMode = false) {
-  let state = demoReducer(demoReducer(demoReducer(initialState(), { type: 'method', method }), { type: 'outcome', outcome }), {
-    type: 'start-rollcall', attendanceStartAt: '2026-12-09T08:30:00.000Z',
-  });
-  const id = selectedId ?? state.rollcalls[0].id;
+function screen(learning, id, { location = {}, underlyingIds = [], queryReply = async () => '0000', uploadReply = async () => {}, demoMode = false } = {}) {
+  let simulationRoute;
   const uploads = [], queries = [];
-  const dispatch = event => { state = demoReducer(state, event); };
   const screenHooks = [], providerHooks = [];
   let hooks = screenHooks, context;
   const timers = new Map();
@@ -82,9 +79,8 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
     ...React,
     useState(value) {
       const slot = hooks[cursor++] ??= { value: typeof value === 'function' ? value() : value };
-      return [slot.value, next => { slot.value = next; }];
+      return [slot.value, next => { slot.value = typeof next === 'function' ? next(slot.value) : next; }];
     },
-    useReducer: () => [state, dispatch],
     useMemo: memo,
     useCallback: (callback, deps) => memo(() => callback, deps),
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
@@ -98,14 +94,13 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
   };
   const provider = {};
   runInNewContext(providerSource, {
-    exports: provider, __DEV__: true, process: { env: { EXPO_PUBLIC_PREVIEW: learning ? undefined : '1' } }, ...clock, require(name) {
+    exports: provider, ...clock, require(name) {
       if (name === 'react') return react;
-      if (name === 'react-native') return { AppState: { addEventListener: () => ({ remove() {} }) }, Platform: { OS: platform }, AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() { } }) } };
-      if (name === './demo-state') return { demoReducer, initialState };
-      if (name === './demo-data') return data;
+      if (name === 'react-native') return { AppState: { addEventListener: () => ({ remove() {} }) }, Platform: { OS: 'android' }, AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() { } }) } };
+      if (name === './learning-model') return data;
       if (name === './schedule') return schedule;
-      if (name === './learning') return { historyView, todoView };
-      if (name === './school-reminder-device') return { schoolLearning: learning ?? createLearning({}), schoolRemindersAvailable: false, syncClassReminders: async () => true, syncExamReminders: async () => true };
+      if (name === './learning') return { todoView };
+      if (name === './school-reminder-device') return { schoolLearning: learning, schoolRemindersAvailable: false, syncClassReminders: async () => true, syncExamReminders: async () => true };
       if (name === './exam-notifications') return { syncExamReminders: async () => true };
       return require(name);
     }
@@ -117,13 +112,12 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
     ...clock,
     require(name) {
       if (name === 'react') return react;
-      if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: platform }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
-      if (name === 'expo-router') return { useLocalSearchParams: () => ({ id, ...(demoMode ? { demo: '1' } : {}) }), useNavigation: () => navigation, useIsFocused: () => focused };
+      if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: 'android' }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
+      if (name === 'expo-router') return { useLocalSearchParams: () => ({ ...(simulationRoute ? { simulationId: simulationRoute } : { id }), ...(demoMode ? { demo: '1' } : {}) }), useNavigation: () => navigation, useIsFocused: () => focused };
       if (name === 'expo-location') return { Accuracy: { High: 4 }, ...location };
       if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ bottom: 0 }) };
-      if (name === '@/demo-context') return { useDemo: () => context };
-      if (name === '@/demo-state') return { canAttend };
-      if (name === '@/demo-data') return data;
+      if (name === '@/learning-context') return { useLearning: () => context };
+      if (name === '@/learning-model') return data;
       if (name === '@/attendance-code') return {
         attendanceCodeQueryErrorText: error => error?.httpStatus === 404 ? '没有找到对应的测试记录' : '签到码服务异常，请稍后重试',
         queryAttendanceCodeTest: async queryId => { queries.push(queryId); return queryReply(queryId); },
@@ -136,9 +130,41 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       return require(name);
     },
   });
+  // Render the actual debug settings and home routes with the same provider as the sheet.
+  const pageHooks = new Map();
+  const navigationLog = [];
+  function page(path) {
+    const pageExports = {};
+    const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
+      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    const push = route => {
+      navigationLog.push(route);
+      if (route.pathname === '/attendance') {
+        simulationRoute = route.params.simulationId;
+        screenHooks.length = 0;
+      }
+    };
+    const dependencies = {
+      react, 'react/jsx-runtime': require('react/jsx-runtime'),
+      'expo-router': { router: { push, dismissTo: push } },
+      'react-native': { Text: 'Text', View: 'View', Switch: 'Switch', TextInput: 'TextInput', useWindowDimensions: () => ({ width: 400 }) },
+      '@/learning-context': { useLearning: () => context }, '@/learning-model': data, '@/learning': { todayAttendanceStatuses },
+      '@/debug-options': debugOptions, '@/style-options': styleOptions, '@/schedule': schedule,
+      '@/haptics': { withLightFeedback: action => action }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' },
+      '@/test-reminders': {}, '@/today-course-card': { TodayCourseCard: 'TodayCourseCard' },
+      '@/ui': new Proxy({ s: {}, c: {}, settingSwitchColors: {} }, { get: (target, key) => target[key] ?? key }),
+    };
+    runInNewContext(code, { exports: pageExports, require: name => dependencies[name] });
+    if (!pageHooks.has(path)) pageHooks.set(path, []);
+    hooks = pageHooks.get(path); cursor = 0; effects = [];
+    const pageTree = pageExports.default();
+    for (const effect of effects) effect();
+    return predicate => find(predicate, pageTree);
+  }
   function render() {
     hooks = providerHooks; cursor = 0; effects = [];
-    context = provider.DemoProvider({ children: null }).props.value;
+    context = provider.LearningProvider({ children: null }).props.value;
     for (const effect of effects) effect();
     hooks = screenHooks; cursor = 0; effects = []; tree = exports.default();
     for (const effect of effects) effect();
@@ -151,16 +177,16 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
       if (match) return match;
     }
   }
-  const routes = [{ key: 'tabs-1', name: '(tabs)' }, ...[...underlyingIds, id].map(routeId => ({ key: 'attendance-' + routeId, name: 'attendance', params: selectedId === null ? undefined : { id: routeId } }))];
+  const routes = [{ key: 'tabs-1', name: '(tabs)' }, ...[...underlyingIds, id].map(routeId => ({ key: 'attendance-' + routeId, name: 'attendance', params: { id: routeId } }))];
   const stackState = { routes, index: routes.length - 1 };
   const layout = {};
   const Stack = Object.assign(() => null, { Screen: 'StackScreen' });
   runInNewContext(layoutSource + '\nexports.navigation = Navigation;', {
     exports: layout, require(name) {
       if (name === 'react') return react;
-      if (name === 'react-native') return { Platform: { OS: platform }, View: 'View' };
+      if (name === 'react-native') return { Platform: { OS: 'android' }, View: 'View' };
       if (name === 'expo-router') return { Stack, useNavigationContainerRef: () => ({ getRootState: () => stackState }) };
-      if (name === '@/demo-context') return { useDemo: () => ({ state: context?.state ?? state, reducedMotion: false, dispatch: event => context.dispatch(event) }) };
+      if (name === '@/learning-context') return { useLearning: () => context ?? { reducedMotion: false } };
       if (name === '@/school-browser-view') return { SchoolBrowserHost: () => null };
       if (name === '@/notification-bridge') return { NotificationBridge: () => null };
       if (name === '@/version-update-view') return { VersionUpdateProvider: ({ children }) => children };
@@ -185,9 +211,10 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
   render();
   return {
     id,
-    get state() { return learning ? context.state : state; },
+    get state() { return context.data; },
     get context() { return context; },
     rerender: render,
+    page, navigationLog,
     async flush() { await new Promise(resolve => setImmediate(resolve)); render(); },
     find,
     get backRequests() { return backRequests; },
@@ -217,79 +244,62 @@ function screen(outcome = 'success', platform = 'android', learning = null, sele
   };
 }
 
-for (const outcome of ['success', 'ended']) {
-  test(outcome + ' keeps the reminder until the result sheet has actually dismissed', () => {
-    const app = screen(outcome);
-    const historyCount = app.state.history.length;
-    app.enter(data.DEMO_CODE);
-    assert.equal(app.pulses, 0, 'input and pending submission preserve existing feedback');
-    app.advance(650);
-    assert.equal(app.pulses, 1, 'a result vibrates once');
-    assert.equal(activeRollcalls(app.state).length, 1, 'result is visible but the sheet has not closed');
-    assert.equal(canAttend(app.state, app.state.rollcalls[0].id), false, 'the retained reminder cannot submit twice');
-    app.transitionEnd(false);
-    assert.equal(activeRollcalls(app.state).length, 1, 'an opening transition cannot consume the result');
-    app.advance(1000);
-    assert.equal(app.backRequests, 1);
-    assert.equal(activeRollcalls(app.state).length, 1, 'requesting back is not the end of the native dismissal');
-    app.dismiss();
-    assert.equal(activeRollcalls(app.state).length, 1, 'React unmount alone is not native animation completion');
-    app.transitionEnd(true);
-    assert.equal(activeRollcalls(app.state).length, 0);
-    assert.equal(app.state.history.length, historyCount + 1);
-    app.transitionEnd(true);
-    assert.equal(app.state.history.length, historyCount + 1, 'repeated cleanup cannot duplicate history');
-    assert.equal(app.pulses, 1, 'render and dismissal do not repeat feedback');
-  });
-}
-
-test('manual closing after success uses the same dismissal boundary', () => {
-  const app = screen();
-  app.enter(data.DEMO_CODE); app.advance(650); app.close();
-  assert.equal(activeRollcalls(app.state).length, 1);
-  app.dismiss();
-  app.transitionEnd(true);
-  assert.equal(activeRollcalls(app.state).length, 0);
-  app.advance(1000);
-  assert.equal(app.backRequests, 1, 'cleanup cancels the delayed navigation');
+test('local number receipt leaves school history, cards and worker untouched', async () => {
+  const { app, answers } = await realScreen();
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
+  let lab = app.page('../app/lab.tsx');
+  lab(node => node.props?.accessibilityLabel === '模拟签到码').props.onChangeText('0206');
+  lab = app.page('../app/lab.tsx');
+  lab(node => node.props?.label === '发起模拟签到').props.onPress();
+  assert.equal(app.navigationLog.at(-1), '/'); app.rerender();
+  const home = app.page('../app/(tabs)/index.tsx');
+  assert.ok(home(node => node.props?.label === '学校返回的活动名称，数字签到，去签到'));
+  home(node => node.props?.label === '模拟签到，数字签到，去签到').props.onPress();
+  assert.equal(app.navigationLog.at(-1).pathname, '/attendance'); app.rerender();
+  assert.equal(app.find(node => node.props?.label === '查询签到码'), undefined);
+  app.enter('9999'); await app.flush();
+  assert.ok(app.find(node => node.props?.children === '签到码不正确'));
+  app.find(node => node.props?.label === '重新签到').props.onPress(); app.rerender();
+  app.enter('0206'); await app.flush();
+  assert.ok(app.find(node => node.props?.children === '签到成功（模拟）'));
+  assert.equal(app.page('../app/(tabs)/index.tsx')(node => node.props?.label === '模拟签到，数字签到，去签到'), undefined);
+  assert.deepEqual(answers, []); assert.deepEqual(app.uploads, []); assert.deepEqual(app.queries, []);
+  assert.equal(app.state.history.length, 0); assert.equal(app.state.rollcalls.length, 2);
 });
 
-test('closing an unfinished submission or a failed result leaves the reminder and history', () => {
-  for (const outcome of ['success', 'failed']) {
-    const app = screen(outcome);
-    const historyCount = app.state.history.length;
-    app.enter(data.DEMO_CODE);
-    if (outcome === 'failed') app.advance(650);
-    assert.equal(app.pulses, outcome === 'failed' ? 1 : 0);
-    app.close(); app.dismiss(); app.transitionEnd(true); app.advance(2000);
-    assert.equal(activeRollcalls(app.state).length, 1);
-    assert.equal(app.state.history.length, historyCount);
-    assert.equal(app.pulses, outcome === 'failed' ? 1 : 0);
+test('debug QR and location simulate permission, receipt and ending on the current home page', async () => {
+  for (const [method, receipt] of [['qr', 'ended'], ['radar', 'failed']]) {
+    const { app, answers } = await realScreen();
+    const lab = () => app.page('../app/lab.tsx');
+    const home = () => app.page('../app/(tabs)/index.tsx');
+    const button = label => node => node.props?.label === label;
+    assert.equal(lab()(button('发起模拟签到')), undefined);
+    await app.context.setSettings({ developerModeUnlocked: true, developerMode: true }); app.rerender();
+    lab()(node => node.props?.title === debugOptions.methods[method]).props.onPress();
+    lab()(node => node.props?.title === debugOptions.outcomes[receipt]).props.onPress();
+    lab()(button('发起模拟签到')).props.onPress(); app.rerender();
+    const card = button('模拟签到，' + data.methodLabel[method] + '，去签到');
+    home()(card).props.onPress(); app.rerender();
+    app.find(button('暂不允许')).props.onPress(); app.rerender();
+    app.find(button('重新允许（模拟）')).props.onPress(); app.rerender();
+    app.find(button(method === 'qr' ? '读取模拟二维码' : '确认模拟位置')).props.onPress(); app.rerender();
+    if (receipt === 'failed') {
+      assert.ok(app.find(node => node.props?.children === '签到失败，请重试'));
+      assert.ok(home()(card)); lab()(button('结束模拟签到')).props.onPress(); app.rerender();
+    } else assert.ok(app.find(node => node.props?.children === '签到已结束'));
+    assert.equal(home()(card), undefined);
+    assert.equal(app.state.history.length, 0); assert.equal(app.state.rollcalls.length, 2);
+    assert.deepEqual(answers, []); assert.deepEqual(app.uploads, []); assert.deepEqual(app.queries, []);
+    lab()(button('发起模拟签到')).props.onPress(); app.rerender();
+    await app.context.setSettings({ developerMode: false }); app.rerender();
+    assert.equal(home()(card), undefined);
+    await app.context.setSettings({ developerMode: true }); app.rerender();
+    assert.equal(home()(card), undefined);
   }
 });
 
-test('Web removes the reminder when its overlay unmounts without a native transition event', () => {
-  const app = screen('success', 'web');
-  app.enter(data.DEMO_CODE); app.advance(650);
-  assert.equal(activeRollcalls(app.state).length, 1);
-  app.close(); app.dismiss();
-  assert.equal(activeRollcalls(app.state).length, 0);
-});
-
-test('provider rerenders preserve submission and the result dismissal boundary', () => {
-  const app = screen();
-  const historyCount = app.state.history.length;
-  app.enter(data.DEMO_CODE); app.rerender(); app.advance(650);
-  assert.equal(canAttend(app.state, app.state.rollcalls[0].id), false, 'refreshing the provider cannot cancel submission');
-  app.rerender();
-  assert.equal(app.state.history.length, historyCount);
-  assert.equal(activeRollcalls(app.state).length, 1);
-  app.close(); app.dismiss(); app.transitionEnd(true);
-  assert.equal(app.state.history.length, historyCount + 1);
-});
-
 test('the number sheet hides the test query until both developer settings are enabled', async () => {
-  const app = screen();
+  const { app } = await realScreen();
   const button = () => app.find(node => node.props?.label === '查询签到码');
   const hint = () => app.find(node => typeof node.props?.children === 'string' && node.props.children.includes('输入四位签到码后自动提交'));
   assert.equal(button(), undefined);
@@ -304,46 +314,11 @@ test('the number sheet hides the test query until both developer settings are en
   assert.ok(app.find(node => node.type === 'TextInput'));
 });
 
-test('the demo query fills four digits one at a time, submits, and uploads only after success', async () => {
-  const app = screen();
-  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
-  assert.equal(app.state.rollcalls.at(-1)?.id, '00001');
-  const queryButton = app.find(node => node.props?.label === '查询签到码');
-  assert.equal(queryButton.props.disabled, false);
-  queryButton.props.onPress();
-  await app.flush();
-  await app.flush();
-  assert.deepEqual(app.queries, ['00001']);
-
-  for (const [length, value] of ['0000'].entries()) {
-    app.advance(120);
-    assert.equal(app.find(node => node.type === 'TextInput').props.value, value.slice(0, length + 1));
-  }
-  assert.deepEqual(app.uploads, [], 'query and fill do not upload before submission');
-  assert.equal(app.timerCount, 1);
-
-  app.advance(2000);
-  assert.equal(app.pulses, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(app.uploads)), [{
-    id: '00001',
-    courseName: '模拟签到',
-    attendanceStartAt: '2026-12-09T08:30:00.000Z',
-  }]);
-});
-
-test('the demo uploads only a successful simulated attendance', () => {
-  for (const outcome of ['success', 'ended', 'failed']) {
-    const app = screen(outcome);
-    app.enter(data.DEMO_CODE);
-    app.advance(650);
-    assert.equal(app.uploads.length, outcome === 'success' ? 1 : 0, outcome);
-  }
-});
-
-test('a missing demo record shows a query error without filling or submitting', async () => {
-  const app = screen('success', 'android', null, null, {}, 'number', [], async () => {
+test('a missing worker record shows a query error without filling or submitting', async () => {
+  const { learning } = await realScreen();
+  const app = screen(learning, '81', { queryReply: async () => {
     throw Object.assign(new Error('HTTP_ERROR'), { code: 'HTTP_ERROR', httpStatus: 404 });
-  });
+  } });
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
   app.find(node => node.props?.label === '查询签到码').props.onPress();
   await app.flush();
@@ -352,18 +327,19 @@ test('a missing demo record shows a query error without filling or submitting', 
   assert.equal(app.pulses, 0);
 });
 
-test('the query button is locked while filling and upload rejection cannot undo simulated success', async () => {
-  const app = screen('success', 'android', null, null, {}, 'number', [], async () => '0000', async () => {
+test('the query button is locked while filling and upload rejection cannot undo the school receipt', async () => {
+  const { learning } = await realScreen();
+  const app = screen(learning, '81', { uploadReply: async () => {
     throw new Error('offline');
-  });
+  } });
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
   const queryButton = app.find(node => node.props?.label === '查询签到码');
   queryButton.props.onPress();
   queryButton.props.onPress();
   await app.flush();
   await app.flush();
-  assert.deepEqual(app.queries, ['00001']);
-  app.advance(2000);
+  assert.deepEqual(app.queries, ['81']);
+  app.advance(2000); await app.flush();
   assert.equal(app.pulses, 1);
   assert.equal(app.uploads.length, 1);
 });
@@ -391,9 +367,7 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
   };
   const learning = createLearning(device);
   assert.equal(await learning.login(), true);
-  const app = demoMode
-    ? screen('success', 'android', learning, selectedId, location, method, [], async () => '0000', async () => {}, true)
-    : screen('success', 'android', learning, selectedId, location, method);
+  const app = screen(learning, selectedId, { location, demoMode });
   await app.flush();
   return { app, learning, answers, device };
 }
@@ -406,9 +380,9 @@ async function notificationScreen(app, learning, id) {
     if (name === 'react-native') return { Platform: { OS: 'android' } };
     if (name === 'expo-router') return { useRootNavigationState: () => ({ key: 'root' }), router: { push: route => {
       app.blur();
-      opened = screen('success', 'android', learning, route.params.id, {}, 'number', [app.id]);
+      opened = screen(learning, route.params.id, { underlyingIds: [app.id] });
     } } };
-    if (name === './demo-context') return { useDemo: () => app.context };
+    if (name === './learning-context') return { useLearning: () => app.context };
     if (name === './school-reminder-device') return { schoolLearning: learning };
     if (name === './runtime-logger') return { logRuntime: () => {} };
     if (name === 'expo-notifications') return { DEFAULT_ACTION_IDENTIFIER: 'default',
@@ -518,7 +492,7 @@ for (const timing of ['before', 'after']) test('native exit settles a refreshed-
 
 test('real number screen submits only at four digits, preserves zeros, shows school feedback and auto-closes after one second', async () => {
   const { app, answers } = await realScreen();
-  assert.equal(app.state.load, 'ready', 'activities remain usable even when the todo list is empty');
+  assert.equal(app.state.todos.length, 0, 'activities remain usable even when the todo list is empty');
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校返回的活动名称'));
   app.enter('0'); app.enter('00'); app.enter('000');
   assert.equal(answers.length, 0);
@@ -534,13 +508,13 @@ test('real number screen submits only at four digits, preserves zeros, shows sch
   assert.equal(uploaded[0].id, '81');
   assert.equal(uploaded[0].courseName, '学校返回的活动名称');
   assert.equal(uploaded[0].attendanceStartAt, '2026-12-09T08:30:00+08:00');
-  assert.equal(activeRollcalls(app.state).length, 2);
-  assert.equal(canAttend(app.state, '81'), false);
+  assert.equal(app.state.rollcalls.length, 2);
+  assert.equal(app.state.pendingAttendance['81'], 'success');
   app.transitionEnd(false); app.advance(999); assert.equal(app.backRequests, 0);
   app.advance(1); assert.equal(app.backRequests, 1);
-  assert.equal(activeRollcalls(app.state).length, 2);
+  assert.equal(app.state.rollcalls.length, 2);
   app.dismiss(); app.transitionEnd(true);
-  assert.deepEqual(activeRollcalls(app.state).map(item => item.id), ['82']);
+  assert.deepEqual(app.state.rollcalls.map(item => item.id), ['82']);
   assert.equal(app.state.history.length, 0, 'real receipts never fabricate demo history');
 });
 
@@ -573,7 +547,7 @@ test('closing an unavailable activity preserves an underlying school receipt', a
   await real.app.flush();
   assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
 
-  const invalid = screen('success', 'android', real.learning, '00001', {}, 'number', ['81'], async () => '0000', async () => {}, true);
+  const invalid = screen(real.learning, '00001', { underlyingIds: ['81'], demoMode: true });
   await invalid.flush();
   invalid.transitionEnd(true);
   assert.equal(real.learning.getSnapshot().pendingAttendance['81'], 'success');
@@ -588,7 +562,7 @@ test('real network errors show an uncertain result; explicit re-entry and manual
   app.enter('0206'); await app.flush();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '未收到有效回执，提交结果未知，请核实本人记录'));
   assert.equal(answers.length, 1, 'an uncertain write is not retried automatically');
-  assert.equal(activeRollcalls(app.state).length, 2);
+  assert.equal(app.state.rollcalls.length, 2);
   app.find(node => node.props?.label === '重新签到').props.onPress(); app.rerender();
   assert.equal(app.find(node => node.type === 'TextInput').props.value, '');
   app.enter('0000'); await app.flush();
@@ -596,7 +570,7 @@ test('real network errors show an uncertain result; explicit re-entry and manual
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
   app.close(); app.dismiss(); app.transitionEnd(true); app.advance(1000);
   assert.equal(app.backRequests, 1);
-  assert.deepEqual(activeRollcalls(app.state).map(item => item.id), ['82']);
+  assert.deepEqual(app.state.rollcalls.map(item => item.id), ['82']);
 });
 
 test('closing a real request before its receipt keeps the write result and prevents late screen navigation', async () => {
@@ -604,7 +578,7 @@ test('closing a real request before its receipt keeps the write result and preve
   const reply = new Promise(done => { resolve = done; });
   const { app, learning } = await realScreen(() => reply);
   app.enter('0206'); app.close(); app.dismiss(); app.transitionEnd(true);
-  assert.equal(activeRollcalls(app.state).length, 2);
+  assert.equal(app.state.rollcalls.length, 2);
   resolve({ result: 'success', message: '延迟学校成功回执' }); await app.flush();
   assert.equal(learning.getSnapshot().attendance['81'], 'success');
   assert.deepEqual(learning.getSnapshot().pendingAttendance, {});
@@ -617,7 +591,7 @@ test('real ended and expired-session feedback use the same sheet without pretend
   ended.app.enter('0206'); await ended.app.flush();
   assert.ok(ended.app.find(node => node.type === 'Text' && node.props.children === '学校提示：活动已结束'));
   ended.app.advance(1000); ended.app.dismiss(); ended.app.transitionEnd(true);
-  assert.deepEqual(activeRollcalls(ended.app.state).map(item => item.id), ['82']);
+  assert.deepEqual(ended.app.state.rollcalls.map(item => item.id), ['82']);
   const expired = await realScreen(async () => { throw Object.assign(Error('private'), { code: 'AUTH_REQUIRED' }); });
   expired.app.enter('0206'); await expired.app.flush();
   assert.ok(expired.app.find(node => node.type === 'SchoolLoginNotice'));
@@ -646,10 +620,10 @@ test('real location obtains foreground permission and current coordinates before
   assert.deepEqual(calls, ['permission', 4]);
   assert.deepEqual(answers, [{ id: '81', position }]);
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
-  assert.equal(activeRollcalls(app.state).length, 2);
+  assert.equal(app.state.rollcalls.length, 2);
   app.advance(1000); assert.equal(app.backRequests, 1);
   app.dismiss(); app.transitionEnd(true);
-  assert.deepEqual(activeRollcalls(app.state).map(item => item.id), ['82']);
+  assert.deepEqual(app.state.rollcalls.map(item => item.id), ['82']);
 });
 
 test('denied location permission and a failed location fix leave a retryable sheet without school writes', async () => {
@@ -665,7 +639,7 @@ test('denied location permission and a failed location fix leave a retryable she
   app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '无法获取当前位置，请确认系统定位已开启后重试'));
   assert.equal(reads, 1); assert.equal(answers.length, 0);
-  assert.equal(activeRollcalls(app.state).length, 2);
+  assert.equal(app.state.rollcalls.length, 2);
 });
 
 test('leaving during permission or location lookup prevents a late location from submitting', async () => {
@@ -682,18 +656,8 @@ test('leaving during permission or location lookup prevents a late location from
     await app.flush();
     assert.equal(answers.length, 0, stage + ' ' + leave);
     assert.equal(reads, stage === 'permission' ? 0 : 1);
-    assert.equal(activeRollcalls(app.state).length, 2);
+    assert.equal(app.state.rollcalls.length, 2);
   }
-});
-
-test('preview location keeps simulated permission, receipt and dismissal usable without calling the device', () => {
-  const app = screen('success', 'android', null, null, {}, 'radar');
-  app.find(node => node.props?.label === '允许定位（模拟）').props.onPress(); app.rerender();
-  app.find(node => node.props?.label === '确认模拟位置').props.onPress(); app.advance(650);
-  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '签到成功（模拟）'));
-  assert.equal(activeRollcalls(app.state).length, 1);
-  app.advance(1000); app.dismiss(); app.transitionEnd(true);
-  assert.equal(activeRollcalls(app.state).length, 0);
 });
 
 test('QR camera result submits once, shows school feedback and removes only its entry after closing', async () => {
@@ -706,9 +670,9 @@ test('QR camera result submits once, shows school feedback and removes only its 
   assert.deepEqual(answers, [{ id: '81', data: '  opaque+/=~!  ' }]);
   await app.flush();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
-  assert.equal(activeRollcalls(app.state).length, 2);
+  assert.equal(app.state.rollcalls.length, 2);
   app.advance(1000); app.dismiss(); app.transitionEnd(true);
-  assert.deepEqual(activeRollcalls(app.state).map(item => item.id), ['82']);
+  assert.deepEqual(app.state.rollcalls.map(item => item.id), ['82']);
 });
 
 test('wrong-activity QR stays retryable and closing rejects late camera callbacks', async () => {
@@ -722,7 +686,7 @@ test('wrong-activity QR stays retryable and closing rejects late camera callback
   app.close(); scan('{"rollcallId":81,"data":"x"}'); await app.flush();
   assert.equal(answers.length, 0);
   app.dismiss(); app.transitionEnd(true);
-  assert.equal(activeRollcalls(app.state).length, 2);
+  assert.equal(app.state.rollcalls.length, 2);
   const blurred = await realScreen(undefined, 'qr');
   const lateScan = blurred.app.find(node => node.type === 'QrAttendance').props.onScan;
   blurred.app.blur(); lateScan('{"rollcallId":81,"data":"x"}'); await blurred.app.flush();
@@ -839,13 +803,13 @@ test('installed native-stack dismissal consumes school receipts for each method 
     else app.find(node => node.props?.label === '获取位置并签到').props.onPress();
     await app.flush();
     assert.equal(app.state.pendingAttendance[id], 'success');
-    assert.ok(activeRollcalls(app.state).some(item => item.id === id), 'keep the card while its successful receipt is open');
+    assert.ok(app.state.rollcalls.some(item => item.id === id), 'keep the card while its successful receipt is open');
     if (close === 'auto') app.advance(1000);
     if (close === 'manual') app.close();
     app.nativeDismiss(close === 'gesture');
     assert.equal(app.state.attendance[id], 'success', [method, close].join(' '));
     assert.deepEqual(Object.keys(app.state.pendingAttendance), []);
-    assert.equal(activeRollcalls(app.state).some(item => item.id === id), false, 'closed successful sheet must not leave an unavailable card');
+    assert.equal(app.state.rollcalls.some(item => item.id === id), false, 'closed successful sheet must not leave an unavailable card');
     app.advance(2000);
     assert.equal(app.backRequests, close === 'auto' || close === 'manual' ? 1 : 0, 'native dismissal cannot schedule a second back');
   }

@@ -8,7 +8,7 @@ let cursor = 0;
 const hooks = [];
 let effects = [];
 let presses = 0;
-let demo = { refresh: () => presses++, state: { loggedIn: true }, data: {}, refreshing: false, syncResult: null, reducedMotion: false };
+let learning = { refresh: () => presses++, data: { account: { lntId: 42 }, authenticated: true }, refreshing: false, syncResult: null, reducedMotion: false };
 const values = [];
 function hook(init) {
   const index = cursor++;
@@ -65,7 +65,7 @@ const dependencies = {
   'react-native': { Platform: { OS: 'android' }, View: 'View', Text: 'Text', StyleSheet: { create: styles => styles } },
   'react-native-reanimated': reanimated,
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
-  './demo-context': { useDemo: () => demo },
+  './learning-context': { useLearning: () => learning },
   './page-scroll': { PageScroll: 'PageScroll', PageScrollContext: context },
   './status-motion': { DrawnCheck: 'DrawnCheck' },
   './haptics': { withLightFeedback: action => action },
@@ -83,7 +83,7 @@ function find(element, predicate) {
   }
 }
 function render(next = {}, passes = 2) {
-  demo = { ...demo, ...next };
+  learning = { ...learning, ...next };
   let tree;
   // A second render reflects any state update scheduled by an effect.
   for (let pass = 0; pass < passes; pass++) {

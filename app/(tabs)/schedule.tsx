@@ -1,49 +1,36 @@
 import { useCallback } from 'react';
-import { AppState, Platform, StyleSheet, Text, View } from 'react-native';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
-import { useDemo } from '@/demo-context';
-import { groupSessions, type Session } from '@/demo-data';
+import { useLearning } from '@/learning-context';
+import { groupSessions, type Session } from '@/learning-model';
 import { Icon, ResourceBlock, Screen, Tap, c, s } from '@/ui';
 
 import { SwipePages } from '@/swipe-pages';
 
 const ROW = 68;
 export default function Schedule() {
-  const { state, dispatch, timetable, real, currentScheduleWeek, syncScheduleDay } = useDemo();
+  const { data, week, selectWeek, timetable, currentScheduleWeek, syncScheduleDay } = useLearning();
   useFocusEffect(useCallback(() => {
-    if (!real) return;
     syncScheduleDay();
     const subscription = AppState.addEventListener('change', status => { if (status === 'active') syncScheduleDay(); });
     return () => subscription.remove();
-  }, [real, syncScheduleDay]));
-  useFocusEffect(useCallback(() => {
-    if (Platform.OS !== 'web') return;
-    function key(event: KeyboardEvent) {
-      const target = event.target as HTMLElement;
-      if (event.altKey || event.ctrlKey || event.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable) return;
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      event.preventDefault();
-      dispatch({ type: 'week', week: state.week + (event.key === 'ArrowRight' ? 1 : -1) });
-    }
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [dispatch, state.week]));
-  return <Screen tab scroll={false} resource="jw" allowRefresh={false} headerGap={6} title={'第 ' + state.week + ' 周'}
-    headerAction={state.loggedIn && state.week !== currentScheduleWeek && <Tap haptic label="回到当前周" onPress={() => dispatch({ type: 'week', week: currentScheduleWeek })} style={[s.iconButton, { backgroundColor: 'transparent' }]}><Icon name="today-outline" size={23} /></Tap>}
-    titleProps={Platform.OS === 'web' ? undefined : {
-    accessibilityRole: 'adjustable', accessibilityLabel: '课表，第' + state.week + '周', accessibilityValue: { min: timetable.minWeek, max: timetable.weeks, now: state.week, text: '第' + state.week + '周' },
+  }, [syncScheduleDay]));
+  return <Screen tab scroll={false} resource="jw" allowRefresh={false} headerGap={6} title={'第 ' + week + ' 周'}
+    headerAction={data.account && week !== currentScheduleWeek && <Tap haptic label="回到当前周" onPress={() => selectWeek(currentScheduleWeek)} style={[s.iconButton, { backgroundColor: 'transparent' }]}><Icon name="today-outline" size={23} /></Tap>}
+    titleProps={{
+    accessibilityRole: 'adjustable', accessibilityLabel: '课表，第' + week + '周', accessibilityValue: { min: timetable.minWeek, max: timetable.weeks, now: week, text: '第' + week + '周' },
     accessibilityActions: [{ name: 'increment', label: '下一周' }, { name: 'decrement', label: '上一周' }],
-    onAccessibilityAction: event => dispatch({ type: 'week', week: state.week + (event.nativeEvent.actionName === 'increment' ? 1 : -1) }),
+    onAccessibilityAction: event => selectWeek(week + (event.nativeEvent.actionName === 'increment' ? 1 : -1)),
   }}>
     <ResourceBlock resource="jw" emptyTitle="本周没有课程" showEmptyState={false}>
-      <SwipePages index={state.week} min={timetable.minWeek} max={timetable.weeks} onChange={week => dispatch({ type: 'week', week })}>{week => <WeekGrid week={week} />}</SwipePages>
+      <SwipePages index={week} min={timetable.minWeek} max={timetable.weeks} onChange={selectWeek}>{week => <WeekGrid week={week} />}</SwipePages>
     </ResourceBlock>
   </Screen>;
 }
 function WeekGrid({ week }: { week: number }) {
-  const { state, timetable, scheduleDay } = useDemo();
+  const { data, timetable, scheduleDay } = useLearning();
   const periods = timetable.periods;
-  const days = timetable.weekDays(week, scheduleDay).slice(0, state.showWeekends ? 7 : 5);
+  const days = timetable.weekDays(week, scheduleDay).slice(0, data.showWeekends ? 7 : 5);
   const groups = groupSessions(timetable.sessionsForWeek(week));
   return <View style={{ marginRight: 8 }}>
         <View style={t.dayHeader}>
@@ -72,7 +59,7 @@ function WeekGrid({ week }: { week: number }) {
                   ? { pathname: '/conflicts', params: { session: first.id, week } }
                   : { pathname: '/course', params: { id: course.id } })}
                 style={{ position: 'absolute', top: group.start * ROW + 3, height: (group.end - group.start) * ROW - 6, left: 2, right: 2 }}>
-                {count > 1 && state.conflictStyle !== 'stack' ? <ConflictCourses sessions={group.sessions} /> : <>
+                {count > 1 && data.conflictStyle !== 'stack' ? <ConflictCourses sessions={group.sessions} /> : <>
                   {group.sessions.slice(1, 3).reverse().map((item, index, layers) => <View key={item.id} pointerEvents="none" style={[t.course, { backgroundColor: timetable.courseFor(item.courseId, item)!.tint, top: (layers.length - index) * 6, left: (layers.length - index) * 5 }]} />)}
                   <View pointerEvents="none" style={[t.course, { backgroundColor: course.tint, right: depth * 5, bottom: depth * 6 }]}>
                     <SessionLabel session={first} />
@@ -85,7 +72,7 @@ function WeekGrid({ week }: { week: number }) {
       </View>;
 }
 function ConflictCourses({ sessions }: { sessions: Session[] }) {
-  const { timetable } = useDemo();
+  const { timetable } = useLearning();
   return <View pointerEvents="none" style={[t.course, t.fold]}>
     {sessions.map((session, index) => {
       const course = timetable.courseFor(session.courseId, session)!;
@@ -96,10 +83,10 @@ function ConflictCourses({ sessions }: { sessions: Session[] }) {
   </View>;
 }
 function SessionLabel({ session, compact = false }: { session: Session; compact?: boolean }) {
-  const { state, timetable } = useDemo();
+  const { data, timetable } = useLearning();
   const course = timetable.courseFor(session.courseId, session)!;
   return <><Text style={[t.courseName, compact && { fontSize: 11, lineHeight: 14 }]} numberOfLines={3}>{course.title}</Text>
-    {!(compact && state.showWeekends) && <Text style={[t.room, compact && { fontSize: 9, lineHeight: 12 }]} numberOfLines={compact ? 1 : 2}>{(session.room ?? course.room).replace('教学楼 ', '').replace('二号楼 ', '2-')}</Text>}</>;
+    {!(compact && data.showWeekends) && <Text style={[t.room, compact && { fontSize: 9, lineHeight: 12 }]} numberOfLines={compact ? 1 : 2}>{(session.room ?? course.room).replace('教学楼 ', '').replace('二号楼 ', '2-')}</Text>}</>;
 }
 const t = StyleSheet.create({
   dayHeader: { flexDirection: 'row', minHeight: 52, alignItems: 'center', marginBottom: 6 },

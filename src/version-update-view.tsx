@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Alert, AppState, Platform, Switch, Text, ToastAndroid, View } from 'react-native';
+import { AppState, Platform, Switch, Text, ToastAndroid, View } from 'react-native';
 import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo';
 import { router, useRootNavigationState } from 'expo-router';
@@ -16,7 +16,7 @@ type UpdateDevice = {
 };
 const device = Platform.OS === 'android' ? requireOptionalNativeModule<UpdateDevice>('VersionUpdate') : null;
 const UpdateContext = createContext<{
-  press: (preview: boolean, unlock: () => void) => void;
+  press: (unlock: () => void) => void;
   simulateRelease: () => void;
   content: UpdateContent | null;
   show: (content: UpdateContent) => void;
@@ -52,16 +52,8 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
   }, [automatic, checks, navigation?.key]);
   useEffect(() => presses.cancel, [presses]);
 
-  function press(preview: boolean, unlock: () => void) {
-    presses.press(() => {
-      if (preview) {
-        const message = '请在正式版检查更新';
-        if (Platform.OS === 'web') globalThis.alert(message);
-        else Alert.alert(message);
-      } else {
-        void checks.manual();
-      }
-    }, unlock);
+  function press(unlock: () => void) {
+    presses.press(() => { void checks.manual(); }, unlock);
   }
   function simulateRelease() {
     // A pending real result must not replace the selected simulation.
@@ -75,14 +67,14 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
   return <UpdateContext.Provider value={{ press, simulateRelease, content, show: setContent }}>{children}</UpdateContext.Provider>;
 }
 
-export function VersionUpdateSettings({ automatic, onAutomaticChange, preview = false, onUnlock }: {
-  automatic?: boolean; onAutomaticChange?: (enabled: boolean) => void; preview?: boolean; onUnlock: () => void;
+export function VersionUpdateSettings({ automatic, onAutomaticChange, onUnlock }: {
+  automatic?: boolean; onAutomaticChange?: (enabled: boolean) => void; onUnlock: () => void;
 }) {
   const update = useContext(UpdateContext);
-  if (!update || (!preview && Platform.OS !== 'android')) return null;
+  if (!update || Platform.OS !== 'android') return null;
   return <>
     {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} {...settingSwitchColors} />} />}
-    <SettingRow haptic icon="information-circle-outline" title="当前版本" value={Constants.expoConfig?.version} onPress={() => update.press(preview, onUnlock)} />
+    <SettingRow haptic icon="information-circle-outline" title="当前版本" value={Constants.expoConfig?.version} onPress={() => update.press(onUnlock)} />
   </>;
 }
 

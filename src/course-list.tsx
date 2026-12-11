@@ -1,17 +1,13 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
-import { useDemo } from './demo-context';
-import { courseFor, courses } from './demo-data';
+import { useLearning } from './learning-context';
 import { Icon, Tap, c, s } from './ui';
 
 export function CourseList({ preview = false }: { preview?: boolean }) {
-  const { state, real, data, timetable } = useDemo();
-  const grid = state.courseStyle === 'grid';
-  const items = real && !preview ? data.courses.map(course => ({ id: String(course.id), title: course.name, subtitle: timetable.courseFor(String(course.id))?.teacher ?? '' }))
-    : (preview ? courses.slice(0, 2) : courses).map(course => {
-      const item = courseFor(course.id, state.longText)!;
-      return { id: item.id, title: item.title, subtitle: item.teacher };
-    });
+  const { data, timetable } = useLearning();
+  const grid = data.courseStyle === 'grid';
+  const courses = preview ? data.courses.slice(0, 2) : data.courses;
+  const items = courses.map(course => ({ id: String(course.id), title: course.name, subtitle: timetable.courseFor(String(course.id))?.teacher ?? '' }));
   return <View style={[{ marginHorizontal: preview ? 0 : 24 }, grid && k.grid]}>{items.map(course => {
     const style = grid ? k.card : k.row;
     const content = <>

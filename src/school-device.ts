@@ -33,7 +33,7 @@ async function clearUnownedReminderData(accounts: Account[] = []) {
   const owners = new Set(accounts.map(account => account.lntId));
   let failed = false;
   for (const file of Paths.document.list()) {
-    const match = /^school-reminders(?:-([1-9]\d*))?\.(?:json|tmp)$/.exec(file.name);
+    const match = /^school-reminders-([1-9]\d*)\.(?:json|tmp)$/.exec(file.name);
     if (!(file instanceof File) || !match || owners.has(Number(match[1]))) continue;
     try { file.delete(); } catch { failed = true; }
   }
@@ -55,7 +55,7 @@ let authenticating: ReturnType<SchoolDevice['authenticate']> | null = null;
 let clearing: Promise<void> | null = null;
 let mustClear = false;
 type BoundSession = { account: Account; jar: CookieJar; recovery?: Promise<void> };
-type CachedLearning = { version: 1; account?: Account };
+type CachedLearning = { version: 1; account: Account };
 type CachedSession = { account: Account; cookies: unknown };
 type SchoolResponse = { url: string; httpStatus: number; contentType: string; text: string; bytes?: Uint8Array; location: string | null; headers: readonly (readonly [string, string])[] };
 const lntOrigin = new URL(LNT_HOME).origin;
@@ -151,7 +151,7 @@ function schoolResult(url: string, response: SchoolResponse, write = false) {
 async function persistSession(session: BoundSession, version: number,
   { signal, beforeCommit, login = false }: { signal?: AbortSignal; beforeCommit?: () => void; login?: boolean } = {}) {
   try {
-    const saved = await persistCache(cache => {
+    return await persistCache(cache => {
       const { account, jar } = session;
       const previous = cache.accounts.find(entry => entry.account.lntId === account.lntId);
       const pending = !previous && cache.pending?.account.lntId === account.lntId ? cache.pending : undefined;
@@ -162,7 +162,6 @@ async function persistSession(session: BoundSession, version: number,
       if (!previous) return { ...cache, pending: entry };
       return { ...cache, pending: undefined, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
     }, version, signal, beforeCommit);
-    return saved;
   } catch (error) {
     check(version, signal);
     if ((error as { code?: string } | null)?.code === 'AUTH_REQUIRED') throw error;
@@ -419,12 +418,11 @@ async function authenticate(version: number) {
   }
 }
 type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null; exams?: ExamCache | null };
-type LocalCache = { version: 4; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[]; pending?: CachedAccount };
-const emptyCache = (): LocalCache => ({ version: 4, selectedId: null, settings: defaultSettings(), accounts: [] });
+type LocalCache = { version: 5; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[]; pending?: CachedAccount };
+const emptyCache = (): LocalCache => ({ version: 5, selectedId: null, settings: defaultSettings(), accounts: [] });
 const selectedEntry = (data: LocalCache) => data.accounts.find(entry => entry.account.lntId === data.selectedId);
 function learningAccount(learning: CachedLearning | null) {
-  if (!learning || !Object.hasOwn(learning, 'account')) return;
-  const { account } = learning;
+  const account = learning?.account;
   if (!validId(account?.lntId) || !validStudentNumber(account.studentNumber)) throw fail('INVALID_CACHE');
   return account;
 }
@@ -434,21 +432,14 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   const contents = await file.text();
   let data;
   try { data = JSON.parse(contents); } catch { throw fail('INVALID_CACHE'); }
-  if (data?.version === 3) {
-    for (const name of ['school-reminders.json', 'school-reminders.tmp']) {
-      const legacy = new File(Paths.document, name);
-      if (legacy.exists) legacy.delete();
-    }
-    return emptyCache();
-  }
-  if (data?.version !== 4 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
+  if (Number.isInteger(data?.version) && data.version >= 1 && data.version < 5) return emptyCache();
+  if (data?.version !== 5 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
   const accounts: CachedAccount[] = data.accounts.map((entry: CachedAccount) => {
     const { account, learning, session } = entry;
     const exams = entry.exams === undefined ? undefined : examCacheFrom(entry.exams);
     if (!validId(account?.lntId) || !validStudentNumber(account.studentNumber) || typeof account.name !== 'string'
-      || (learning !== null && learning?.version !== 1)) throw fail('INVALID_CACHE');
-    const owner = learningAccount(learning);
-    if (owner) assertLntAccount(account, owner);
+      || learning?.version !== 1) throw fail('INVALID_CACHE');
+    assertLntAccount(account, learningAccount(learning));
     try {
       if (session) assertLntAccount(account, session.account);
       return { account, learning, session, exams };
@@ -461,10 +452,7 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
     || typeof pending.account.name !== 'string' || pending.learning !== null || !pending.session
     || accounts.some(entry => entry.account.lntId === pending.account.lntId))) throw fail('INVALID_CACHE');
   if (pending) assertLntAccount(pending.account, pending.session!.account);
-  // Interrupted older logins could leave a session without any learning data.
-  const savedAccounts = accounts.filter(entry => entry.learning !== null);
-  const selectedId = savedAccounts.some(entry => entry.account.lntId === data.selectedId) ? data.selectedId : null;
-  return { version: 4, selectedId, settings: settingsFrom(data.settings), accounts: savedAccounts, pending };
+  return { version: 5, selectedId: data.selectedId, settings: settingsFrom(data.settings), accounts, pending };
 }); }
 function persistCache(update: (previous: LocalCache) => LocalCache, version: number, signal?: AbortSignal, beforeCommit?: () => void) {
   const saved = persistence.then(() => trackRuntime('cache-write', async () => {
@@ -487,11 +475,13 @@ function persistCache(update: (previous: LocalCache) => LocalCache, version: num
   persistence = saved.then(() => {}, () => {});
   return saved;
 }
-function stopSession() {
-  generation++;
+async function stopSession() {
+  const version = ++generation;
   recovering?.abort();
   for (const controller of requests.keys()) controller.abort();
-  return schoolBrowser.close();
+  await Promise.allSettled([schoolBrowser.close(), recovering?.drain, persistence, ...requests.values()]);
+  check(version);
+  return version;
 }
 function clear(): Promise<void> {
   if (clearing) return clearing;
@@ -574,7 +564,6 @@ export const schoolDevice: SchoolDevice = {
     const version = generation;
     await persistence;
     return restoreCache(await readCache(), version);
-
   },
   async readExams(account, currentTerm) {
     const version = generation;
@@ -623,7 +612,6 @@ export const schoolDevice: SchoolDevice = {
     await persistCache(previous => {
       if (learning?.version !== 1) throw fail('INVALID_CACHE');
       const account = learningAccount(learning);
-      if (!account) throw fail('AUTH_REQUIRED');
       const pending = previous.pending?.account.lntId === account.lntId ? previous.pending : undefined;
       const entry = pending ?? selectedEntry(previous);
       if (!entry) throw fail('AUTH_REQUIRED');
@@ -635,9 +623,7 @@ export const schoolDevice: SchoolDevice = {
     }, generation);
   },
   async discardLogin() {
-    const browserClosed = stopSession();
-    const version = generation;
-    await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
+    const version = await stopSession();
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
     const saved = await persistCache(previous => ({ ...previous, pending: undefined }), version);
     return restoreCache(saved, version);
@@ -647,9 +633,7 @@ export const schoolDevice: SchoolDevice = {
     return saved.settings;
   },
   async select(id) {
-    const browserClosed = stopSession();
-    const version = generation;
-    await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
+    const version = await stopSession();
     const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
     if (!await cookies.clearAllStores()) throw fail('COOKIE_STORAGE');
     const saved = await persistCache(previous => {
@@ -660,9 +644,7 @@ export const schoolDevice: SchoolDevice = {
     return restoreCache(saved, version);
   },
   async remove(ids) {
-    const browserClosed = stopSession();
-    const version = generation;
-    await Promise.allSettled([browserClosed, recovering?.drain, persistence, ...requests.values()]);
+    const version = await stopSession();
     const previous = await readCache();
     if (ids.some(id => !previous.accounts.some(entry => entry.account.lntId === id))) throw fail('AUTH_REQUIRED');
     const removingSelected = previous.selectedId !== null && ids.includes(previous.selectedId);

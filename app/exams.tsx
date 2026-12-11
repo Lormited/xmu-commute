@@ -1,10 +1,10 @@
 import { Text, View } from 'react-native';
-import { useDemo } from '@/demo-context';
-import { dateTimeLabel } from '@/demo-data';
+import { useLearning } from '@/learning-context';
+import { dateTimeLabel } from '@/learning-model';
 import { Button, Glass, Note, Screen, StateCard, s } from '@/ui';
 
 export default function Exams() {
-  const { data, refreshExams } = useDemo();
+  const { data, refreshExams } = useLearning();
   const { account, authenticated, exams, examRefreshing, examMessage } = data;
   return <Screen back title="考试安排">
     <View style={{ marginHorizontal: 24, gap: 16 }}>

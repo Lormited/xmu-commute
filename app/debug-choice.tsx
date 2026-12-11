@@ -1,23 +1,15 @@
 import { Text } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useDemo } from '@/demo-context';
-import { accountCardStyles, methods, outcomes, scenarios } from '@/debug-options';
+import { router } from 'expo-router';
+import { useLearning } from '@/learning-context';
+import { accountCardStyles } from '@/debug-options';
 import { Button, Choice, SheetScreen, s } from '@/ui';
 
-function Options<T extends string>({ title, options, value, select, preview }: { title: string; options: Record<T, string>; value: T; select: (value: T) => void; preview?: () => void }) {
-  return <SheetScreen title={title} height={Math.min(660, 100 + Object.keys(options).length * 69 + (preview ? 70 : 0))}>
-    {(Object.keys(options) as T[]).map(key => <Choice key={key} title={options[key]} selected={value === key} onPress={() => select(key)} />)}
-    {preview && <Button haptic secondary label="查看效果" onPress={preview} />}
-  </SheetScreen>;
-}
 export default function DebugChoice() {
-  const { kind } = useLocalSearchParams<{ kind?: string }>();
-  const { state, dispatch, real } = useDemo();
-  switch (!real || kind === 'account-card' ? kind : undefined) {
-    case 'account-card': return <Options title="账号卡片" options={accountCardStyles} value={state.accountCardStyle} select={value => dispatch({ type: 'account-card-style', value })} preview={() => router.dismissTo('/profile')} />;
-    case 'scenario': return <Options title="演示场景" options={scenarios} value={state.scenario} select={scenario => dispatch({ type: 'scenario', scenario })} />;
-    case 'method': return <Options title="签到方式" options={methods} value={state.method} select={method => dispatch({ type: 'method', method })} />;
-    case 'outcome': return <Options title="模拟回执" options={outcomes} value={state.outcome} select={outcome => dispatch({ type: 'outcome', outcome })} />;
-    default: return <SheetScreen title="调试选项"><Text style={s.body}>未找到此选项</Text></SheetScreen>;
-  }
+  const { data, setSettings } = useLearning();
+  if (!data.developerMode) return <SheetScreen title="账号卡片"><Text style={s.body}>请先开启开发者模式。</Text></SheetScreen>;
+  return <SheetScreen title="账号卡片" height={308}>
+    {(Object.keys(accountCardStyles) as (keyof typeof accountCardStyles)[]).map(style =>
+      <Choice key={style} title={accountCardStyles[style]} selected={data.accountCardStyle === style} onPress={() => void setSettings({ accountCardStyle: style })} />)}
+    <Button haptic secondary label="查看效果" onPress={() => router.dismissTo('/profile')} />
+  </SheetScreen>;
 }

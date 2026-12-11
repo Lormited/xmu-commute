@@ -2,12 +2,12 @@ import { useEffect } from 'react';
 import { Platform } from 'react-native';
 import { router, useRootNavigationState } from 'expo-router';
 import type { NotificationResponse } from 'expo-notifications';
-import { useDemo } from './demo-context';
+import { useLearning } from './learning-context';
 import { schoolLearning } from './school-reminder-device';
 import { logRuntime } from './runtime-logger';
 
 export function NotificationBridge() {
-  const { data: { ready } } = useDemo();
+  const { data: { ready } } = useLearning();
   const navigation = useRootNavigationState();
   useEffect(() => {
     if (Platform.OS !== 'android' || !ready || !navigation?.key) return;
@@ -15,8 +15,6 @@ export function NotificationBridge() {
     let subscription: { remove(): void } | undefined;
     void import('expo-notifications').then(api => {
       if (!active) return;
-      // Current attendance reminders are posted directly by the native job.
-      void api.getAllScheduledNotificationsAsync().then(items => Promise.all(items.filter(item => item.identifier.startsWith('school-attendance:')).map(item => api.cancelScheduledNotificationAsync(item.identifier)))).catch(error => { void logRuntime('notification', 'failed', error); });
       const seen = new Set<string>();
       function handle(response: NotificationResponse | null) {
         if (!active || !response) return;

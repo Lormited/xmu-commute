@@ -4,15 +4,15 @@ import Animated, { Easing, useAnimatedScrollHandler, useAnimatedStyle, useShared
 import { GestureDetector, useNativeGesture, usePanGesture, useSimultaneousGestures } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useDemo } from './demo-context';
-import { REFRESH_THRESHOLD, shouldRefresh } from './demo-data';
+import { useLearning } from './learning-context';
+import { REFRESH_THRESHOLD, shouldRefresh } from './gestures';
 
 export const PageScrollContext = createContext<{ tab: boolean; enabled: boolean; pull: SharedValue<number>; rotation: SharedValue<number>; refresh: () => void; refreshing: boolean } | null>(null);
 
 export function PageScroll({ children }: { children: ReactNode }) {
   const config = useContext(PageScrollContext)!;
   const insets = useSafeAreaInsets();
-  const { reducedMotion } = useDemo();
+  const { reducedMotion } = useLearning();
   const { refresh, refreshing } = config;
   const custom = config.enabled;
   const { pull, rotation } = config;

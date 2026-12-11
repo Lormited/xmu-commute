@@ -31,12 +31,6 @@
       ],
       "expo-notifications"
     ],
-    "web": {
-      "bundler": "metro",
-      "output": "single",
-      "name": "厦课 · XMU Commute",
-      "themeColor": "#eee2ee"
-    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "dev.lormited.xmuc"
@@ -46,6 +40,9 @@
       "versionCode": 2000,
       "softwareKeyboardLayoutMode": "resize",
       "allowBackup": false
-    }
+    },
+    "platforms": [
+      "android"
+    ]
   }
 }

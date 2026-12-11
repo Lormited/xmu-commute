@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { todayAttendanceStatuses, createLearning, defaultSettings, historyView } from '../src/learning.ts';
-import { historyLabel, todayAttendanceLabel, visibleHistory } from '../src/demo-data.ts';
+import { historyLabel, todayAttendanceLabel, historyOnDay } from '../src/learning-model.ts';
 import { currentCourseIndex, schoolScheduleView, schoolWeekday } from '../src/schedule.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
@@ -242,7 +242,7 @@ test('history refresh logs its known validation failure without disclosing the r
   } finally { configureRuntimeLogger(() => {}); }
 });
 
-test('history display uses UTC+8 dates and times and keeps actual-instant sorting', () => {
+test('history display uses UTC+8 dates and times and keeps actual-instant sorting', async () => {
   const cases = [
     ['2026-11-09T01:17:00Z', '2026-11-09', '09:17'],
     ['2026-11-09T00:17:00Z', '2026-11-09', '08:17'],
@@ -253,22 +253,25 @@ test('history display uses UTC+8 dates and times and keeps actual-instant sortin
     ['2026-10-31T16:17:00Z', '2026-11-01', '00:17'],
     ['2026-12-31T16:17:00Z', '2027-01-01', '00:17'],
   ];
-  const items = cases.map(([rollcall_time], index) => historyView({ ...record, course_id: 3, course_name: '学校课程', rollcall_id: index + 1, rollcall_time }));
+  const history = cases.map(([rollcall_time], index) => ({ ...record, course_id: 3, course_name: '学校课程', rollcall_id: index + 1, rollcall_time }));
+  const items = history.map(historyView);
   assert.deepEqual(items.map(item => [item.date, item.time]), cases.map(([, date, time]) => [date, time]));
   assert.equal(items[0].at, 1794187020000);
   assert.equal(items[1].at, items[2].at); assert.equal(items[1].at, items[3].at);
-  assert.deepEqual(visibleHistory(items, 'all').map(item => item.id), ['3:8', '3:1', '3:2', '3:3', '3:4', '3:5', '3:6', '3:7']);
-  assert.deepEqual(visibleHistory(items, 'today', '2026-11-09').map(item => item.id), ['3:1', '3:2', '3:3', '3:4', '3:5']);
-  assert.deepEqual(visibleHistory(items, 'today', '2026-11-08').map(item => item.id), ['3:6']);
+  const f = fixture(JSON.stringify({ ...saved, history, historyAt: 1000 }));
+  await f.learning.restore();
+  assert.deepEqual(f.learning.getSnapshot().history.map(item => historyView(item).id), ['3:8', '3:1', '3:2', '3:3', '3:4', '3:5', '3:6', '3:7']);
+  assert.deepEqual(historyOnDay(items, '2026-11-09').map(item => item.id), ['3:1', '3:2', '3:3', '3:4', '3:5']);
+  assert.deepEqual(historyOnDay(items, '2026-11-08').map(item => item.id), ['3:6']);
 });
 
 test('default today filtering uses the same UTC+8 date as displayed history', t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-09T17:00:00Z') });
   const item = historyView({ ...record, course_id: 3, course_name: '学校课程', rollcall_time: '2026-11-09T16:17:00Z' });
   assert.equal(item.date, '2026-11-10');
-  assert.deepEqual(visibleHistory([item], 'today'), [item]);
+  assert.deepEqual(historyOnDay([item]), [item]);
   t.mock.timers.setTime(Date.parse('2026-11-09T15:59:00Z'));
-  assert.deepEqual(visibleHistory([item], 'today'), []);
+  assert.deepEqual(historyOnDay([item]), []);
 });
 
 test('login shares first-batch history once the complete batch is saved', async () => {
