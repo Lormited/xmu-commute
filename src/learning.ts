@@ -1,5 +1,5 @@
 import { decodeHTMLStrict } from 'entities';
-import { readSchedule, scheduleRowsFrom, schoolScheduleView, schoolWeekday, type SchoolSchedule } from './schedule.ts';
+import { coursesOnDay, readSchedule, scheduleRows, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
 import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './learning-model.ts';
 import { isPosition, type Position } from './location-attendance.ts';
@@ -38,14 +38,12 @@ export type SchoolTodo = {
   id: number; course_id: number; course_name: string;
   title: string; type: string; end_time: string | null; is_locked: boolean;
   detail?: HomeworkDetail;
-  [key: string]: unknown;
 };
 export type HomeworkUpload = { reference_id: number; name: string; size: number; type: string; allow_download: boolean; status: string };
 type HomeworkDetail = { description: string; uploads: HomeworkUpload[] };
 export type SchoolTerm = { id: number; name: string };
 export type SchoolCourse = {
   id: number; course_code: string; name: string; semester_id: number;
-  [key: string]: unknown;
 };
 export type SchoolHistory = {
   course_id: number; course_name: string; rollcall_id: number; student_rollcall_id?: number | null;
@@ -153,10 +151,17 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
   const day = historyDate(date);
   const readToday = rollcallsAt !== null && historyDate(new Date(rollcallsAt)) === day;
   const statuses = new Map<string, TodayAttendance>();
+  const courseSessions = new Map<string, Session[]>();
+  for (const session of sessions) {
+    const group = courseSessions.get(session.courseId);
+    if (group) group.push(session); else courseSessions.set(session.courseId, [session]);
+  }
+  const recorded = new Set<string>();
   function match(courseId: string, time: string, allowUntimed = false) {
     const at = /(?:Z|[+-]\d{2}:\d{2})$/.test(time) ? Date.parse(time) : NaN;
     if (Number.isFinite(at) ? historyDate(new Date(at)) !== day : !allowUntimed || !!time) return;
-    const candidates = sessions.filter(session => session.courseId === courseId);
+    const candidates = courseSessions.get(courseId);
+    if (!candidates) return;
     const matches = candidates.length === 1 ? candidates : candidates.filter(session => {
       const [start, end] = sessionTime(session).split(' — ');
       return at >= Date.parse(`${day}T${start}:00+08:00`) && at <= Date.parse(`${day}T${end}:00+08:00`);
@@ -164,6 +169,7 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
     return matches.length === 1 ? matches[0].id : undefined;
   }
   for (const item of history) {
+    if (rollcalls.length && item.status !== 'absent') recorded.add(item.course_id + ':' + item.rollcall_id);
     const id = match(String(item.course_id), item.rollcall_time);
     if (!id || statuses.get(id) === 'not-signed') continue;
     const status = historyStatus(item.status);
@@ -173,7 +179,7 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
   }
   for (const item of rollcalls) {
     const id = match(item.courseId, item.time, readToday);
-    if (id && !history.some(record => String(record.rollcall_id) === item.id && String(record.course_id) === item.courseId && historyStatus(record.status) !== 'absent')) statuses.set(id, 'not-signed');
+    if (id && !recorded.has(item.courseId + ':' + item.id)) statuses.set(id, 'not-signed');
   }
   return statuses;
 }
@@ -188,15 +194,18 @@ function readFailure(responses: PromiseSettledResult<unknown>[]) {
   const failures = responses.filter(result => result.status === 'rejected');
   return failures.find(({ reason }) => loginRetryMessage(reason)) ?? failures[0];
 }
-function todosFrom(value: unknown): SchoolTodo[] {
-  const list = (value as { todo_list?: unknown } | null)?.todo_list;
-  if ((value as { success?: unknown } | null)?.success === false || !Array.isArray(list) || !list.every(item => item && Number.isSafeInteger(item.id) && Number.isSafeInteger(item.course_id)
-    && ['course_name', 'title', 'type'].every(key => typeof item[key] === 'string')
-    && (item.end_time == null || (typeof item.end_time === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(item.end_time) && Number.isFinite(Date.parse(item.end_time))))
-    && typeof item.is_locked === 'boolean')) throw Error('INVALID_TODOS');
-  return list.map(({ detail, ...item }) => {
-    if (detail !== undefined && item.type === 'homework') {
-      try { return { ...item, detail: homeworkDetailFrom(detail) }; } catch {}
+function todosFrom(list: unknown, cached = false): SchoolTodo[] {
+  if (!Array.isArray(list)) throw Error('INVALID_TODOS');
+  return list.map(row => {
+    if (!row) throw Error('INVALID_TODOS');
+    const { id, course_id, course_name, title, type, end_time, is_locked } = row;
+    if (!Number.isSafeInteger(id) || !Number.isSafeInteger(course_id)
+      || typeof course_name !== 'string' || typeof title !== 'string' || typeof type !== 'string'
+      || !(end_time == null || typeof end_time === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(end_time) && Number.isFinite(Date.parse(end_time)))
+      || typeof is_locked !== 'boolean') throw Error('INVALID_TODOS');
+    const item: SchoolTodo = { id, course_id, course_name, title, type, end_time, is_locked };
+    if (cached && type === 'homework' && row.detail !== undefined) {
+      try { item.detail = homeworkDetailFrom(row.detail); } catch {}
     }
     return item;
   }).sort((a, b) => (a.end_time ? Date.parse(a.end_time) : Infinity) - (b.end_time ? Date.parse(b.end_time) : Infinity));
@@ -211,25 +220,45 @@ export function lntTermFrom(value: unknown): SchoolTerm {
     || typeof term.name !== 'string' || !term.name.trim()) throw Error('INVALID_LNT_TERM');
   return { id: term.id, name: term.name };
 }
-function coursesFrom(value: unknown, term: SchoolTerm): SchoolCourse[] {
-  const list = (value as { courses?: unknown } | null)?.courses;
-  if ((value as { success?: unknown } | null)?.success === false || !Array.isArray(list) || !list.every(item => item && Number.isSafeInteger(item.id)
-    && typeof item.course_code === 'string' && typeof item.name === 'string'
-    && Number.isSafeInteger(item.semester_id) && item.semester_id > 0)) throw Error('INVALID_COURSES');
-  if (new Set(list.map(item => item.id)).size !== list.length) throw Error('INVALID_COURSES');
-  return list.filter(item => item.semester_id === term.id);
+function coursesFrom(list: unknown, term: SchoolTerm): SchoolCourse[] {
+  if (!Array.isArray(list)) throw Error('INVALID_COURSES');
+  const courses: SchoolCourse[] = [];
+  const ids = new Set<number>();
+  for (const row of list) {
+    if (!row) throw Error('INVALID_COURSES');
+    const { id, course_code, name, semester_id } = row;
+    if (!Number.isSafeInteger(id) || ids.has(id) || typeof course_code !== 'string' || typeof name !== 'string'
+      || !Number.isSafeInteger(semester_id) || semester_id <= 0) throw Error('INVALID_COURSES');
+    ids.add(id);
+    if (semester_id === term.id) courses.push({ id, course_code, name, semester_id });
+  }
+  return courses;
 }
-function historyFrom(value: unknown, course: SchoolCourse, day?: string): SchoolHistory[] {
-  const list = (value as { rollcalls?: unknown } | null)?.rollcalls;
-  if ((value as { success?: unknown } | null)?.success === false || !Array.isArray(list) || !list.every(item => item && Number.isSafeInteger(item.rollcall_id)
+function historyRecord(item: SchoolHistory, course: SchoolCourse, day?: string) {
+  if (!(item && Number.isSafeInteger(item.rollcall_id)
     && (item.student_rollcall_id == null || Number.isSafeInteger(item.student_rollcall_id))
     && typeof item.rollcall_time === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(item.rollcall_time) && Number.isFinite(Date.parse(item.rollcall_time))
     && typeof item.title === 'string' && typeof item.student_status === 'string' && typeof item.status === 'string'
     && (item.student_status_detail == null || typeof item.student_status_detail === 'string')
     && (item.is_number === undefined || typeof item.is_number === 'boolean') && (item.is_radar === undefined || typeof item.is_radar === 'boolean')
     && (item.type === undefined || typeof item.type === 'string'))) throw Error('INVALID_HISTORY');
-  const selected = day === undefined ? list : list.filter(item => historyDate(new Date(item.rollcall_time)) === day);
-  return selected.map(item => ({ ...item, course_id: course.id, course_name: course.name, student_status_detail: item.student_status_detail ?? null }));
+  if (day !== undefined && historyDate(new Date(item.rollcall_time)) !== day) return;
+  const { rollcall_id, rollcall_time, title, student_status, status, student_status_detail,
+    student_rollcall_id, is_number, is_radar, type } = item;
+  return { course_id: course.id, course_name: course.name, rollcall_id, rollcall_time, title, student_status, status,
+    student_status_detail: student_status_detail ?? null,
+    ...(student_rollcall_id !== undefined && { student_rollcall_id }), ...(is_number !== undefined && { is_number }),
+    ...(is_radar !== undefined && { is_radar }), ...(type !== undefined && { type }) };
+}
+function historyFrom(value: unknown, course: SchoolCourse, day?: string): SchoolHistory[] {
+  const response = value as { success?: unknown; rollcalls?: unknown } | null;
+  if (response?.success === false || !Array.isArray(response?.rollcalls)) throw Error('INVALID_HISTORY');
+  const history: SchoolHistory[] = [];
+  for (const row of response.rollcalls) {
+    const record = historyRecord(row, course, day);
+    if (record) history.push(record);
+  }
+  return history;
 }
 const sortHistory = (items: SchoolHistory[]) => items.sort((a, b) => Date.parse(b.rollcall_time) - Date.parse(a.rollcall_time));
 const remainingRollcalls = (rollcalls: Rollcall[], attendance: CompletedAttendance) =>
@@ -256,7 +285,7 @@ function cacheFrom(value: unknown): SavedLearning | null {
     || !(data.todosAt === null ? Array.isArray(data.todos) && !data.todos.length : Number.isFinite(data.todosAt))
     || !(data.coursesAt === null ? term === null && Array.isArray(data.courses) && !data.courses.length
       : term && Number.isSafeInteger(term.id) && term.id > 0 && typeof term.name === 'string' && term.name.trim() && Number.isFinite(data.coursesAt))) throw Error('INVALID_CACHE');
-  const courses = term ? coursesFrom({ courses: data.courses }, term) : [];
+  const courses = term ? coursesFrom(data.courses, term) : [];
   if (courses.length !== data.courses.length) throw Error('INVALID_CACHE');
   let schedule: SchoolSchedule | null = null;
   if (cachedSchedule !== null) {
@@ -265,20 +294,21 @@ function cacheFrom(value: unknown): SavedLearning | null {
     if (typeof jwTermCode !== 'string' || !/^\d{4}[123]$/.test(jwTermCode) || typeof name !== 'string'
       || !Number.isSafeInteger(currentWeek) || !Array.isArray(weeks) || !weeks.every(week => Number.isSafeInteger(week) && week > 0)
       || !weeks.includes(currentWeek) || !Number.isFinite(weekAt)) throw Error('INVALID_CACHE');
-    schedule = { jwTermCode, name, currentWeek, weeks, weekAt, rows: scheduleRowsFrom({ success: true, pkjgList: rows }) };
+    schedule = { jwTermCode, name, currentWeek, weeks, weekAt, rows: scheduleRows(rows) };
   } else if (scheduleAt !== null) throw Error('INVALID_CACHE');
   if (!Array.isArray(data.history) || !(historyAt === null ? data.history.length === 0 : Number.isFinite(historyAt))) throw Error('INVALID_CACHE');
-  const history = sortHistory(data.history.flatMap(item => {
-    const course = courses.find(course => course.id === item?.course_id);
+  const owners = new Map(courses.map(course => [course.id, course]));
+  const history = sortHistory(data.history.map(item => {
+    const course = owners.get(item?.course_id);
     if (!course) throw Error('INVALID_CACHE');
-    return historyFrom({ rollcalls: [item] }, course);
+    return historyRecord(item, course)!;
   }));
   if (!Array.isArray(rollcalls) || !rollcalls.every(item => item && typeof item.id === 'string' && item.id.trim()
     && typeof item.courseId === 'string' && item.courseId.trim() && typeof item.title === 'string' && typeof item.time === 'string'
     && ['number', 'qr', 'radar'].includes(item.method)) || !attendance || typeof attendance !== 'object' || Array.isArray(attendance)
     || !Object.values(attendance).every(result => result === 'success' || result === 'ended')) throw Error('INVALID_CACHE');
   return { version: 1, account, term, courses, coursesAt: data.coursesAt, schedule, scheduleAt,
-    todos: todosFrom({ todo_list: data.todos }), todosAt: data.todosAt, rollcalls, rollcallsAt: typeof data.rollcallsAt === 'number' && Number.isFinite(new Date(data.rollcallsAt).getTime()) ? data.rollcallsAt : null, attendance, history, historyAt };
+    todos: todosFrom(data.todos, true), todosAt: data.todosAt, rollcalls, rollcallsAt: typeof data.rollcallsAt === 'number' && Number.isFinite(new Date(data.rollcallsAt).getTime()) ? data.rollcallsAt : null, attendance, history, historyAt };
 }
 
 const reminderCleanupFailure = '账号提醒清理失败，请重试';
@@ -451,7 +481,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       const version = identity;
       return historyOperation.then(() => version === identity && update('normal'));
     }
-    if (login) { identity++; submissions.clear(); historyOperation = null; examOperation = null; publish({ examRefreshing: false, historyRefreshing: false, historyMessage: null }); }
+    if (login) { identity++; submissions.clear(); historyOperation = null; examOperation = null; }
     const version = ++generation;
     const loginIdentity = identity;
     const started = Date.now();
@@ -459,7 +489,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     let diagnosticError: unknown;
     const includeSchedule = login || state.refreshSchedule;
     const progress = (loginProgress: string) => { if (login && current(version)) publish({ loginProgress }); };
-    publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {} } : { homeRefreshAt: refreshAt }) });
+    publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {}, examRefreshing: false, historyRefreshing: false, historyMessage: null } : { homeRefreshAt: refreshAt }) });
     const previous = state;
     const active = { task: null! as Promise<boolean>, historySaved: false };
     let remindersClean = true;
@@ -508,23 +538,20 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const day = historyDate(refreshAt);
 
         async function updateHistory(courses: SchoolCourse[], schedule: SchoolSchedule | null, sameTerm: boolean) {
-          let historyCourses = courses;
-          if (!login) {
-            const timetable = schoolScheduleView({ courses, schedule }, refreshAt);
-            const todayIds = new Set(timetable.sessionsForWeek(timetable.currentWeek)
-              .filter(session => session.day === schoolWeekday(refreshAt)).map(session => session.courseId));
-            historyCourses = courses.filter(course => todayIds.has(String(course.id)));
-          }
+          const historyCourses = login ? courses : coursesOnDay(courses, schedule, refreshAt);
           if (!login && !historyCourses.length) return;
           const previous = sameTerm ? next.history ?? state.history : [];
           const fetched = await resource('历史签到读取失败', () => readHistory(historyCourses, account!, login ? undefined : day));
           if (!current(version)) return;
           if (fetched !== undefined) {
-            const ids = new Set(historyCourses.map(course => course.id));
-            next.history = sortHistory(login ? fetched : [
-              ...previous.filter(item => !ids.has(item.course_id) || historyDate(new Date(item.rollcall_time)) !== day),
-              ...fetched,
-            ]);
+            if (login) next.history = sortHistory(fetched);
+            else {
+              const ids = new Set(historyCourses.map(course => course.id));
+              next.history = sortHistory([
+                ...previous.filter(item => !ids.has(item.course_id) || historyDate(new Date(item.rollcall_time)) !== day),
+                ...fetched,
+              ]);
+            }
             next.historyAt = now();
             historySaved = login;
           } else {
@@ -535,20 +562,30 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
 
         progress('正在读取 LNT 学习数据');
         const todosRead = (async () => {
-          const listed = await resource('LNT 待办更新失败', async () => todosFrom(await device.read('todos', undefined, account)));
+          const listed = await resource('LNT 待办更新失败', async () => {
+            const response = await device.read('todos', undefined, account) as { success?: unknown; todo_list?: unknown } | null;
+            if (response?.success === false) throw Error('INVALID_TODOS');
+            return todosFrom(response?.todo_list);
+          });
           if (!current(version) || listed === undefined) return;
           const previous = new Map(state.todos.map(item => [todoKey(item), item.detail]));
-          const todos = await Promise.all(listed.map(async item => {
-            const { detail: _, ...todo } = item;
-            if (todo.type !== 'homework') return todo as SchoolTodo;
-            const detail = await resource('部分作业详情更新失败', async () => {
-              const response = await device.read('homework', { activityId: todo.id }, account) as { id?: unknown; course_id?: unknown; type?: unknown; data?: { description?: unknown }; uploads?: unknown } | null;
-              if (response?.id !== todo.id || response?.course_id !== todo.course_id || response?.type !== todo.type) throw Error('INVALID_RESPONSE');
-              return homeworkDetailFrom({ description: response.data?.description, uploads: response.uploads });
-            }) ?? previous.get(todoKey(item));
-            return { ...todo, ...(detail ? { detail } : {}) } as SchoolTodo;
+          const details = new Map<string, Promise<HomeworkDetail | undefined>>();
+          await Promise.all(listed.map(async todo => {
+            if (todo.type !== 'homework') return;
+            const key = todoKey(todo);
+            let reading = details.get(key);
+            if (!reading) {
+              reading = resource('部分作业详情更新失败', async () => {
+                const response = await device.read('homework', { activityId: todo.id }, account) as { id?: unknown; course_id?: unknown; type?: unknown; data?: { description?: unknown }; uploads?: unknown } | null;
+                if (response?.id !== todo.id || response?.course_id !== todo.course_id || response?.type !== todo.type) throw Error('INVALID_RESPONSE');
+                return homeworkDetailFrom({ description: response.data?.description, uploads: response.uploads });
+              });
+              details.set(key, reading);
+            }
+            const detail = await reading ?? previous.get(key);
+            if (detail) todo.detail = detail;
           }));
-          next.todos = todos;
+          next.todos = listed;
           next.todosAt = now();
         })();
         const coursesRead = (async () => {
@@ -556,7 +593,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           if (!current(version)) return;
           if (fetchedTerm) {
             const term = fetchedTerm;
-            const courses = await resource('LNT 课程更新失败', async () => coursesFrom(await device.read('courses', { semesterId: term.id }, account), term));
+            const courses = await resource('LNT 课程更新失败', async () => {
+              const response = await device.read('courses', { semesterId: term.id }, account) as { success?: unknown; courses?: unknown } | null;
+              if (response?.success === false) throw Error('INVALID_COURSES');
+              return coursesFrom(response?.courses, term);
+            });
             if (!current(version)) return;
             if (courses !== undefined) {
               next.term = term;
