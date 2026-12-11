@@ -5,6 +5,7 @@ const SERVICE_URL = 'https://cf.kpoier.com';
 export const DEMO_ATTENDANCE_CODE = '0000';
 
 export type AttendanceCodeTestRecord = {
+  code: string;
   id: string;
   courseName: string;
   attendanceStartAt: string;
@@ -19,12 +20,8 @@ export type AttendanceCodeQueryError = Error & {
 
 export function attendanceCodeQueryErrorText(error: unknown) {
   const failure = error as AttendanceCodeQueryError;
-  return failure.code === 'NETWORK'
-    ? '网络连接失败，请检查网络后重试'
-    : failure.code === 'HTTP_ERROR' && failure.httpStatus === 404
-      ? '没有找到对应的测试记录'
-      : failure.code === 'INVALID_TEST_CODE'
-        ? '签到码服务未返回测试码 0000'
+  return failure.code === 'NETWORK' ? '网络连接失败，请检查网络后重试'
+    : failure.code === 'HTTP_ERROR' && failure.httpStatus === 404 ? '没有找到对应的测试记录'
       : '签到码服务异常，请稍后重试';
 }
 
@@ -42,7 +39,7 @@ export async function uploadAttendanceCodeTest(record: AttendanceCodeTestRecord)
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       courseName: record.courseName,
-      code: DEMO_ATTENDANCE_CODE,
+      code: record.code,
       attendanceStartAt: record.attendanceStartAt,
     }),
   });
@@ -71,7 +68,7 @@ export async function queryAttendanceCodeTest(id: string): Promise<string> {
     throw requestError('INVALID_RESPONSE', response.status);
   }
   const code = (payload as { code?: unknown } | null)?.code;
-  if (typeof code !== 'string' || code !== DEMO_ATTENDANCE_CODE) {
+  if (typeof code !== 'string') {
     logQuery('failed', startedAt, response.status);
     throw requestError('INVALID_TEST_CODE', response.status);
   }

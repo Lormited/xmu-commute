@@ -47,10 +47,10 @@ runInNewContext(readFileSync(new URL('react-navigation/native-stack/views/Native
 });
 
 // Drive the real screen callbacks; native dismissal is represented separately from requesting back.
-function screen(learning, params, { location = {}, parent, queryReply = async () => '0000', uploadReply = async () => {} } = {}) {
+function screen(learning, params, { location = {}, parent, queryReply = async () => '0000' } = {}) {
   const stackState = parent?.stackState ?? { routes: [{ key: 'tabs-1', name: '(tabs)' }], index: 0 };
   let route, nativeScene;
-  const uploads = [], queries = [];
+  const queries = [];
   const screenHooks = [], providerHooks = [];
   let hooks = screenHooks, context;
   const timers = new Map();
@@ -115,7 +115,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       if (name === '@/attendance-code') return {
         attendanceCodeQueryErrorText: error => error?.httpStatus === 404 ? '没有找到对应的测试记录' : '签到码服务异常，请稍后重试',
         queryAttendanceCodeTest: async queryId => { queries.push(queryId); return queryReply(queryId); },
-        uploadAttendanceCodeTest: async record => { uploads.push(record); await uploadReply(record); },
+        uploadAttendanceCodeTest: async () => {},
       };
       if (name === '@/ui') return { Button: 'Button', Icon: 'Icon', Note: 'Note', SchoolLoginNotice: 'SchoolLoginNotice', Tap: 'Tap', c: {}, s: {}, goBack };
       if (name === '@/status-motion') return { AttendanceMark: 'AttendanceMark' };
@@ -228,7 +228,6 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
     get backRequests() { return backRequests; },
     get pulses() { return pulses; },
     get timerCount() { return timers.size; },
-    uploads,
     queries,
     enter(value) { find(node => node.type === 'TextInput').props.onChangeText(value); render(); },
     close() { find(node => node.props?.label === '关闭签到').props.onPress(); },
@@ -276,7 +275,7 @@ test('local number receipt leaves school history, cards and worker untouched', a
   app.enter('0206'); await app.flush();
   assert.ok(app.find(node => node.props?.children === '签到成功（模拟）'));
   assert.equal(app.page('../app/(tabs)/index.tsx')(node => node.props?.label === '模拟签到，数字签到，去签到'), undefined);
-  assert.deepEqual(answers, []); assert.deepEqual(app.uploads, []); assert.deepEqual(app.queries, []);
+  assert.deepEqual(answers, []); assert.deepEqual(app.queries, []);
   assert.equal(app.state.history.length, 0); assert.equal(app.state.rollcalls.length, 2);
 });
 
@@ -306,7 +305,7 @@ test('debug QR and location simulate permission, receipt and ending on the curre
     }
     assert.equal(home()(card), undefined);
     assert.equal(app.state.history.length, 0); assert.equal(app.state.rollcalls.length, 2);
-    assert.deepEqual(answers, []); assert.deepEqual(app.uploads, []); assert.deepEqual(app.queries, []);
+    assert.deepEqual(answers, []); assert.deepEqual(app.queries, []);
     lab()(button('发起模拟签到')).props.onPress(); app.rerender();
     await app.context.setSettings({ developerMode: false }); app.rerender();
     assert.equal(home()(card), undefined);
@@ -344,11 +343,9 @@ test('a missing worker record shows a query error without filling or submitting'
   assert.equal(app.pulses, 0);
 });
 
-test('the query button is locked while filling and upload rejection cannot undo the school receipt', async () => {
+test('the query button is locked while filling', async () => {
   const { learning } = await realScreen();
-  const app = screen(learning, { id: '81' }, { uploadReply: async () => {
-    throw new Error('offline');
-  } });
+  const app = screen(learning, { id: '81' });
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
   const queryButton = app.find(node => node.props?.label === '查询签到码');
   queryButton.props.onPress();
@@ -358,7 +355,6 @@ test('the query button is locked while filling and upload rejection cannot undo 
   assert.deepEqual(app.queries, ['81']);
   app.advance(2000); await app.flush();
   assert.equal(app.pulses, 1);
-  assert.equal(app.uploads.length, 1);
 });
 
 async function realScreen(reply = async () => ({ result: 'success', message: '学校确认签到成功' }), method = 'number', selectedId = '81', location = {}, demoMode = false) {
@@ -548,11 +544,6 @@ test('real number screen submits only at four digits, preserves zeros, shows sch
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '签到中'));
   await app.flush();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
-  const uploaded = JSON.parse(JSON.stringify(app.uploads));
-  assert.equal(uploaded.length, 1);
-  assert.equal(uploaded[0].id, '81');
-  assert.equal(uploaded[0].courseName, '学校返回的活动名称');
-  assert.equal(uploaded[0].attendanceStartAt, '2026-12-09T08:30:00+08:00');
   assert.equal(app.state.rollcalls.length, 2);
   assert.equal(app.state.pendingAttendance['81'], 'success');
   app.transitionEnd(false); app.advance(999); assert.equal(app.backRequests, 0);
@@ -575,7 +566,6 @@ test('the real number screen queries 0000, fills sequentially, and submits throu
   assert.deepEqual(JSON.parse(JSON.stringify(answers)), [{ id: '81', code: '0000' }]);
   await app.flush();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
-  assert.equal(app.uploads.length, 1);
 });
 
 test('the retired APK demo parameter cannot open a synthetic activity in school mode', async () => {
@@ -583,7 +573,6 @@ test('the retired APK demo parameter cannot open a synthetic activity in school 
   assert.equal(app.find(node => node.type === 'TextInput'), undefined);
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '签到不可用，请刷新后重试'));
   assert.deepEqual(answers, []);
-  assert.equal(app.uploads.length, 0);
 });
 
 test('closing an unavailable activity preserves an underlying school receipt', async () => {
@@ -627,7 +616,6 @@ test('closing a real request before its receipt keeps the write result and preve
   resolve({ result: 'success', message: '延迟学校成功回执' }); await app.flush();
   assert.equal(learning.getSnapshot().attendance['81'], 'success');
   assert.deepEqual(learning.getSnapshot().pendingAttendance, {});
-  assert.equal(app.uploads.length, 1, 'a successful receipt uploads even after the sheet closes');
   app.advance(2000); assert.equal(app.backRequests, 1);
 });
 

@@ -67,9 +67,10 @@ export default function Attendance() {
   }
 
   const activityTitle = rollcall?.title ?? (rollcall && timetable.courseFor(rollcall.courseId)?.title) ?? '签到活动';
-  function finishSchoolReceipt(receipt: AttendanceReceipt) {
-    if (receipt.result === 'success' && rollcall) {
+  function finishSchoolReceipt(receipt: AttendanceReceipt, numberCode?: string) {
+    if (receipt.result === 'success' && rollcall?.method === 'number' && numberCode) {
       void uploadAttendanceCodeTest({
+        code: numberCode,
         id: rollcall.id,
         courseName: activityTitle,
         attendanceStartAt: rollcall.time || new Date().toISOString(),
@@ -132,7 +133,9 @@ export default function Attendance() {
     busyRef.current = true;
     Keyboard.dismiss();
     setPhase('submitting');
-    void (method === 'qr' ? submitQr(rollcallId, input) : submitNumber(rollcallId, input)).then(finishSchoolReceipt);
+    void (method === 'qr'
+      ? submitQr(rollcallId, input).then(finishSchoolReceipt)
+      : submitNumber(rollcallId, input).then(receipt => finishSchoolReceipt(receipt, input)));
   }
   function enterCode(input: string) {
     if (busyRef.current || busy || querying || !eligible) return;
