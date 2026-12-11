@@ -268,7 +268,7 @@ test('a current learning cache keeps its data and gains a durable session on man
   assert.deepEqual(loaded.account && JSON.parse(JSON.stringify(loaded.account)), recoveryAccount);
   assert.deepEqual(loaded.learning, learning);
   assert.doesNotMatch(JSON.stringify(loaded.learning), /manual-lnt|web-ids/);
-  await reopened.schoolDevice.read('todos');
+  await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
   assert.match(requestCookie(reopened.calls[0]), /lnt_session=manual-lnt/);
   assert.deepEqual([...files.keys()], ['school-learning.json']);
 });
@@ -560,7 +560,7 @@ test('overlapping learning and cookie writes preserve the latest data and sessio
       ['Set-Cookie', 'lnt_session=rotated-lnt; Path=/; Secure'],
     ]);
     const save = () => f.schoolDevice.save(learning);
-    const rotate = () => f.schoolDevice.read('todos');
+    const rotate = () => f.schoolDevice.read('todos', undefined, recoveryAccount);
     const first = (cookiesFirst ? rotate : save)();
     await committing.promise;
     const second = (cookiesFirst ? save : rotate)();
@@ -571,7 +571,7 @@ test('overlapping learning and cookie writes preserve the latest data and sessio
     assert.deepEqual([...f.files.keys()], [cacheName]);
     const reopened = fixture(f.files);
     assert.deepEqual((await reopened.schoolDevice.load()).learning, learning);
-    await reopened.schoolDevice.read('todos');
+    await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
     assert.equal(requestCookie(reopened.calls[0]), 'lnt_session=rotated-lnt');
   }
 });
@@ -583,7 +583,7 @@ test('a failed bound-session save reports a shared login failure and preserves t
   f.handler = async url => response(url, { todo_list: [todo] }, 200, 'application/json', [
     ['Set-Cookie', 'lnt_session=rotated-lnt; Path=/; Secure'],
   ]);
-  await assert.rejects(f.schoolDevice.read('todos'), { code: 'COOKIE_STORAGE', needsLogin: true });
+  await assert.rejects(f.schoolDevice.read('todos', undefined, recoveryAccount), { code: 'COOKIE_STORAGE', needsLogin: true });
   assert.equal(f.files.get(cacheName), before);
   assert.equal(f.files.has('school-learning.tmp'), false);
 });
@@ -600,9 +600,9 @@ test('LNT courses use the selected semester and collect every page before return
     return response(url, { courses: [{ ...course, id: body.page }], pages: 2, total: 2 });
   };
   for (const semesterId of [undefined, 0, -1, '9', 1.5]) {
-    await assert.rejects(f.schoolDevice.read('courses', { semesterId }), { code: 'INVALID_SEMESTER' });
+    await assert.rejects(f.schoolDevice.read('courses', { semesterId }, recoveryAccount), { code: 'INVALID_SEMESTER' });
   }
-  const result = await f.schoolDevice.read('courses', { semesterId: 9 });
+  const result = await f.schoolDevice.read('courses', { semesterId: 9 }, recoveryAccount);
   assert.deepEqual(Array.from(result.courses, item => item.id), [1, 2]);
   assert.deepEqual(f.calls.map(call => JSON.parse(call.options.body).page), [1, 2]);
 });
@@ -655,7 +655,7 @@ test('expired course POST follows the official HTTP redirect chain and replays a
 
   const reopened = fixture(f.files);
   await reopened.schoolDevice.load();
-  await reopened.schoolDevice.read('todos');
+  await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
   assert.match(requestCookie(reopened.calls[0]), /lnt_session=rotated-lnt/);
   assert.match(requestCookie(reopened.calls[0]), /scope=rotated-api.*scope=rotated-root/);
 });
@@ -683,7 +683,7 @@ test('concurrent LNT reads share recovery, keep valid successes and replay only 
     if (count === 1 && courseId === 6) return response(url, validHistory, 200, 'application/json', [['Set-Cookie', 'lnt_session=stale; Path=/; Secure']]);
     if (count === 1 || courseId === 5) return response(url, {}, 401);
   };
-  const requests = [3, 4, 5, 6].map(courseId => f.schoolDevice.read('history', { courseId, studentId: 42 }, recoveryAccount));
+  const requests = [3, 4, 5, 6].map(courseId => f.schoolDevice.read('history', { courseId }, recoveryAccount));
   const rejected = assert.rejects(requests[2], { code: 'AUTH_REQUIRED' });
   await tick();
   recovery.resolve();
@@ -713,10 +713,10 @@ test('a late rejection from a replaced session preserves the current session', a
     }
     return response(url, { rollcalls: [] });
   };
-  const stale = assert.rejects(f.schoolDevice.read('history', { courseId: 3, studentId: 42 }, recoveryAccount), { code: 'CANCELLED' });
+  const stale = assert.rejects(f.schoolDevice.read('history', { courseId: 3 }, recoveryAccount), { code: 'CANCELLED' });
   await retried.promise;
   try {
-    await f.schoolDevice.read('history', { courseId: 4, studentId: 42 }, recoveryAccount);
+    await f.schoolDevice.read('history', { courseId: 4 }, recoveryAccount);
   } finally { late.resolve(); }
   await stale;
   assert.deepEqual((await f.schoolDevice.load()).account, recoveryAccount);
@@ -931,7 +931,7 @@ test('recovery timeout retains the previous session on restart after a late scho
     assert.equal(timers.size, 0);
     const reopened = fixture(f.files);
     assert.deepEqual(JSON.parse(JSON.stringify((await reopened.schoolDevice.load()).account)), recoveryAccount);
-    await reopened.schoolDevice.read('todos');
+    await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
     assert.match(requestCookie(reopened.calls[0]), /lnt_session=web-lnt/);
   }
 });
@@ -958,7 +958,7 @@ test('a renewal that crosses its deadline during staging keeps the prior session
   assert.equal(f.files.has('school-learning.tmp'), false);
   const reopened = fixture(f.files);
   await reopened.schoolDevice.load();
-  await reopened.schoolDevice.read('todos');
+  await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
   assert.match(requestCookie(reopened.calls[0]), /lnt_session=web-lnt/);
 });
 
@@ -995,7 +995,7 @@ test('a dispatched renewal replacement settles past the deadline before retrying
     assert.equal(f.files.has('school-learning.tmp'), false);
     const reopened = fixture(f.files);
     await reopened.schoolDevice.load();
-    await reopened.schoolDevice.read('todos');
+    await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
     assert.equal(requestCookie(reopened.calls[0]), `lnt_session=${failMove ? 'web-lnt' : 'renewed'}`);
   }
 });
@@ -1522,7 +1522,7 @@ test('ordinary LNT failures and academic expiry do not trigger HTTP recovery', a
         : kind === 'html' ? response(url, '<html>gateway</html>', 200, 'text/html')
         : kind === 'json' ? response(url, '{broken') : response(url, {}, 503);
     };
-    await assert.rejects(f.schoolDevice.read(kind === 'academic' ? 'jwTerms' : 'todos'), {
+    await assert.rejects(f.schoolDevice.read(kind === 'academic' ? 'jwTerms' : 'todos', undefined, recoveryAccount), {
       code: kind === 'academic' ? 'AUTH_REQUIRED' : ['redirect', 'server'].includes(kind) ? 'HTTP_ERROR' : kind === 'network' ? 'NETWORK' : 'INVALID_RESPONSE',
     });
     assert.equal(f.schoolBrowser.getSnapshot(), null);
@@ -1551,7 +1551,7 @@ test('activity reads and number PUT reuse school sessions, exact ids, string cod
   const activity = { rollcall_id: 'school-81', course_id: 301, course_title: '真实字段模拟活动', is_number: true };
   f.handler = async (url, options) => url === rollcallsUrl ? response(url, { rollcalls: [activity] })
     : options.method === 'PUT' ? response(url, { success: true, message: '学校已记录签到' }) : undefined;
-  assert.deepEqual(await f.schoolDevice.read('rollcalls'), { rollcalls: [activity] });
+  assert.deepEqual(await f.schoolDevice.read('rollcalls', undefined, recoveryAccount), { rollcalls: [activity] });
   const receipt = await f.schoolDevice.answerNumber('school-81', '0007', recoveryAccount);
   assert.equal(receipt.result, 'success'); assert.equal(receipt.message, '学校已记录签到');
   const call = f.calls[1], body = JSON.parse(call.options.body);
@@ -2429,7 +2429,7 @@ test('cancelling manual verification preserves the previous session on restart',
   assert.equal(f.files.get(cacheName), previous);
   const reopened = fixture(f.files);
   assert.deepEqual(JSON.parse(JSON.stringify((await reopened.schoolDevice.load()).account)), recoveryAccount);
-  await reopened.schoolDevice.read('todos');
+  await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
   assert.match(requestCookie(reopened.calls[0]), /lnt_session=web-lnt/);
 });
 
@@ -2463,7 +2463,7 @@ test('Android Back cancels login staging but waits for a dispatched replacement 
     assert.equal(f.files.has('school-learning.tmp'), false);
     const reopened = fixture(f.files);
     await reopened.schoolDevice.load();
-    await reopened.schoolDevice.read('todos');
+    await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
     assert.equal(requestCookie(reopened.calls[0]), `lnt_session=${succeeds ? 'manual-lnt' : 'web-lnt'}`);
   }
 });
@@ -2527,11 +2527,11 @@ test('mounted login WebView restricts navigation, clears its instance, and keeps
 test('course and week requests use the existing session and reject invalid term parameters before sending', async () => {
   const f = await boundFixture();
   for (const jwTermCode of [undefined, '', '2026-1', '20261&XH=other', 'https://example.invalid']) {
-    await assert.rejects(f.schoolDevice.read('jwWeek', jwTermCode === undefined ? undefined : { jwTermCode }), { code: 'INVALID_TERM' });
+    await assert.rejects(f.schoolDevice.read('jwWeek', jwTermCode === undefined ? undefined : { jwTermCode }, recoveryAccount), { code: 'INVALID_TERM' });
   }
   assert.equal(f.calls.length, 0);
-  assert.deepEqual(JSON.parse(JSON.stringify(await f.schoolDevice.read('courses', { semesterId: 9 }))), { courses: [course] });
-  assert.deepEqual(await f.schoolDevice.read('jwWeek', { jwTermCode: '20261' }), academicWeeks);
+  assert.deepEqual(JSON.parse(JSON.stringify(await f.schoolDevice.read('courses', { semesterId: 9 }, recoveryAccount))), { courses: [course] });
+  assert.deepEqual(await f.schoolDevice.read('jwWeek', { jwTermCode: '20261' }, recoveryAccount), academicWeeks);
   assert.equal(f.calls[0].url, 'https://lnt.xmu.edu.cn/api/my-courses');
   assert.equal(f.calls[1].url, 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/getZcxx.do?XNXQDM=20261');
   assert.deepEqual(f.calls.map(requestCookie), ['lnt_session=web-lnt', 'JSESSIONID=web-jw']);
@@ -2788,14 +2788,16 @@ test('history uses the course and profile ids at the school boundary with one re
   const f = await boundFixture();
   const history = { rollcalls: [{ rollcall_id: 11, rollcall_time: '2026-11-09T08:17:00Z', title: '课堂签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true }] };
   f.handler = async url => /\/course\/\d+\/student\//.test(url) ? response(url, history) : undefined;
-  const data = await f.schoolDevice.read('history', { courseId: 3, studentId: 42 });
+  const data = await f.schoolDevice.read('history', { courseId: 3 }, recoveryAccount);
   assert.deepEqual(data, history);
   assert.equal(f.calls[0].url, 'https://lnt.xmu.edu.cn/api/course/3/student/42/rollcalls');
   assert.equal(f.calls.length, 1);
-  for (const params of [undefined, { courseId: '../4', studentId: 42 }, { courseId: 3, studentId: '42?other=1' }, { courseId: -1, studentId: 42 }]) {
-    await assert.rejects(f.schoolDevice.read('history', params), { code: 'INVALID_HISTORY_QUERY' });
+  for (const params of [undefined, { courseId: '../4' }, { courseId: -1 }]) {
+    await assert.rejects(f.schoolDevice.read('history', params, recoveryAccount), { code: 'INVALID_HISTORY_QUERY' });
   }
-  await assert.rejects(f.schoolDevice.read('history', { courseId: 3, studentId: 43 }, recoveryAccount), { code: 'AUTH_REQUIRED' });
+  for (const owner of [undefined, { ...recoveryAccount, lntId: 43 }, { ...recoveryAccount, lntId: '42?other=1' }]) {
+    await assert.rejects(f.schoolDevice.read('history', { courseId: 3 }, owner), { code: 'AUTH_REQUIRED' });
+  }
   assert.equal(f.calls.length, 1, 'invalid identifiers never reach fetch');
 });
 

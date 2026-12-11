@@ -136,8 +136,8 @@ test('concurrent refresh drains every detail and prioritizes authentication over
     assert.equal(await refreshing, false);
     assert.notEqual(f.stored(), before);
     assert.equal(f.learning.getSnapshot().authenticated, !expired);
-    assert.match(f.learning.getSnapshot().message, core === 'lntTerms' ? /LNT 当前学期读取失败/ : /LNT 课程更新失败/);
-    if (expired) assert.match(f.learning.getSnapshot().message, /重新登录/);
+    const partial = core === 'lntTerms' ? 'LNT 当前学期读取失败；部分作业详情更新失败' : '部分作业详情更新失败；LNT 课程更新失败';
+    assert.equal(f.learning.getSnapshot().message, (expired ? '学校登录失效，请重新登录。' : '') + partial + '，已保留可用数据');
     assert.equal(f.learning.getSnapshot().todos.length, 2);
     assert.equal(f.learning.getSnapshot().coursesAt, 1000);
     assert.equal(f.calls.includes('rollcalls'), true);

@@ -79,13 +79,15 @@ function check(version: number, signal?: AbortSignal) {
 function assertLntAccount(expected: Account, actual: Account) {
   if (expected.lntId !== actual.lntId || expected.studentNumber !== actual.studentNumber) throw fail('AUTH_REQUIRED');
 }
-function boundSession(version: number, account?: Account) {
+function boundSession(version: number, account: Account) {
   check(version);
   if (!active || authenticating) throw Object.assign(fail(sessionFailure), { needsLogin: true });
-  if (account) assertLntAccount(account, active.account);
+  if (!account) throw fail('AUTH_REQUIRED');
+  assertLntAccount(account, active.account);
   return active;
 }
-function request(url: string, version: number, init: RequestInit = {}, jar?: CookieJar, signal?: AbortSignal, binary = false, readOnly = false, navigation = false) {
+type RequestOptions = { jar?: CookieJar; signal?: AbortSignal; read?: 'json' | 'binary' | 'navigation' };
+function request(url: string, version: number, init: RequestInit, { jar, signal, read }: RequestOptions = {}) {
   check(version, signal);
   const target = schoolHttpUrl(url);
   const controller = new AbortController();
@@ -95,7 +97,7 @@ function request(url: string, version: number, init: RequestInit = {}, jar?: Coo
   const started = Date.now();
   let httpStatus: number | undefined;
   let stopWaiting: (() => void) | undefined;
-  const interrupted = readOnly ? new Promise<never>((_, reject) => {
+  const interrupted = read ? new Promise<never>((_, reject) => {
     stopWaiting = () => reject(fail('TIMEOUT'));
     controller.signal.addEventListener('abort', stopWaiting, { once: true });
   }) : null;
@@ -107,12 +109,12 @@ function request(url: string, version: number, init: RequestInit = {}, jar?: Coo
     if (cookie) headers.set('Cookie', cookie);
     const response = await fetch(target.href, { ...init, headers, credentials: 'omit', redirect: 'manual', signal: controller.signal });
     httpStatus = response.status;
-    if (readOnly) check(version, controller.signal);
-    const bytes = binary && response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : undefined;
+    if (read) check(version, controller.signal);
+    const bytes = read === 'binary' && response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : undefined;
     const text = bytes ? '' : await response.text();
     check(version, controller.signal);
     const actual = schoolHttpUrl(response.url);
-    if (actual.href !== target.href && !navigation) throw fail('INVALID_RESPONSE');
+    if (actual.href !== target.href && read !== 'navigation') throw fail('INVALID_RESPONSE');
     return { url: actual.href, text, bytes, contentType: response.headers.get('content-type') ?? '', httpStatus: response.status,
       location: response.headers.get('location'), headers: response._rawHeaders } satisfies SchoolResponse;
   })();
@@ -176,7 +178,7 @@ function profileAccount(value: unknown): Account {
 }
 async function verifyProfile(jar: CookieJar, version: number) {
   const url = endpoints.profile;
-  const response = schoolResult(url, await request(url, version, { headers: { Accept: 'application/json' } }, jar));
+  const response = schoolResult(url, await request(url, version, { headers: { Accept: 'application/json' } }, { jar }));
   const account = profileAccount(jsonResponse(response));
   setSchoolCookies(jar, url, response.headers);
   return account;
@@ -197,7 +199,7 @@ function recoverLnt(previous: BoundSession, version: number, expiredUrl: string,
     setSchoolCookies(jar, expiredUrl, expiredResponse.headers);
     let url = LNT_HOME;
     for (let hop = 0; hop < 10; hop++) {
-      const response = await request(url, version, { headers: { Accept: 'text/html' } }, jar, signal);
+      const response = await request(url, version, { headers: { Accept: 'text/html' } }, { jar, signal });
       setSchoolCookies(jar, url, response.headers);
       if (!redirects.has(response.httpStatus)) {
         if (response.httpStatus === 401 || response.httpStatus === 403) throw fail('AUTH_REQUIRED');
@@ -257,17 +259,19 @@ async function waitForRecovery(result: Promise<void>, version: number, signal?: 
     }
   }
 }
-async function query(url: string, version: number, init: RequestInit, account?: Account, canRetry = true, signal?: AbortSignal, binary = false): Promise<unknown> {
+type QueryContext = { version: number; account: Account; signal?: AbortSignal; binary?: boolean; replayed?: boolean };
+async function query(url: string, context: QueryContext, init: RequestInit = { headers: { Accept: context.binary ? '*/*' : 'application/json' } }): Promise<unknown> {
+  const { version, account, signal, binary } = context;
   check(version, signal);
   const pending = recovering;
   if (pending) await waitForRecovery(pending.result, version, signal);
   const session = boundSession(version, account);
-  const response = await request(url, version, init, session.jar, signal, binary, true);
+  const response = await request(url, version, init, { jar: session.jar, signal, read: binary ? 'binary' : 'json' });
   check(version, signal);
   const lnt = new URL(url).origin === lntOrigin;
   const expired = response.httpStatus === 401 || isLoginRedirect(url, response);
   if (lnt && expired) {
-    if (!canRetry || (pending && !pending.abandoned)) {
+    if (context.replayed || (pending && !pending.abandoned)) {
       if (active !== session) {
         boundSession(version, account);
         throw fail('CANCELLED');
@@ -279,7 +283,7 @@ async function query(url: string, version: number, init: RequestInit, account?: 
     if (recovering?.abandoned) await waitForRecovery(recovering.result, version, signal);
     session.recovery ??= recoverLnt(session, version, url, response);
     await waitForRecovery(session.recovery, version, signal);
-    return query(url, version, init, account, false, signal, binary);
+    return query(url, { ...context, replayed: true }, init);
   }
   schoolResult(url, response);
   if (binary && (!response.bytes || response.contentType.includes('json') || response.contentType.includes('html'))) throw fail('INVALID_RESPONSE');
@@ -292,25 +296,27 @@ async function query(url: string, version: number, init: RequestInit, account?: 
   boundSession(version, account);
   return data;
 }
-async function read(action: Parameters<SchoolDevice['read']>[0], params?: Parameters<SchoolDevice['read']>[1], account?: Account, signal?: AbortSignal): Promise<unknown> {
+async function read(...[action, params, account, signal]: Parameters<SchoolDevice['read']>): Promise<unknown> {
   const version = generation;
   check(version, signal);
-  if (action === 'homework' || action === 'homeworkUpload') {
-    const id = action === 'homework' ? params?.activityId : params?.referenceId;
-    if (!validId(id) || !account) throw fail('INVALID_RESPONSE');
-    const binary = action === 'homeworkUpload';
-    const url = binary ? `${lntOrigin}/api/uploads/reference/${id}/blob` : `${lntOrigin}/api/activities/${id}`;
-    return query(url, version, { headers: { Accept: binary ? '*/*' : 'application/json' } }, account, true, signal, binary);
+  const context = { version, account, signal };
+  if (action === 'homework') {
+    if (!validId(params?.activityId) || !account) throw fail('INVALID_RESPONSE');
+    return query(`${lntOrigin}/api/activities/${params.activityId}`, context);
+  }
+  if (action === 'homeworkUpload') {
+    if (!validId(params?.referenceId) || !account) throw fail('INVALID_RESPONSE');
+    return query(`${lntOrigin}/api/uploads/reference/${params.referenceId}/blob`, { ...context, binary: true });
   }
   if (action === 'courses') {
-    if (!Number.isSafeInteger(params?.semesterId) || params!.semesterId! <= 0) throw fail('INVALID_SEMESTER');
+    if (!validId(params?.semesterId)) throw fail('INVALID_SEMESTER');
     const courses: unknown[] = [];
     let pages = 1, total = 0;
     for (let page = 1; page <= pages; page++) {
-      const result = await query(endpoints.courses, version, {
+      const result = await query(endpoints.courses, context, {
         method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ page, page_size: 100, fields: 'id,course_code,name,semester_id', conditions: { semester_id: [params!.semesterId] } }),
-      }, account, true, signal) as { success?: unknown; courses?: unknown; pages?: unknown; total?: unknown } | null;
+        body: JSON.stringify({ page, page_size: 100, fields: 'id,course_code,name,semester_id', conditions: { semester_id: [params.semesterId] } }),
+      }) as { success?: unknown; courses?: unknown; pages?: unknown; total?: unknown } | null;
       if (result?.success === false || !Array.isArray(result?.courses) || !Number.isSafeInteger(result.pages) || (result.pages as number) < 0
         || !Number.isSafeInteger(result.total) || (result.total as number) < 0
         || page > 1 && (result.pages !== pages || result.total !== total)) throw fail('INVALID_RESPONSE');
@@ -323,20 +329,21 @@ async function read(action: Parameters<SchoolDevice['read']>[0], params?: Parame
     if (courses.length !== total) throw fail('INVALID_RESPONSE');
     return { courses };
   }
-  const timetable = action === 'jwSchedule';
-  if ((action === 'jwWeek' || timetable) && !/^\d{4}[123]$/.test(params?.jwTermCode ?? '')) throw fail('INVALID_TERM');
-  if (action === 'history' && (!Number.isSafeInteger(params?.courseId) || params!.courseId! <= 0
-    || !Number.isSafeInteger(params?.studentId) || params!.studentId! <= 0)) throw fail('INVALID_HISTORY_QUERY');
-  if (action === 'history' && params!.studentId !== boundSession(version, account).account.lntId) throw fail('AUTH_REQUIRED');
-  if (timetable && !account) throw fail('AUTH_REQUIRED');
-  const url = action === 'history'
-    ? `https://lnt.xmu.edu.cn/api/course/${params!.courseId}/student/${params!.studentId}/rollcalls`
-    : action === 'jwWeek'
-    ? 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/getZcxx.do?' + new URLSearchParams({ XNXQDM: params!.jwTermCode! }) : timetable ? 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/queryXspkjg.do' : endpoints[action as keyof typeof endpoints];
-  return query(url, version, timetable ? {
-    method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ XNXQDM: params!.jwTermCode! }).toString(),
-  } : { headers: { Accept: 'application/json' } }, account, true, signal);
+  if (action === 'history') {
+    if (!validId(params?.courseId)) throw fail('INVALID_HISTORY_QUERY');
+    const owner = boundSession(version, account).account;
+    return query(`${lntOrigin}/api/course/${params.courseId}/student/${owner.lntId}/rollcalls`, context);
+  }
+  if (action === 'jwWeek' || action === 'jwSchedule') {
+    if (!/^\d{4}[123]$/.test(params?.jwTermCode ?? '')) throw fail('INVALID_TERM');
+    const form = new URLSearchParams({ XNXQDM: params.jwTermCode });
+    const root = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/';
+    if (action === 'jwWeek') return query(root + 'getZcxx.do?' + form, context);
+    return query(root + 'queryXspkjg.do', context, {
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body: form.toString(),
+    });
+  }
+  return query(endpoints[action], context);
 }
 function jsonResponse(response: { contentType: string; text: string }): unknown {
   if (!response.contentType.includes('json')) throw fail('INVALID_RESPONSE');
@@ -386,11 +393,11 @@ async function authenticate(version: number) {
     const loginUrl = LNT_HOME + 'api/login?login=access_token';
     const login = schoolResult(loginUrl, await request(loginUrl, version, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ access_token: token, org_id: 1 }),
-    }, jar));
+    }, { jar }));
     setSchoolCookies(jar, loginUrl, login.headers);
     const account = await verifyProfile(jar, version);
     stage = 'academic-probe';
-    const identityResponse = schoolResult(academicProfileUrl, await request(academicProfileUrl, version, { headers: { Accept: 'application/json' } }, jar));
+    const identityResponse = schoolResult(academicProfileUrl, await request(academicProfileUrl, version, { headers: { Accept: 'application/json' } }, { jar }));
     const academicIdentity = jsonResponse(identityResponse) as { success?: boolean; data?: { XH?: unknown }[] } | null;
     if (academicIdentity?.success === false || !Array.isArray(academicIdentity?.data)
       || academicIdentity.data[0]?.XH !== account.studentNumber) throw fail('INVALID_ACADEMIC_SESSION');
@@ -525,7 +532,7 @@ async function answerRollcall(rollcallId: string, kind: 'number' | 'qr' | 'locat
   const response = schoolResult(url, await request(url, version, {
     method: 'PUT', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({ deviceId: Crypto.randomUUID(), ...payload }),
-  }, session.jar), true);
+  }, { jar: session.jar }), true);
   if (response.contentType.includes('html') || response.text.trim().startsWith('<')) throw fail('AUTH_REQUIRED', response.httpStatus);
   const body = response.text.trim() ? jsonResponse(response) : null;
   if (active === session && setSchoolCookies(session.jar, url, response.headers)) {
@@ -566,7 +573,7 @@ export const schoolDevice: SchoolDevice = {
   async readExams(account, currentTerm) {
     const version = generation;
     boundSession(version, account);
-    const term = examTermCode((currentTerm ?? lntTermFrom(await query(endpoints.lntTerms, version, { headers: { Accept: 'application/json' } }, account))).name);
+    const term = examTermCode((currentTerm ?? lntTermFrom(await read('lntTerms', undefined, account))).name);
     const session = boundSession(version, account);
     const examOrigin = 'https://jw.xmu.edu.cn';
     const examRoot = '/jwapp/sys/studentWdksapApp/';
@@ -575,7 +582,7 @@ export const schoolDevice: SchoolDevice = {
     let entered = false;
     let changed = false;
     for (let hop = 0; hop < 10; hop++) {
-      const response = await request(url, version, { headers: { Accept: 'text/html' } }, session.jar, undefined, false, true, true);
+      const response = await request(url, version, { headers: { Accept: 'text/html' } }, { jar: session.jar, read: 'navigation' });
       if (active !== session) throw fail('CANCELLED');
       changed = setSchoolCookies(session.jar, response.url, response.headers) || changed;
       if (redirects.has(response.httpStatus)) {
@@ -592,10 +599,10 @@ export const schoolDevice: SchoolDevice = {
     if (!entered) throw fail('AUTH_REQUIRED');
     if (changed) await persistSession(session, version);
     if (active !== session) throw fail('CANCELLED');
-    const result = await query(examOrigin + examRoot + 'modules/wdksap/cxxsksap.do', version, {
+    const result = await query(examOrigin + examRoot + 'modules/wdksap/cxxsksap.do', { version, account }, {
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ XNXQDM: term }).toString(),
-    }, account);
+    });
     return { term, rows: examsFrom(result, term, account.studentNumber) };
   },
   async saveExams(account, exams) {

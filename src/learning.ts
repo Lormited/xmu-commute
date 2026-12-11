@@ -60,6 +60,14 @@ export type LearningSnapshot = GlobalSettings & {
   homeRefreshAt: Date | null;
   authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; loginProgress: string | null; message: string | null; metadataRestoreFailed: boolean; reminderCleanupFailed: boolean;
 };
+type SchoolRead =
+  | [action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms', params: undefined]
+  | [action: 'jwWeek' | 'jwSchedule', params: { jwTermCode: string }]
+  | [action: 'courses', params: { semesterId: number }]
+  | [action: 'history', params: { courseId: number }]
+  | [action: 'homework', params: { activityId: number }]
+  | [action: 'homeworkUpload', params: { referenceId: number }];
+
 export type SchoolDevice = {
   load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings; reminderCleanupFailed?: boolean; exams?: ExamCache | null }>;
   select(id: number): ReturnType<SchoolDevice['load']>;
@@ -69,7 +77,7 @@ export type SchoolDevice = {
   discardLogin(): ReturnType<SchoolDevice['load']>;
   clear(): Promise<void>;
   authenticate(): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings; exams?: ExamCache | null }>;
-  read(action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms' | 'jwWeek' | 'courses' | 'history' | 'jwSchedule' | 'homework' | 'homeworkUpload', params?: { semesterId?: number; jwTermCode?: string; courseId?: number; studentId?: number; activityId?: number; referenceId?: number }, account?: Account, signal?: AbortSignal): Promise<unknown>;
+  read(...args: [...SchoolRead, account: Account, signal?: AbortSignal]): Promise<unknown>;
   readExams?(account: Account, term?: SchoolTerm): Promise<ExamCache>;
   saveExams?(account: Account, exams: ExamCache): Promise<void>;
   answerNumber(rollcallId: string, numberCode: string, account: Account): Promise<AttendanceReceipt>;
@@ -90,12 +98,16 @@ export function todoDetail(snapshot: Pick<LearningSnapshot, 'account' | 'todos'>
 }
 function homeworkDetailFrom(value: unknown): HomeworkDetail {
   const detail = value as HomeworkDetail;
-  if (typeof detail?.description !== 'string' || !Array.isArray(detail.uploads) || !detail.uploads.every(upload =>
-    upload && Number.isSafeInteger(upload.reference_id) && upload.reference_id > 0 && typeof upload.name === 'string'
-    && Number.isSafeInteger(upload.size) && upload.size >= 0 && typeof upload.type === 'string'
-    && typeof upload.allow_download === 'boolean' && typeof upload.status === 'string')) throw Error('INVALID_RESPONSE');
-  return { description: detail.description, uploads: detail.uploads.map(({ reference_id, name, size, type, allow_download, status }) =>
-    ({ reference_id, name, size, type, allow_download, status })) };
+  if (typeof detail?.description !== 'string' || !Array.isArray(detail.uploads)) throw Error('INVALID_RESPONSE');
+  const uploads = detail.uploads.map(upload => {
+    if (!upload) throw Error('INVALID_RESPONSE');
+    const { reference_id, name, size, type, allow_download, status } = upload;
+    if (!Number.isSafeInteger(reference_id) || reference_id <= 0 || typeof name !== 'string'
+      || !Number.isSafeInteger(size) || size < 0 || typeof type !== 'string'
+      || typeof allow_download !== 'boolean' || typeof status !== 'string') throw Error('INVALID_RESPONSE');
+    return { reference_id, name, size, type, allow_download, status };
+  });
+  return { description: detail.description, uploads };
 }
 export const downloadableHomeworkUpload = (upload: HomeworkUpload) => upload.type === 'document' && upload.allow_download && upload.status === 'ready';
 export function homeworkText(description: string) {
@@ -183,6 +195,19 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
   }
   return statuses;
 }
+const refreshFailureLabels = {
+  todos: 'LNT 待办更新失败',
+  homework: '部分作业详情更新失败',
+  term: 'LNT 当前学期读取失败',
+  courses: 'LNT 课程更新失败',
+  history: '历史签到读取失败',
+  rollcalls: 'LNT 进行中签到更新失败',
+  schedule: '教务课表更新失败',
+  exams: '考试安排更新失败',
+};
+type RefreshResource = keyof typeof refreshFailureLabels;
+type ReadResource = <T>(kind: RefreshResource, read: () => Promise<T>) => Promise<T | undefined>;
+
 type SchoolFailure = { code?: string; httpStatus?: number; loginStage?: string; needsLogin?: boolean };
 function loginRetryMessage(error: unknown) {
   const { code, needsLogin } = (error as SchoolFailure) ?? {};
@@ -465,9 +490,35 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     })().finally(() => { if (restoring === attempt) restoring = null; });
     return restoring = attempt;
   }
+  async function readHomework(todo: SchoolTodo, account: Account) {
+    const response = await device.read('homework', { activityId: todo.id }, account) as { id?: unknown; course_id?: unknown; type?: unknown; data?: { description?: unknown }; uploads?: unknown } | null;
+    if (response?.id !== todo.id || response.course_id !== todo.course_id || response.type !== todo.type) throw Error('INVALID_RESPONSE');
+    return homeworkDetailFrom({ description: response.data?.description, uploads: response.uploads });
+  }
+  async function readTodos(account: Account, version: number, resource: ReadResource) {
+    const listed = await resource('todos', async () => {
+      const response = await device.read('todos', undefined, account) as { success?: unknown; todo_list?: unknown } | null;
+      if (response?.success === false) throw Error('INVALID_TODOS');
+      return todosFrom(response?.todo_list);
+    });
+    if (!current(version) || listed === undefined) return;
+    const previous = new Map(state.todos.map(item => [todoKey(item), item.detail]));
+    const details = new Map<string, Promise<HomeworkDetail | undefined>>();
+    await Promise.all(listed.map(async todo => {
+      if (todo.type !== 'homework') return;
+      const key = todoKey(todo);
+      let reading = details.get(key);
+      if (!reading) {
+        reading = resource('homework', () => readHomework(todo, account));
+        details.set(key, reading);
+      }
+      const detail = await reading ?? previous.get(key);
+      if (detail) todo.detail = detail;
+    }));
+    return { todos: listed, todosAt: now() };
+  }
   async function readHistory(courses: SchoolCourse[], account: Account, day?: string): Promise<SchoolHistory[]> {
-    const studentId = account.lntId;
-    const responses = await Promise.allSettled(courses.map(async course => historyFrom(await device.read('history', { courseId: course.id, studentId }, account), course, day)));
+    const responses = await Promise.allSettled(courses.map(async course => historyFrom(await device.read('history', { courseId: course.id }, account), course, day)));
     const failure = readFailure(responses);
     if (failure) throw failure.reason;
     return responses.flatMap(result => result.status === 'fulfilled' ? result.value : []);
@@ -522,17 +573,16 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (!current(version)) return false;
         const { account } = state;
         if (!account) return false;
-        const failures: { label: string; error: unknown }[] = [];
-        async function resource<T>(label: string, read: () => Promise<T>): Promise<T | undefined> {
+        const failures: { kind: RefreshResource; error: unknown }[] = [];
+        async function resource<T>(kind: RefreshResource, read: () => Promise<T>): Promise<T | undefined> {
           try { return await read(); }
           catch (error) {
-            failures.push({ label, error });
+            failures.push({ kind, error });
             void logRuntime('school-request', 'failed', error);
             return undefined;
           }
         }
         const next: Partial<SavedLearning> = {};
-        let fetchedTerm: SchoolTerm | undefined;
         let historySaved = false;
         const revisionAtReadStart = pollRevision;
         const day = historyDate(refreshAt);
@@ -541,7 +591,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           const historyCourses = login ? courses : coursesOnDay(courses, schedule, refreshAt);
           if (!login && !historyCourses.length) return;
           const previous = sameTerm ? next.history ?? state.history : [];
-          const fetched = await resource('历史签到读取失败', () => readHistory(historyCourses, account!, login ? undefined : day));
+          const fetched = await resource('history', () => readHistory(historyCourses, account!, login ? undefined : day));
           if (!current(version)) return;
           if (fetched !== undefined) {
             if (login) next.history = sortHistory(fetched);
@@ -561,84 +611,53 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         }
 
         progress('正在读取 LNT 学习数据');
-        const todosRead = (async () => {
-          const listed = await resource('LNT 待办更新失败', async () => {
-            const response = await device.read('todos', undefined, account) as { success?: unknown; todo_list?: unknown } | null;
-            if (response?.success === false) throw Error('INVALID_TODOS');
-            return todosFrom(response?.todo_list);
+        const updateCourses = async () => {
+          const term = await resource('term', async () => lntTermFrom(await device.read('lntTerms', undefined, account)));
+          if (!current(version) || !term) return;
+          const courses = await resource('courses', async () => {
+            const response = await device.read('courses', { semesterId: term.id }, account) as { success?: unknown; courses?: unknown } | null;
+            if (response?.success === false) throw Error('INVALID_COURSES');
+            return coursesFrom(response?.courses, term);
           });
-          if (!current(version) || listed === undefined) return;
-          const previous = new Map(state.todos.map(item => [todoKey(item), item.detail]));
-          const details = new Map<string, Promise<HomeworkDetail | undefined>>();
-          await Promise.all(listed.map(async todo => {
-            if (todo.type !== 'homework') return;
-            const key = todoKey(todo);
-            let reading = details.get(key);
-            if (!reading) {
-              reading = resource('部分作业详情更新失败', async () => {
-                const response = await device.read('homework', { activityId: todo.id }, account) as { id?: unknown; course_id?: unknown; type?: unknown; data?: { description?: unknown }; uploads?: unknown } | null;
-                if (response?.id !== todo.id || response?.course_id !== todo.course_id || response?.type !== todo.type) throw Error('INVALID_RESPONSE');
-                return homeworkDetailFrom({ description: response.data?.description, uploads: response.uploads });
-              });
-              details.set(key, reading);
-            }
-            const detail = await reading ?? previous.get(key);
-            if (detail) todo.detail = detail;
-          }));
-          next.todos = listed;
-          next.todosAt = now();
-        })();
-        const coursesRead = (async () => {
-          fetchedTerm = await resource('LNT 当前学期读取失败', async () => lntTermFrom(await device.read('lntTerms', undefined, account)));
-          if (!current(version)) return;
-          if (fetchedTerm) {
-            const term = fetchedTerm;
-            const courses = await resource('LNT 课程更新失败', async () => {
-              const response = await device.read('courses', { semesterId: term.id }, account) as { success?: unknown; courses?: unknown } | null;
-              if (response?.success === false) throw Error('INVALID_COURSES');
-              return coursesFrom(response?.courses, term);
-            });
-            if (!current(version)) return;
-            if (courses !== undefined) {
-              next.term = term;
-              next.courses = courses;
-              next.coursesAt = now();
-              if (state.term?.id !== term.id) {
-                next.history = [];
-                next.historyAt = null;
-              } else {
-                const owners = new Map(courses.map(course => [course.id, course.name]));
-                next.history = state.history.filter(item => owners.has(item.course_id)).map(item =>
-                  item.course_name === owners.get(item.course_id) ? item : { ...item, course_name: owners.get(item.course_id)! });
-              }
-            }
+          if (!current(version) || courses === undefined) return term;
+          const sameTerm = state.term?.id === term.id;
+          next.term = term;
+          next.courses = courses;
+          next.coursesAt = now();
+          if (!sameTerm) {
+            next.history = [];
+            next.historyAt = null;
+          } else {
+            const owners = new Map(courses.map(course => [course.id, course.name]));
+            next.history = state.history.filter(item => owners.has(item.course_id)).map(item =>
+              item.course_name === owners.get(item.course_id) ? item : { ...item, course_name: owners.get(item.course_id)! });
           }
-          // When timetable refresh is enabled, ordinary history must use the updated timetable.
-          if (login && next.courses !== undefined) await updateHistory(next.courses, null, state.term?.id === next.term?.id);
-          else if (!includeSchedule && next.courses !== undefined)
-            await updateHistory(next.courses, state.schedule, state.term?.id === next.term?.id);
-        })();
-        const rollcallsRead = (async () => {
+          // Ordinary history waits for the updated timetable when timetable refresh is enabled.
+          if (login || !includeSchedule) await updateHistory(courses, state.schedule, sameTerm);
+          return term;
+        };
+        const updateRollcalls = async () => {
           if (!login && pollingRollcalls(account)) return;
           const reading = { identity, accountId: account.lntId, at: now(), result: device.read('rollcalls', undefined, account).then(rollcallsFrom) };
           foregroundRollcalls = reading;
           try {
-            const rollcalls = await resource('LNT 进行中签到更新失败', () => reading.result);
+            const rollcalls = await resource('rollcalls', () => reading.result);
             if (rollcalls !== undefined) {
               next.rollcalls = rollcalls;
               next.rollcallsAt = reading.at;
             }
           } finally { if (foregroundRollcalls === reading) foregroundRollcalls = undefined; }
-        })();
-        await Promise.all([todosRead, coursesRead, rollcallsRead]);
+        };
+        const [todos, fetchedTerm] = await Promise.all([readTodos(account, version, resource), updateCourses(), updateRollcalls()]);
         if (!current(version)) return false;
+        Object.assign(next, todos);
 
         progress('正在读取教务数据');
         const examSkipped = login && !!device.readExams && !fetchedTerm;
         const [schedule, exams] = await Promise.all([
-          includeSchedule ? resource('教务课表更新失败', () => readSchedule(device, account, now, state.schedule)) : undefined,
+          includeSchedule ? resource('schedule', () => readSchedule(device, account, now, state.schedule)) : undefined,
           login && device.readExams && fetchedTerm
-            ? resource('考试安排更新失败', () => device.readExams!(account, fetchedTerm))
+            ? resource('exams', () => device.readExams!(account, fetchedTerm))
             : undefined,
         ]);
         if (!current(version)) return false;
@@ -651,14 +670,14 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         }
         if (!current(version)) return false;
 
-        const sessionFailure = failures.find(({ label, error }) => loginRetryMessage(error)
-          && (label !== '考试安排更新失败' || (error as SchoolFailure)?.needsLogin));
+        const sessionFailure = failures.find(({ kind, error }) => loginRetryMessage(error)
+          && (kind !== 'exams' || (error as SchoolFailure)?.needsLogin));
         sessionError = sessionFailure?.error;
-        diagnosticError = (sessionFailure ?? failures.find(({ label }) => label !== '部分作业详情更新失败') ?? failures[0])?.error;
-        const labels = [...new Set(failures.map(({ label }) => label))];
+        diagnosticError = (sessionFailure ?? failures.find(({ kind }) => kind !== 'homework') ?? failures[0])?.error;
+        const labels = [...new Set(failures.map(({ kind }) => refreshFailureLabels[kind]))];
         if (examSkipped) labels.push('考试安排未更新（当前学期读取失败）');
         const message = labels.length ? labels.join('；') + '，已保留可用数据' : null;
-        const examMessage = examSkipped ? '当前学期读取失败，考试安排未更新' : failures.some(({ label }) => label === '考试安排更新失败') ? '考试安排更新失败，已保留原数据' : null;
+        const examMessage = examSkipped ? '当前学期读取失败，考试安排未更新' : failures.some(({ kind }) => kind === 'exams') ? '考试安排更新失败，已保留原数据' : null;
         if (login && newAccount && !Object.keys(next).length && exams === undefined) {
           failure = message ?? '学校学习数据读取失败，请重试';
           throw diagnosticError ?? Error('INVALID_RESPONSE');
@@ -683,10 +702,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         active.historySaved = success && historySaved;
         if (success && newAccount && changesCurrent) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
         if (success && sessionFailure) {
-          handleSessionFailure(sessionFailure.error, loginIdentity);
-          if (message && identity === loginIdentity) publish({ message: loginRetryMessage(sessionFailure.error) + '。' + message });
+          const retry = handleSessionFailure(sessionFailure.error, loginIdentity);
+          if (message && identity === loginIdentity) publish({ message: retry + '。' + message });
         }
-        return success && state.authenticated && (login || failures.every(({ label }) => label === '部分作业详情更新失败'));
+        return success && state.authenticated && (login || failures.every(({ kind }) => kind === 'homework'));
       } catch (error) {
         diagnosticError = error;
         if (current(version)) {
