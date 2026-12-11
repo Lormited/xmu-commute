@@ -426,7 +426,10 @@ test('batch logout removes only selected accounts and selects the first survivor
     data.settings.showWeekends = true;
     f.files.set(cacheName, JSON.stringify(data));
     await f.learning.restore();
+    const reads = () => f.runtimeRecords.filter(([operation]) => operation === 'cache-read').length;
+    const before = reads();
     assert.equal(await f.learning.logout(ids), true);
+    assert.equal(reads() - before, 1);
     assert.deepEqual(f.classCleanupCalls.at(-1), remaining);
     const reopened = fixture(f.files);
     await reopened.learning.restore();
@@ -1090,7 +1093,7 @@ test('two-site login saves the verified session before success and the first tim
   assert.deepEqual(authorized.requests, loginRequests);
   assert.deepEqual(f.calls.map(call => call.url), [
     ...loginRequests, lntRoot + 'api/todos?no-intercept=true', lntRoot + 'api/semesters', rollcallsUrl, lntRoot + 'api/activities/7', lntRoot + 'api/my-courses',
-    lntRoot + 'api/course/3/student/42/rollcalls?page=1&page_size=100', 'https://jw.xmu.edu.cn' + timetablePaths[0], 'https://jw.xmu.edu.cn' + timetablePaths[1] + '?XNXQDM=20261',
+    lntRoot + 'api/course/3/student/42/rollcalls', 'https://jw.xmu.edu.cn' + timetablePaths[0], 'https://jw.xmu.edu.cn' + timetablePaths[1] + '?XNXQDM=20261',
     'https://jw.xmu.edu.cn' + timetablePaths[2],
   ]);
   assert.equal(f.schoolBrowser.getSnapshot(), null);
@@ -2787,7 +2790,7 @@ test('history uses the course and profile ids at the school boundary with one re
   f.handler = async url => /\/course\/\d+\/student\//.test(url) ? response(url, history) : undefined;
   const data = await f.schoolDevice.read('history', { courseId: 3, studentId: 42 });
   assert.deepEqual(data, history);
-  assert.equal(f.calls[0].url, 'https://lnt.xmu.edu.cn/api/course/3/student/42/rollcalls?page=1&page_size=100');
+  assert.equal(f.calls[0].url, 'https://lnt.xmu.edu.cn/api/course/3/student/42/rollcalls');
   assert.equal(f.calls.length, 1);
   for (const params of [undefined, { courseId: '../4', studentId: 42 }, { courseId: 3, studentId: '42?other=1' }, { courseId: -1, studentId: 42 }]) {
     await assert.rejects(f.schoolDevice.read('history', params), { code: 'INVALID_HISTORY_QUERY' });

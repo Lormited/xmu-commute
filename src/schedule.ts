@@ -1,5 +1,5 @@
 import { academicTermLabel, courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './learning-model.ts';
-import type { Account, LearningSnapshot, SchoolDevice } from './learning.ts';
+import type { Account, LearningSnapshot, SchoolCourse, SchoolDevice } from './learning.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
   const time = schoolClock(now).toISOString().slice(11, 16);
@@ -31,8 +31,12 @@ function time(value: unknown) {
 }
 export function scheduleRowsFrom(rowsValue: unknown): SchoolScheduleRow[] {
   const response = rowsValue as { success?: boolean; pkjgList?: unknown } | null;
-  if (response?.success !== true || !Array.isArray(response.pkjgList)) throw Error('INVALID_SCHEDULE');
-  const rows = response.pkjgList.map(row => ({ WID: text(row?.WID), BJDM: text(row?.BJDM), KCMC: text(row?.KCMC),
+  if (response?.success !== true) throw Error('INVALID_SCHEDULE');
+  return scheduleRows(response.pkjgList);
+}
+export function scheduleRows(value: unknown): SchoolScheduleRow[] {
+  if (!Array.isArray(value)) throw Error('INVALID_SCHEDULE');
+  const rows = value.map(row => ({ WID: text(row?.WID), BJDM: text(row?.BJDM), KCMC: text(row?.KCMC),
     JASMC: row?.JASMC == null ? '' : text(row.JASMC), JSXM: row?.JSXM == null ? '' : text(row.JSXM),
     XQ: number(row?.XQ), KSJCDM: number(row?.KSJCDM), JSJCDM: number(row?.JSJCDM),
     KSSJ: time(row?.KSSJ), JSSJ: time(row?.JSSJ), ZCMC: text(row?.ZCMC), JCFADM: text(row?.JCFADM) }));
@@ -137,56 +141,102 @@ function mergeCourseArrangements(arrangements: CourseArrangement[]) {
   return [...groups.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time) || a.start - b.start);
 }
 
-export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'schedule'>, now = new Date()) {
-  const schedule = data.schedule;
-  const name = academicTermLabel(schedule?.jwTermCode);
-  const grouped = new Map<string, SchoolScheduleRow[]>();
-  for (const row of schedule?.rows ?? []) {
-    const ranges = teachingWeeks(row.ZCMC);
-    const weeks = schedule!.weeks.filter(week => matchesTeachingWeek(ranges, week));
-    const key = JSON.stringify([row.BJDM, weeks, row.XQ, row.KSSJ, row.JSSJ, row.KSJCDM, row.JSJCDM, row.JCFADM]);
-    const group = grouped.get(key);
-    if (group) group.push(row); else grouped.set(key, [row]);
+function courseIdsByClass(courses: SchoolCourse[]) {
+  const ids = new Map<string, string | null>();
+  for (const { course_code, id } of courses) {
+    ids.set(course_code, ids.has(course_code) ? null : String(id));
   }
-  const rows = [...grouped.values()].map(group => ({ ...group[0],
-    JASMC: [...new Set(group.map(row => row.JASMC).filter(Boolean))].join('、'),
-    JSXM: [...new Set(group.map(row => row.JSXM).filter(Boolean))].join('、'),
-  }));
-  const schoolDay = historyDate(now);
+  return ids;
+}
+
+function calendar(schedule: SchoolSchedule | null, now: Date) {
   const anchor = monday(schoolClock(new Date(schedule?.weekAt ?? now.getTime())));
   const weekFor = (date: Date) => (schedule?.currentWeek ?? 1) + weeksSince(schoolClock(date), anchor);
-  const courseId = (row: SchoolScheduleRow) => {
-    const matches = data.courses.filter(course => course.course_code === row.BJDM);
-    return matches.length === 1 ? String(matches[0].id) : 'jw:' + row.BJDM;
-  };
-  const periods = Array.from({ length: rows.reduce((length, row) => Math.max(length, row.JSJCDM), defaultPeriods.length) },
-    (_, index) => defaultPeriods[index] ?? ['', '']);
-  const sessions: Session[] = rows.map((row, index) => ({
-    id: row.WID + ':' + index, courseId: courseId(row), day: row.XQ - 1, start: row.KSJCDM - 1,
-    length: row.JSJCDM - row.KSJCDM + 1, room: row.JASMC, teacher: row.JSXM,
-    time: row.KSSJ + ' — ' + row.JSSJ, planId: row.JCFADM, weeks: row.ZCMC,
-  }));
-  const courseIds = [...new Set([...data.courses.map(course => String(course.id)), ...sessions.map(session => session.courseId)])];
+  return { anchor, weekFor };
+}
+
+export function coursesOnDay(courses: SchoolCourse[], schedule: SchoolSchedule | null, date: Date) {
+  if (!schedule) return [];
+  const week = calendar(schedule, date).weekFor(date);
+  if (!schedule.weeks.includes(week)) return [];
+  const weekday = schoolWeekday(date) + 1;
+  const classes = new Set(schedule.rows.filter(row =>
+    row.XQ === weekday && matchesTeachingWeek(teachingWeeks(row.ZCMC), week)).map(row => row.BJDM));
+  const ids = courseIdsByClass(courses);
+  return courses.filter(course => classes.has(course.course_code) && ids.get(course.course_code) === String(course.id));
+}
+
+export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'schedule'>, now = new Date()) {
+  const { courses, schedule } = data;
+  const name = academicTermLabel(schedule?.jwTermCode);
+  const classIds = courseIdsByClass(courses);
+  const courseId = (row: SchoolScheduleRow) => classIds.get(row.BJDM) ?? 'jw:' + row.BJDM;
+  const arrangements = new Map<string, SchoolScheduleRow[]>();
+  const weeksByExpression = new Map<string, number[]>();
+  const groups = new Map<string, { row: SchoolScheduleRow; rooms: Set<string>; teachers: Set<string>; weeks: number[] }>();
+  for (const row of schedule?.rows ?? []) {
+    const id = courseId(row);
+    const entries = arrangements.get(id);
+    if (entries) entries.push(row); else arrangements.set(id, [row]);
+    let weeks = weeksByExpression.get(row.ZCMC);
+    if (!weeks) {
+      const ranges = teachingWeeks(row.ZCMC);
+      weeks = schedule!.weeks.filter(week => matchesTeachingWeek(ranges, week));
+      weeksByExpression.set(row.ZCMC, weeks);
+    }
+    const key = JSON.stringify([row.BJDM, weeks, row.XQ, row.KSSJ, row.JSSJ, row.KSJCDM, row.JSJCDM, row.JCFADM]);
+    let group = groups.get(key);
+    if (!group) {
+      group = { row, weeks, rooms: new Set(), teachers: new Set() };
+      groups.set(key, group);
+    }
+    if (row.JASMC) group.rooms.add(row.JASMC);
+    if (row.JSXM) group.teachers.add(row.JSXM);
+  }
+
+  const { anchor, weekFor } = calendar(schedule, now);
+  const schoolDay = historyDate(now);
+  const lntCourses = new Map<string, Course>();
+  for (const course of courses) {
+    const id = String(course.id);
+    lntCourses.set(id, { id, title: course.name, teacher: '', room: '', ...courseColors[lntCourses.size % courseColors.length] });
+  }
+  const byCourse = new Map(lntCourses);
+  const bySession = new Map<string, Course>();
+  const sessionsByWeek = new Map<number, Session[]>();
+  const sessions: Session[] = [];
+  let periodCount = defaultPeriods.length;
+  for (const { row, weeks, rooms, teachers } of groups.values()) {
+    const id = courseId(row);
+    const { color, tint } = byCourse.get(id) ?? courseColors[byCourse.size % courseColors.length];
+    const course = { id, title: row.KCMC, teacher: [...teachers].join('、'), room: [...rooms].join('、'), color, tint };
+    const session = { id: row.WID + ':' + sessions.length, courseId: id, day: row.XQ - 1, start: row.KSJCDM - 1,
+      length: row.JSJCDM - row.KSJCDM + 1, room: course.room, teacher: course.teacher,
+      time: row.KSSJ + ' — ' + row.JSSJ, planId: row.JCFADM, weeks: row.ZCMC };
+    sessions.push(session);
+    bySession.set(session.id, course);
+    if (arrangements.get(id)![0] === row) byCourse.set(id, course);
+    periodCount = Math.max(periodCount, row.JSJCDM);
+    for (const week of new Set(weeks)) {
+      const list = sessionsByWeek.get(week);
+      if (list) list.push(session); else sessionsByWeek.set(week, [session]);
+    }
+  }
+  const periods = Array.from({ length: periodCount }, (_, index) => defaultPeriods[index] ?? ['', '']);
   return {
     sessions, periods,
     name, currentWeek: weekFor(now), weekFor, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
-    sessionsForWeek(week: number): Session[] {
-      if (!schedule?.weeks.includes(week)) return [];
-      return sessions.filter(session => matchesTeachingWeek(teachingWeeks(session.weeks!), week));
-    },
+    sessionsForWeek(week: number): Session[] { return sessionsByWeek.get(week)?.slice() ?? []; },
     courseArrangements(id: string) {
-      if (!schedule) return [];
-      return mergeCourseArrangements(schedule.rows.filter(row => courseId(row) === id).map(row => ({
+      return mergeCourseArrangements((arrangements.get(id) ?? []).map(row => ({
         day: row.XQ - 1, start: row.KSJCDM - 1, length: row.JSJCDM - row.KSJCDM + 1,
         time: row.KSSJ + ' — ' + row.JSSJ, room: row.JASMC, weeks: [row.ZCMC],
       })));
     },
     courseFor(id: string, session?: Session): Course | undefined {
-      const row = rows[sessions.findIndex(item => item.courseId === id && (!session || item.id === session.id))];
-      const course = data.courses.find(course => String(course.id) === id);
-      if (!row && !course) return;
-      const appearance = courseColors[courseIds.indexOf(id) % courseColors.length];
-      return { id, title: row?.KCMC ?? course!.name, teacher: row?.JSXM ?? '', room: row?.JASMC ?? '', color: appearance.color, tint: appearance.tint };
+      const candidate = session ? bySession.get(session.id) : byCourse.get(id);
+      const course = candidate?.id === id ? candidate : lntCourses.get(id);
+      return course && { ...course };
     },
     weekDays(week: number, displayDay = schoolDay) {
       return Array.from({ length: 7 }, (_, day) => {
@@ -200,11 +250,13 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
 export function classReminderPlan(accountId: number | null, schedule: SchoolSchedule | null, minutes: number, now: number) {
   if (!accountId || !schedule) return [];
   const anchor = monday(schoolClock(new Date(schedule.weekAt)));
+  const firstWeek = schedule.currentWeek + weeksSince(schoolClock(new Date(now)), anchor);
+  const weeks = schedule.weeks.filter(week => week >= firstWeek);
   type Occurrence = { row: SchoolScheduleRow; startAt: number; endAt: number };
   const days = new Map<string, Occurrence[]>();
   for (const row of schedule.rows) {
     const ranges = teachingWeeks(row.ZCMC);
-    for (const week of schedule.weeks) {
+    for (const week of weeks) {
       if (!matchesTeachingWeek(ranges, week)) continue;
       const date = new Date(anchor);
       date.setUTCDate(date.getUTCDate() + (week - schedule.currentWeek) * 7 + row.XQ - 1);

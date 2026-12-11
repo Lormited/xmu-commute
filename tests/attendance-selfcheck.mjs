@@ -278,8 +278,12 @@ test('local number receipt leaves school history, cards and worker untouched', a
   assert.equal(app.navigationLog.at(-1), '/'); app.rerender();
   const home = app.page('../app/(tabs)/index.tsx');
   assert.ok(home(node => node.props?.label === '学校返回的活动名称，数字签到，去签到'));
+  home(node => node.props?.label === '同课另一个活动，数字签到，去签到').props.onPress();
+  assert.deepEqual({ ...app.navigationLog.at(-1).params }, { id: '82' });
   home(node => node.props?.label === '模拟签到，数字签到，去签到').props.onPress();
-  assert.equal(app.navigationLog.at(-1).pathname, '/attendance'); app.rerender();
+  assert.equal(app.navigationLog.at(-1).pathname, '/attendance');
+  assert.deepEqual({ ...app.navigationLog.at(-1).params }, { simulationId: app.context.simulation.id });
+  app.rerender();
   assert.equal(app.find(node => node.props?.label === '查询签到码'), undefined);
   app.enter('9999'); await app.flush();
   assert.ok(app.find(node => node.props?.children === '签到码不正确'));

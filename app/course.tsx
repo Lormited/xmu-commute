@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useLearning } from '@/learning-context';
@@ -6,9 +7,12 @@ import { Button, DetailScreen, Note, s } from '@/ui';
 export default function CourseDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { data, timetable } = useLearning();
-  const course = timetable.courseFor(id);
-  if (!data.account || !course) return <DetailScreen title="课程详情"><Note>当前课程不可用，请返回学习页。</Note><Button label="返回学习" onPress={() => router.dismissTo('/learning')} /></DetailScreen>;
-  const arrangements = timetable.courseArrangements(id);
+  const detail = useMemo(() => {
+    const course = timetable.courseFor(id);
+    return course && { course, arrangements: timetable.courseArrangements(id) };
+  }, [timetable, id]);
+  if (!data.account || !detail) return <DetailScreen title="课程详情"><Note>当前课程不可用，请返回学习页。</Note><Button label="返回学习" onPress={() => router.dismissTo('/learning')} /></DetailScreen>;
+  const { course, arrangements } = detail;
   return <DetailScreen title="课程详情">
     <Text selectable style={s.title}>{course.title}</Text>
     <View style={s.detailBox}>

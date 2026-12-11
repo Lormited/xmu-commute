@@ -7,13 +7,13 @@ import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 
 const boundAccount = { lntId: 42, studentNumber: '001234', name: '测试同学' };
 const todo = { id: 7, course_id: 3, course_name: '测试课程', title: '学校待办', type: 'homework', end_time: '2026-11-10T12:00:00Z', is_locked: false };
-const course = { id: 3, course_code: '001-A', name: '学校课程', semester_id: 9, extra: 'preserved' };
+const course = { id: 3, course_code: '001-A', name: '学校课程', semester_id: 9 };
 const terms = { datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '2026 秋季学期' }] } } };
 const term = { id: 9, name: 'LNT 秋季' };
 const lntTerms = { semesters: [{ ...term, is_active: true }] };
 const weeks = { success: true, currentZc: '8', zcList: Array.from({ length: 18 }, (_, i) => ({ ZC: String(i + 1) })) };
 const scheduleRow = { WID: 'row-1', BJDM: '001-A', KCMC: '学校课程', JASMC: '教学楼 101', JSXM: '张老师', XQ: '1', KSJCDM: '1', JSJCDM: '2', KSSJ: '0800', JSSJ: '0940', ZCMC: '1-2,7-9周', JCFADM: 'plan-a' };
-const schoolData = action => ({ todos: { todo_list: [todo] }, rollcalls: { rollcalls: [] }, lntTerms, jwTerms: terms, jwWeek: weeks, courses: { courses: [course] }, history: { rollcalls: [] }, jwSchedule: { success: true, pkjgList: [scheduleRow] } })[action];
+const schoolData = action => ({ todos: { todo_list: [todo] }, rollcalls: { rollcalls: [] }, lntTerms, jwTerms: terms, jwWeek: weeks, courses: { courses: [{ ...course, timetables: ['unused'] }] }, history: { rollcalls: [] }, jwSchedule: { success: true, pkjgList: [scheduleRow] } })[action];
 const previous = JSON.stringify({ version: 1, account: boundAccount, todos: [todo], todosAt: 1000, term, courses: [], coursesAt: 1000,
   schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], attendance: {}, refreshSchedule: false });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -65,6 +65,25 @@ function fixture(raw = null, account = raw ? boundAccount : null) {
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
+
+test('one refresh shares the detail of repeated homework and stores only learning fields', async () => {
+  const f = fixture(previous);
+  await f.learning.restore();
+  const read = f.device.read;
+  let details = 0;
+  f.device.read = async (action, params) => {
+    if (action === 'todos') return { todo_list: [todo, { ...todo, routing: 'unused' }] };
+    if (action === 'homework') {
+      details++;
+      return { ...todo, data: { description: '正文' }, uploads: [] };
+    }
+    return read(action, params);
+  };
+  assert.equal(await f.learning.refresh(), true);
+  assert.equal(details, 1);
+  const expected = { ...todo, detail: { description: '正文', uploads: [] } };
+  assert.deepEqual(JSON.parse(f.stored()).todos, [expected, expected]);
+});
 
 test('refresh overlaps homework and courses before reading activities or committing the batch', async () => {
   const f = fixture(previous), detail = deferred();

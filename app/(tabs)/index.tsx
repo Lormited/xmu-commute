@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, Text, View, useWindowDimensions, type ScrollViewInstance } from 'react-native';
 import { router } from 'expo-router';
 import { useLearning } from '@/learning-context';
-import { methodLabel, schoolClock, todayAttendanceLabel } from '@/learning-model';
+import { methodLabel, schoolClock, todayAttendanceLabel, type Course, type Method } from '@/learning-model';
 import { currentCourseIndex, schoolWeekday } from '@/schedule';
 import { todayAttendanceStatuses } from '@/learning';
 import { TodayCourseCard } from '@/today-course-card';
@@ -20,27 +20,31 @@ export default function Today() {
     const today = timetable.sessionsForWeek(week).filter(item => item.day === day).sort((a, b) => a.start - b.start);
     return { today, courseIndex: currentCourseIndex(today, todayDate) };
   }, [timetable, todayDate]);
-  const statuses = todayAttendanceStatuses(today, data.history, data.rollcalls, todayDate, data.rollcallsAt);
+  const statuses = useMemo(() => todayAttendanceStatuses(today, data.history, data.rollcalls, todayDate, data.rollcallsAt),
+    [today, data.history, data.rollcalls, todayDate, data.rollcallsAt]);
   const title = schoolClock(todayDate).toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'long' }).replace('星期', ' · 星期');
-  const active = data.rollcalls.map(item => ({ ...item, local: false }));
-  if (simulation) active.unshift({ id: simulation.id, method: simulation.method, title: '模拟签到', courseId: '', time: '', local: true });
+  const hasAttendance = !!simulation || data.rollcalls.length > 0;
   const cardWidth = Math.min(Math.min(carouselWidth, 440) - 84, 300);
   const courseId = today[courseIndex]?.id;
   const offset = Math.max(0, courseIndex) * (cardWidth + 12);
   const centerCourse = useCallback(() => carousel.current?.scrollTo({ x: offset, animated: false }), [offset]);
   useEffect(() => { contentWidth.current = null; centerCourse(); }, [centerCourse, courseId, todayDate]);
-  const attendanceCards = active.length > 0 && <View style={{ marginHorizontal: 24, marginTop: data.account && courseId ? 2 : 22, marginBottom: 22, gap: 10 }}>{active.map(item => {
-    const course = timetable.courseFor(item.courseId);
-    const name = item.title ?? course?.title ?? '签到活动';
-    const method = item.method;
-    return <Tap haptic key={(item.local ? 'local:' : 'school:') + item.id} label={name + '，' + methodLabel[method] + '，去签到'} onPress={() => router.push({ pathname: '/attendance', params: item.local ? { simulationId: item.id } : { id: item.id } })}>
+  function attendanceCard(params: { id: string } | { simulationId: string }, method: Method, name: string, course?: Course) {
+    return <Tap haptic key={'id' in params ? 'school:' + params.id : 'local:' + params.simulationId} label={name + '，' + methodLabel[method] + '，去签到'} onPress={() => router.push({ pathname: '/attendance', params })}>
         <Glass style={{ padding: 14, minHeight: 72, flexDirection: 'row', gap: 12, alignItems: 'center', borderRadius: 22 }}>
           <View style={{ width: 36, height: 36, borderRadius: 13, backgroundColor: course?.tint ?? c.pale, alignItems: 'center', justifyContent: 'center' }}><Icon name={method === 'number' ? 'keypad-outline' : method === 'qr' ? 'scan-outline' : 'locate-outline'} size={20} color={course?.color ?? c.icon} /></View>
           <View style={{ flex: 1, gap: 4 }}><Text style={s.todoTitle} numberOfLines={1}>{name}</Text><Text style={s.todoMeta}>{methodLabel[method]}</Text></View>
           <View style={{ backgroundColor: '#eee5f3', borderRadius: 16, minHeight: 40, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' }}><Text style={{ fontSize: 12, color: c.secondary, fontWeight: '600' }}>去签到</Text></View>
         </Glass>
     </Tap>;
-  })}</View>;
+  }
+  const attendanceCards = hasAttendance && <View style={{ marginHorizontal: 24, marginTop: data.account && courseId ? 2 : 22, marginBottom: 22, gap: 10 }}>
+    {simulation && attendanceCard({ simulationId: simulation.id }, simulation.method, '模拟签到')}
+    {data.rollcalls.map(item => {
+      const course = timetable.courseFor(item.courseId);
+      return attendanceCard({ id: item.id }, item.method, item.title ?? course?.title ?? '签到活动', course);
+    })}
+  </View>;
   if (!data.account) return <Screen tab title={title}>
     {attendanceCards}
     <StateCard icon="school-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={login} />
@@ -58,13 +62,13 @@ export default function Today() {
           const course = timetable.courseFor(session.courseId, session)!;
           const status = statuses.get(session.id) ?? 'not-started';
           return <Tap haptic key={session.id} label={'查看' + course.title + '课程详情，' + todayAttendanceLabel[status]} onPress={() => router.push({ pathname: '/course', params: { id: course.id } })}>
-            <TodayCourseCard session={session} width={cardWidth} attendance={status} />
+            <TodayCourseCard session={session} course={course} width={cardWidth} attendance={status} />
           </Tap>;
         })}
       </ScrollView> : <StateCard icon="sunny-outline" title="今天没有课程" />}
     </ResourceBlock>
     {attendanceCards}
-    <View style={{ marginTop: (list.length || active.length) ? 23 : 43 }}><Section title="作业" action="查看全部" onPress={() => router.navigate('/learning')} /></View>
+    <View style={{ marginTop: (list.length || hasAttendance) ? 23 : 43 }}><Section title="作业" action="查看全部" onPress={() => router.navigate('/learning')} /></View>
     <ResourceBlock resource="lnt" emptyTitle="暂无作业">
       <View style={{ marginHorizontal: 24 }}><RowGroup>{list.slice(0, 3).map((todo, index) => <TodoRow key={todo.id} todo={todo} flushTop={index === 0} last={index === 2} />)}</RowGroup></View>
     </ResourceBlock>

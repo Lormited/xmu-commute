@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type AccessibilityRole, type AccessibilityState, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
@@ -83,7 +83,7 @@ function Page({ children, tab = false, resource, title, back = false, headerActi
     <PageScrollContext.Provider value={{ tab, enabled: enabled && data.authenticated && !signingIn, pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
-export function Screen(props: { children: ReactNode; tab?: boolean; resource?: Resource; title: string; headerAction?: ReactNode; titleProps?: TextProps; back?: boolean; scroll?: boolean; headerGap?: number; allowRefresh?: boolean }) {
+export function Screen(props: ComponentProps<typeof Page>) {
   return <Page {...props} />;
 }
 export function goBack() { if (router.canGoBack()) router.back(); else router.replace('/'); }
@@ -128,12 +128,14 @@ export function SchoolLoginNotice() {
 }
 export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
   const { data, login } = useLearning();
-  const status = (resource === 'lnt' && data.todos.length) || (resource === 'courses' && data.courses.length) || (resource === 'jw' && data.schedule?.rows.length) || (resource === 'history' && data.history.length) ? 'ready' : resource === 'history' && data.historyRefreshing ? 'loading' : 'empty';
   if (!data.account) return <StateCard icon="lock-closed-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={async () => { const ok = await login(); if (ok) router.dismissTo('/'); return ok; }} />;
-  if (status === 'loading') return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 18 }}><View style={s.inline}><ActivityIndicator color={c.accent} /><Text accessibilityLiveRegion="polite" style={s.body}>正在加载</Text></View>{[1, 0.75, 0.45].map((size, i) => <View key={i} style={{ height: 14, width: (size * 100 + '%') as '100%', borderRadius: 7, backgroundColor: '#e9e1ed' }} />)}</Glass>;
-  const fetchedAt = resource === 'lnt' ? data.todosAt : resource === 'courses' ? data.coursesAt : resource === 'jw' ? data.scheduleAt : data.historyAt;
+  const [count, fetchedAt] = resource === 'jw' ? [data.schedule?.rows.length, data.scheduleAt]
+    : resource === 'courses' ? [data.courses.length, data.coursesAt]
+    : resource === 'history' ? [data.history.length, data.historyAt]
+    : [data.todos.length, data.todosAt];
+  if (!count && resource === 'history' && data.historyRefreshing) return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 18 }}><View style={s.inline}><ActivityIndicator color={c.accent} /><Text accessibilityLiveRegion="polite" style={s.body}>正在加载</Text></View>{[1, 0.75, 0.45].map((size, i) => <View key={i} style={{ height: 14, width: (size * 100 + '%') as '100%', borderRadius: 7, backgroundColor: '#e9e1ed' }} />)}</Glass>;
   if (fetchedAt === null) return <StateCard icon="file-tray-outline" title="尚未获取数据" description="请刷新或重新登录后查看。" />;
-  if (status === 'empty' && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
+  if (!count && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
   return <>{children}</>;
 }
 export function StateCard({ icon, title, description, action, onPress, busy, haptic = false }: { icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; busy?: boolean; haptic?: boolean }) {
@@ -143,14 +145,10 @@ export function RowGroup({ children }: { children: ReactNode }) {
   const { data } = useLearning();
   return <View style={data.listStyle === 'group' ? s.groupList : { gap: data.listStyle === 'soft' ? 8 : 0 }}>{children}</View>;
 }
-function useRowStyle() {
-  const { data } = useLearning();
-  return { variant: data.listStyle, rowStyle: data.listStyle === 'soft' ? s.softRow : undefined };
-}
 export function TodoRow({ todo, last = false, flushTop = false, preview }: ({ preview: true; todo?: Todo } | { preview?: false; todo: Todo }) & { last?: boolean; flushTop?: boolean }) {
   const { data } = useLearning();
-  const { variant, rowStyle } = useRowStyle();
-  const style = [s.todoRow, rowStyle, flushTop && variant === 'space' && { paddingTop: 0, minHeight: 61 }];
+  const variant = data.listStyle;
+  const style = [s.todoRow, variant === 'soft' && s.softRow, flushTop && variant === 'space' && { paddingTop: 0, minHeight: 61 }];
   const title = todo?.title ?? '作业标题';
   const course = todo?.course ?? '课程名称';
   const label = title + '，' + course + (todo?.deadline ? '，' + todo.deadline : '');
@@ -163,9 +161,10 @@ export function TodoRow({ todo, last = false, flushTop = false, preview }: ({ pr
     : <Tap haptic label={label} onPress={() => router.push({ pathname: '/todo', params: { id: todo.id, ...(data.account ? { accountId: String(data.account.lntId) } : {}) } })} style={style}>{content}</Tap>;
 }
 export function SettingRow({ icon, title, value, onPress, danger = false, trailing, last = false, haptic = false, disabled = false }: { icon: IconName; title: string; value?: string; onPress?: () => void; danger?: boolean; trailing?: ReactNode; last?: boolean; haptic?: boolean; disabled?: boolean }) {
-  const { variant, rowStyle } = useRowStyle();
+  const { data: { listStyle: variant } } = useLearning();
+  const style = [s.settingRow, variant === 'soft' && s.softRow];
   const content = <><Icon name={icon} color={danger ? c.red : c.icon} /><Text style={s.settingLabel}>{title}</Text>{value && <Text style={s.settingValue} numberOfLines={1}>{value}</Text>}{trailing ?? (onPress && <Icon name="chevron-forward" size={15} color="#b9b2c1" />)}{variant === 'group' && !last && <View style={s.insetRule} />}</>;
-  return onPress ? <Tap haptic={haptic} disabled={disabled} label={title} onPress={onPress} style={[s.settingRow, rowStyle]}>{content}</Tap> : <View style={[s.settingRow, rowStyle]}>{content}</View>;
+  return onPress ? <Tap haptic={haptic} disabled={disabled} label={title} onPress={onPress} style={style}>{content}</Tap> : <View style={style}>{content}</View>;
 }
 export function Choice({ title, description, selected, onPress, multiple = false }: { title: string; description?: string; selected: boolean; onPress: () => void; multiple?: boolean }) {
   return <Tap onPress={onPress} role={multiple ? 'checkbox' : 'radio'} label={title} accessibilityState={{ checked: selected }} style={[s.choice, selected && { backgroundColor: '#ece3f1', borderColor: '#d6c8df' }]}><View style={{ flex: 1, gap: 5 }}><Text style={s.todoTitle}>{title}</Text>{description && <Text style={s.small}>{description}</Text>}</View><Icon name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={selected ? c.accent : '#b6a8bf'} /></Tap>;

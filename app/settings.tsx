@@ -18,8 +18,7 @@ export default function Settings() {
   }, []));
   const [changingReminder, setChangingReminder] = useState(false);
   const [reminderError, setReminderError] = useState(false);
-  const [changingExam, setChangingExam] = useState(false);
-  const [examRetry, setExamRetry] = useState<boolean | null>(null);
+  const [examSave, setExamSave] = useState<boolean | 'saving' | null>(null);
   async function toggleReminder(enabled: boolean) {
     if (changingReminder) return;
     setChangingReminder(true);
@@ -27,12 +26,10 @@ export default function Settings() {
     setChangingReminder(false);
   }
   async function toggleExam(enabled: boolean) {
-    if (changingExam) return;
-    setChangingExam(true);
-    setExamRetry(null);
+    if (examSave === 'saving') return;
+    setExamSave('saving');
     const updated = await changeExamReminders(enabled);
-    setExamRetry(updated ? null : enabled);
-    setChangingExam(false);
+    setExamSave(updated ? null : enabled);
   }
   return <DetailScreen title="设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>通知</Text>
@@ -44,13 +41,13 @@ export default function Settings() {
         void toggleReminder(enabled);
       })} {...settingSwitchColors} />} />
       <SettingRow icon="calendar-outline" title="考试提醒" trailing={<Switch
-        accessibilityLabel="考试提醒" disabled={changingExam || data.loggingIn} value={data.examReminders}
+        accessibilityLabel="考试提醒" disabled={examSave === 'saving' || data.loggingIn} value={data.examReminders}
         onValueChange={withLightFeedback((enabled: boolean) => { void toggleExam(enabled); })} {...settingSwitchColors} />} />
       {data.examReminders && <SettingRow haptic icon="calendar-outline" title="提前时间" value={`已选 ${data.examOffsets.length} 项`} onPress={() => router.push('/exam-reminder-settings')} />}
       <ClassReminderSettingsRows />
     </RowGroup>
     {reminderError && <Note tone="warning">提醒设置未能更新。请检查系统通知权限后重试。</Note>}
-    {examRetry !== null && <Note tone="warning" action="重试" onPress={() => void toggleExam(examRetry)}>考试提醒设置未能更新或通知权限未允许，请重试。</Note>}
+    {typeof examSave === 'boolean' && <Note tone="warning" action="重试" onPress={() => void toggleExam(examSave)}>考试提醒设置未能更新或通知权限未允许，请重试。</Note>}
     <Text accessibilityRole="header" style={s.sectionTitle}>通用</Text>
     <RowGroup>
       <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={data.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => void setSettings({ refreshSchedule: enabled }))} {...settingSwitchColors} />} />

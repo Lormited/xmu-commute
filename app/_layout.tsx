@@ -23,8 +23,11 @@ function Navigation() {
       // Screen listeners disappear with the popped route, before its native exit completes.
       const routes = navigation.getRootState()?.routes;
       if (!routes) return;
-      const openIds = routes.filter(route => route.name === 'attendance').map(route =>
-        (route.params as { id?: string } | undefined)?.id).filter((id): id is string => !!id);
+      const openIds: string[] = [];
+      for (const route of routes) {
+        const id = (route.params as { id?: string } | undefined)?.id;
+        if (route.name === 'attendance' && id) openIds.push(id);
+      }
       attendanceDismissed({ openIds });
     } }} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#fff' }, animation: 'fade', animationDuration: 180, gestureEnabled: false }}>
       <Stack.Screen name="(tabs)" />

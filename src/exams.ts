@@ -26,6 +26,9 @@ export function examsFrom(value: unknown, term: string, studentNumber: string): 
     const { KSRWID: id, KCM: course, KSRQ: date, KSSJMS: time, JASMC: room } = row;
     exams.push(examFrom({ id, course, date, time, room }));
   }
+  return sortedExams(exams);
+}
+function sortedExams(exams: Exam[]) {
   if (new Set(exams.map(exam => exam.id)).size !== exams.length) throw Error('INVALID_EXAMS');
   return exams.sort((a, b) => a.startAt - b.startAt);
 }
@@ -35,10 +38,10 @@ export const defaultExamOffsets: ExamOffset[] = [60, 1440];
 
 export function examReminderPlan(accountId: number | null, exams: Exam[], offsets: ExamOffset[], now: number) {
   if (!accountId) return [];
-  return exams.flatMap(exam => offsets.map(offset => ({
+  return exams.filter(exam => exam.startAt > now).flatMap(exam => offsets.map(offset => ({
     identifier: 'school-exam:' + accountId + ':' + exam.id + ':' + offset,
     accountId, exam, offset, at: exam.startAt - offset * 60000,
-  }))).filter(item => item.exam.startAt > now).sort((a, b) => a.at - b.at);
+  }))).sort((a, b) => a.at - b.at);
 }
 
 export type ExamCache = { term: string; rows: Exam[] };
@@ -54,8 +57,7 @@ export function examCacheFrom(value: unknown): ExamCache | null {
       if (parsed.startAt !== row.startAt) throw Error('INVALID_EXAMS');
       return parsed;
     });
-    if (new Set(rows.map(row => row.id)).size !== rows.length) return null;
-    return { term: cache.term, rows: rows.sort((a, b) => a.startAt - b.startAt) };
+    return { term: cache.term, rows: sortedExams(rows) };
   } catch { return null; }
 }
 export async function reconcileExamSchedules(plan: ReturnType<typeof examReminderPlan>,

@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useLearning } from '@/learning-context';
@@ -8,7 +9,8 @@ export default function Conflicts() {
   const { session, week: param } = useLocalSearchParams<{ session: string; week?: string }>();
   const { data, timetable } = useLearning();
   const week = Number(param ?? timetable.currentWeek);
-  const group = groupSessions(timetable.sessionsForWeek(week)).find(item => item.sessions.some(value => value.id === session));
+  const group = useMemo(() => groupSessions(timetable.sessionsForWeek(week)).find(item => item.sessions.some(value => value.id === session)),
+    [timetable, week, session]);
   return <SheetScreen title="重叠课程" height={Math.min(620, 104 + (group?.sessions.length ?? 1) * 154)}>
     {!data.account || !group ? <Note>当前课程不可用，请返回课表。</Note> : <>
       <Text style={s.body}>周{timetable.weekDays(week)[group.day].label} · 第 {week} 周</Text>
