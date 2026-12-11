@@ -58,10 +58,10 @@ test('ordinary history refresh constructs only Beijing-day records and sorts the
     schedule: { jwTermCode: '20261', name: '秋季', currentWeek: 8, weeks: [8], weekAt: now,
       rows: [row, { ...row, WID: 'row-2', BJDM: '002-A' }] }, scheduleAt: now }));
   const { read, save } = f.device;
-  let constructed = 0, writes = 0;
+  let unusedFieldReads = 0, writes = 0;
   const tracked = (rollcall_id, rollcall_time) => ({
     ...record, rollcall_id, rollcall_time,
-    get rollcall_status() { constructed++; return 'closed'; },
+    get rollcall_status() { unusedFieldReads++; return 'closed'; },
   });
   const responses = new Map([
     [3, [tracked(31, '2026-11-09T15:59:00Z'), tracked(32, '2026-11-10T02:15:00Z'), tracked(33, '2026-11-09T16:00:00Z')]],
@@ -92,7 +92,7 @@ test('ordinary history refresh constructs only Beijing-day records and sorts the
     assert.equal(historyLabel(historyView(learning.getSnapshot().history[0]).status), '未知');
     assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
     assert.equal(writes, 1);
-    ordinaryWork = { constructed, sorted: [...sorted] };
+    ordinaryWork = { unusedFieldReads, sorted: [...sorted] };
 
     const previous = f.stored(), before = learning.getSnapshot();
     responses.get(3)[0].status = 0;
@@ -102,17 +102,17 @@ test('ordinary history refresh constructs only Beijing-day records and sorts the
     assert.equal(writes, 2);
     responses.get(3)[0].status = 'on_call_fine';
 
-    constructed = 0; sorted.length = 0;
+    unusedFieldReads = 0; sorted.length = 0;
     assert.equal(await learning.refreshHistory(), true);
     assert.deepEqual(learning.getSnapshot().history.map(item => item.rollcall_id), [32, 42, 33, 31, 41]);
     assert.deepEqual(JSON.parse(f.stored()).history, learning.getSnapshot().history);
     assert.equal(writes, 3);
-    fullWork = { constructed, sorted: [...sorted] };
+    fullWork = { unusedFieldReads, sorted: [...sorted] };
   } finally { Array.prototype.sort = sort; }
   t.diagnostic('ordinary history work: ' + JSON.stringify(ordinaryWork));
   t.diagnostic('full history work: ' + JSON.stringify(fullWork));
-  assert.deepEqual(ordinaryWork, { constructed: 3, sorted: [4] });
-  assert.deepEqual(fullWork, { constructed: 5, sorted: [5] });
+  assert.deepEqual(ordinaryWork, { unusedFieldReads: 0, sorted: [4] });
+  assert.deepEqual(fullWork, { unusedFieldReads: 0, sorted: [5] });
 });
 
 test('ordinary refresh and today selection share the Xiamen Monday and teaching week across timezones', async () => {
@@ -227,6 +227,17 @@ function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
 }
+
+test('cached history retains repeated records, restores course names, and rejects ambiguous or missing owners', async () => {
+  const history = Array.from({ length: 2 }, () => ({ ...record, course_id: 3, course_name: '旧课程名' }));
+  for (const [courses, valid] of [[[course, otherCourse], true], [[course, course], false], [[otherCourse], false]]) {
+    const f = fixture(JSON.stringify({ ...saved, courses, history, historyAt: 1000 }));
+    await f.learning.restore();
+    const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.authenticated, valid);
+    assert.deepEqual(snapshot.history.map(item => [item.rollcall_id, item.course_name]), valid ? [[11, course.name], [11, course.name]] : []);
+  }
+});
 
 test('history refresh logs its known validation failure without disclosing the response', async () => {
   const f = fixture(), records = [];
