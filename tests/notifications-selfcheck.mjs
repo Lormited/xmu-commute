@@ -46,7 +46,8 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   const pending = { rollcall_id: 81, course_id: 1, is_number: true, course_title: '隐私课程' };
   const job = { async schedule(at) { if (fixture.scheduleFailure) throw Error('JOB_SCHEDULE private-account'); scheduled.push(at); }, async cancel() { if (fixture.cancelFailure) throw Error('JOB_CANCEL private-account'); current = null; },
     async finish(token, at) { finished.push([token, at]); }, isCurrent: token => token === current,
-    post: (...args) => fixture.post(...args),
+    post: (token, endAt, rollcallId, owner, course, method) =>
+      fixture.post(token, `school-attendance:${owner}:${rollcallId}`, endAt, rollcallId, owner, course, method),
     isBatteryOptimizationExempt: () => fixture.batteryExempt?.(),
     addListener(_event, listener) { onStop = listener; return { remove() { onStop = undefined; } }; } };
   const fixture = { files, scheduled, finished, notices, dismissed, calls, runtimeRecords, account, presented, permission: true, isCurrent: job.isCurrent,
@@ -534,7 +535,7 @@ test('foreground entry during an unfinished ordinary batch uses its activity res
   assert.deepEqual(fixture.dismissed, [identifier]);
 });
 
-test('one poll reads reminder records once and saves each posted activity before the next', async () => {
+test('a Job reads its delivery ledger once and saves each posted activity before the next', async () => {
   const fixture = schoolFixture(), reminderFile = 'school-reminders-41.json';
   fixture.files.set(reminderFile, JSON.stringify({ accountId: 41, sent: [] }));
   const activities = async () => ({ rollcalls: [81, 84, 85].map(rollcall_id => ({ rollcall_id, course_id: 1 })) });
@@ -542,7 +543,7 @@ test('one poll reads reminder records once and saves each posted activity before
   await fixture.setSchoolReminders(true);
   await fixture.advance(monday(10));
   let reads = 0;
-  fixture.read = async () => { reads = 0; return activities(); };
+  fixture.read = activities;
   const readFile = fixture.readFile, post = fixture.post;
   fixture.readFile = uri => { if (uri === reminderFile) reads++; return readFile(uri); };
   const sentBeforePost = [];
@@ -1135,7 +1136,7 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
       AndroidImportance: { DEFAULT: 3, NONE: 0 },
       AndroidNotificationVisibility: { PRIVATE: 0 },
       SchedulableTriggerInputTypes: { DATE: 'date' },
-      setNotificationChannelAsync: async () => {},
+      setNotificationChannelAsync: async () => ({ importance: 4 }),
       getNotificationChannelAsync: async () => ({ importance: 4 }),
       getPermissionsAsync: async () => ({ granted: true }),
       getAllScheduledNotificationsAsync: async () => [...pending.values()],
@@ -1224,6 +1225,34 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
   });
 }
 
+test('paired account cleanup and foreground plans share fresh OS listings', async () => {
+  let scheduledReads = 0, presentedReads = 0;
+  const planned = new Set(['school-class:old', 'school-exam:old', 'unrelated']);
+  const shown = new Set(planned);
+  const request = identifier => ({ identifier, content: { data: { accountId: 41 } } });
+  const dependencies = {
+    'react-native': { Platform: { OS: 'android' } },
+    'expo-notifications': {
+      getAllScheduledNotificationsAsync: async () => { scheduledReads++; return [...planned].map(request); },
+      getPresentedNotificationsAsync: async () => { presentedReads++; return [...shown].map(id => ({ request: request(id) })); },
+      cancelScheduledNotificationAsync: async id => { planned.delete(id); },
+      dismissNotificationAsync: async id => { shown.delete(id); },
+      SchedulableTriggerInputTypes: { DATE: 'date' },
+    },
+    './exams': await import('../src/exams.ts'), './schedule': schedule, './runtime-logger': { logRuntime() {} },
+  };
+  dependencies['./scheduled-reminder-queue'] = load('../src/scheduled-reminder-queue.ts', dependencies);
+  const exams = load('../src/exam-notifications.ts', dependencies);
+  const classes = load('../src/class-notifications.ts', dependencies);
+  await Promise.all([exams.settleExamAccount(42), classes.settleClassAccount(42)]);
+  assert.deepEqual([...planned], ['unrelated']);
+  assert.deepEqual([...shown], ['unrelated']);
+  assert.deepEqual([scheduledReads, presentedReads], [1, 1]);
+  const snapshot = () => ({ ready: true, account: { lntId: 42 }, examReminders: false, classReminders: false });
+  assert.deepEqual(await Promise.all([exams.syncExamReminders(snapshot), classes.syncClassReminders(snapshot)]), [true, true]);
+  assert.deepEqual([scheduledReads, presentedReads], [2, 2]);
+});
+
 test('exam reminder off cancels future alarms while delivered notices remain for the current account', async () => {
   const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
   const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: 'B101', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
@@ -1235,7 +1264,7 @@ test('exam reminder off cancels future alarms while delivered notices remain for
     AndroidImportance: { DEFAULT: 3, NONE: 0 },
     AndroidNotificationVisibility: { PRIVATE: 0 },
     SchedulableTriggerInputTypes: { DATE: 'date' },
-    setNotificationChannelAsync: async () => {},
+    setNotificationChannelAsync: async () => ({ importance: 4 }),
     getNotificationChannelAsync: async () => ({ importance: 4 }),
     getPermissionsAsync: async () => ({ granted: true }),
     getAllScheduledNotificationsAsync: async () => [...planned.values()],
@@ -1320,7 +1349,7 @@ test('class reminders schedule each future arrangement across weeks and reconcil
   pending.set(other.identifier, other);
   const api = {
     AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 }, SchedulableTriggerInputTypes: { DATE: 'date' },
-    setNotificationChannelAsync: async () => {}, getNotificationChannelAsync: async () => ({ importance: 4 }),
+    setNotificationChannelAsync: async () => ({ importance: 4 }), getNotificationChannelAsync: async () => ({ importance: 4 }),
     getPermissionsAsync: async () => ({ granted: true }), setNotificationHandler: () => {},
     getAllScheduledNotificationsAsync: async () => [...pending.values()],
     scheduleNotificationAsync: async item => { pending.set(item.identifier, item); },
@@ -1398,16 +1427,16 @@ test('class reminders schedule each future arrangement across weeks and reconcil
 
 test('debug reminder buttons deliver isolated synthetic system notifications on the real channels immediately', async () => {
   const platform = { OS: 'android' }, sent = [], channels = [];
-  let granted = true;
+  let granted = true, importance = 3, prompted = false;
   const now = monday(8);
   class TestDate extends Date { static now() { return now; } }
   const api = {
     AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
     SchedulableTriggerInputTypes: { DATE: 'date' },
-    setNotificationChannelAsync: async (id, options) => { channels.push([id, options.name, options.importance]); },
-    getNotificationChannelAsync: async () => ({ importance: 4 }),
+    setNotificationChannelAsync: async (id, options) => { channels.push([id, options.name, options.importance]); return { importance }; },
+    getNotificationChannelAsync: async () => { assert.ok(prompted, 'channel registration already returned the effective importance'); return { importance }; },
     getPermissionsAsync: async () => ({ granted }),
-    requestPermissionsAsync: async () => ({ granted }),
+    requestPermissionsAsync: async () => { prompted = true; return { granted }; },
     scheduleNotificationAsync: async item => { sent.push(item); },
   };
   const { sendTestReminder } = load('../src/test-reminders.ts', {
@@ -1436,6 +1465,8 @@ test('debug reminder buttons deliver isolated synthetic system notifications on 
   assert.equal(sent[2].content.data.startAt - sent[2].content.data.at, 120000);
   assert.equal(sent[2].content.data.room, '测试教室');
   assert.equal(sent[2].content.body, '测试教室 8:02');
+  importance = 0;
+  assert.equal(await sendTestReminder('exam'), false);
   granted = false;
   assert.equal(await sendTestReminder('attendance'), false);
   platform.OS = 'web';

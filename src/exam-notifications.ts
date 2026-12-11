@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { examReminderPlan, examRevision, reconcileExamSchedules } from './exams';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
-import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
+import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels, scheduledReminders, presentedReminders } from './scheduled-reminder-queue';
 
 const { id: channelId, name: channelName } = reminderChannels.exam;
 const { serialize, settleAccount: settleExamAccount } = createScheduledReminderQueue(channelId);
@@ -18,8 +18,8 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
     const accountId = account?.lntId ?? null;
     const plan = examReminderPlan(accountId, exams?.rows ?? [], examReminders ? examOffsets : [], Date.now());
     const permitted = await prepareReminderChannel(api, channelId, channelName, examReminders, prompt);
-    const current = await api.getAllScheduledNotificationsAsync();
-    await reconcileExamSchedules(plan, current.map(item => ({
+    const current = await scheduledReminders(api, channelId);
+    if (current.length || plan.length) await reconcileExamSchedules(plan, current.map(item => ({
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
     })), api.cancelScheduledNotificationAsync, async (item, replace) => {
       const latest = getSnapshot();
@@ -36,9 +36,9 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
         trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
       });
     });
-    for (const item of await api.getPresentedNotificationsAsync()) {
+    for (const item of await presentedReminders(api, channelId)) {
       const { identifier, content: { data } } = item.request;
-      if (identifier.startsWith(channelId + ':') && data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
+      if (data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
     }
     return !examReminders || !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });

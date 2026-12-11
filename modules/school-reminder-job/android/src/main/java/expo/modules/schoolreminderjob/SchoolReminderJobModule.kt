@@ -39,8 +39,8 @@ class SchoolReminderJobModule : Module() {
       SchoolReminderJobService.finish(token, nextAt)
     }.runOnQueue(Queues.MAIN)
 
-    (AsyncFunction("post") Coroutine { token: String, identifier: String, endAt: Double, rollcallId: String, accountId: Double, course: String, method: String ->
-      post(token, identifier, endAt, rollcallId, accountId, course, method)
+    (AsyncFunction("post") Coroutine { token: String, endAt: Double, rollcallId: String, accountId: Double, course: String, method: String ->
+      post(token, endAt, rollcallId, accountId, course, method)
     }).runOnQueue(Queues.MAIN)
 
     Function("isCurrent") { token: String -> SchoolReminderJobService.isCurrent(token) }
@@ -74,7 +74,7 @@ class SchoolReminderJobModule : Module() {
     }
   }
 
-  private suspend fun post(token: String, identifier: String, endAt: Double, rollcallId: String, accountId: Double, course: String, method: String): Boolean {
+  private suspend fun post(token: String, endAt: Double, rollcallId: String, accountId: Double, course: String, method: String): Boolean {
     if (!endAt.isFinite() || !SchoolReminderJobService.isCurrent(token) || endAt <= System.currentTimeMillis()) return false
     val context = checkNotNull(appContext.reactContext)
     val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
@@ -84,6 +84,7 @@ class SchoolReminderJobModule : Module() {
       .setBody(JSONObject().put("source", "school").put("rollcallId", rollcallId).put("accountId", accountId))
       .setAutoDismiss(false)
       .build()
+    val identifier = "school-attendance:${accountId.toLong()}:$rollcallId"
     val request = NotificationRequest(identifier, content, ChannelAwareTrigger("school-attendance"))
     val notification = SchoolNotificationPresentation.build(context, Notification(request), null)
     if (!SchoolReminderJobService.isCurrent(token) || endAt <= System.currentTimeMillis()) return false

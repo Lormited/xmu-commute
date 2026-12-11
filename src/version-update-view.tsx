@@ -4,14 +4,14 @@ import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo';
 import { router, useRootNavigationState } from 'expo-router';
 import { withLightFeedback } from './haptics';
-import { checkLatestRelease, createVersionPresses, createVersionUpdateChecks, type AvailableUpdate, type UpdateDownload } from './version-updates';
+import { checkLatestRelease, createVersionPresses, createVersionUpdateChecks, releaseAssetUrl, type AvailableUpdate, type UpdateDownload } from './version-updates';
 import { Button, Note, SettingRow, SheetScreen, c, s, settingSwitchColors } from './ui';
 
-type SimulatedRelease = Pick<AvailableUpdate, 'version' | 'body'> & { simulated: true };
+type SimulatedRelease = AvailableUpdate & { simulated: true };
 type UpdateContent = { release: AvailableUpdate | SimulatedRelease } | { download: UpdateDownload };
 type UpdateDevice = {
   currentDownload(): Promise<UpdateDownload | null>;
-  download(version: string, url: string): Promise<UpdateDownload>;
+  download(url: string): Promise<UpdateDownload>;
   install(): Promise<void>;
 };
 const device = Platform.OS === 'android' ? requireOptionalNativeModule<UpdateDevice>('VersionUpdate') : null;
@@ -133,7 +133,7 @@ export function VersionUpdateSheet() {
     setWorking(true);
     setError('');
     try {
-      show({ download: await device.download(target.version, target.url) });
+      show({ download: await device.download(releaseAssetUrl(target.version)) });
     } catch {
       setError('下载启动失败，请重试。');
     } finally {

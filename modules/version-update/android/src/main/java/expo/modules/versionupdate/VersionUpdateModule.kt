@@ -27,8 +27,8 @@ class VersionUpdateModule : Module() {
   private val apkMime = "application/vnd.android.package-archive"
   private var receiverContext: Context? = null
 
-  private data class Download(val id: Long, val version: String, val url: String, val status: String, val progress: Int) {
-    fun toMap(): Map<String, Any> = mapOf("version" to version, "url" to url, "status" to status, "progress" to progress)
+  private data class Download(val id: Long, val version: String, val status: String, val progress: Int) {
+    fun toMap(): Map<String, Any> = mapOf("version" to version, "status" to status, "progress" to progress)
   }
 
   private val completion = object : BroadcastReceiver() {
@@ -61,7 +61,7 @@ class VersionUpdateModule : Module() {
     }
 
     AsyncFunction("currentDownload") { current()?.toMap() }
-    AsyncFunction("download") { version: String, url: String -> start(version, url).toMap() }
+    AsyncFunction("download") { url: String -> start(url).toMap() }
     AsyncFunction("install") {
       val task = checkNotNull(current()) { "Download unavailable" }
       check(task.status == "downloaded")
@@ -81,8 +81,7 @@ class VersionUpdateModule : Module() {
   private fun installedCode(): Long = PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0))
 
   @Synchronized
-  private fun current(): Download? {
-    val installed = installedCode()
+  private fun current(installed: Long = installedCode()): Download? {
     val obsolete = mutableListOf<Long>()
     var download: Download? = null
     manager.query(DownloadManager.Query())?.use { rows ->
@@ -105,7 +104,7 @@ class VersionUpdateModule : Module() {
         val received = rows.getLong(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
         val total = rows.getLong(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
         val progress = if (status == "downloaded") 100 else if (total > 0) (received * 100.0 / total).toInt().coerceIn(0, 99) else 0
-        download = Download(id, version, url, status, progress)
+        download = Download(id, version, status, progress)
       }
     }
     if (obsolete.isNotEmpty()) manager.remove(*obsolete.toLongArray())
@@ -113,9 +112,11 @@ class VersionUpdateModule : Module() {
   }
 
   @Synchronized
-  private fun start(version: String, url: String): Download {
-    require(releaseVersion(url) == version && versionCode(version) in (installedCode() + 1)..2_100_000_000L)
-    val existing = current()
+  private fun start(url: String): Download {
+    val version = requireNotNull(releaseVersion(url))
+    val installed = installedCode()
+    require(versionCode(version) in (installed + 1)..2_100_000_000L)
+    val existing = current(installed)
     if (existing != null && existing.status != "failed") return existing
     if (existing != null) manager.remove(existing.id)
     val request = DownloadManager.Request(Uri.parse(url))
@@ -124,7 +125,7 @@ class VersionUpdateModule : Module() {
       .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "xmuc-v1-$version.apk")
       .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
     val id = manager.enqueue(request)
-    return current() ?: Download(id, version, url, "downloading", 0)
+    return current(installed) ?: Download(id, version, "downloading", 0)
   }
 
   private fun install(activity: Activity, task: Download) {

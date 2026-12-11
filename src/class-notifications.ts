@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { classReminderPlan } from './schedule';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
-import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
+import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels, scheduledReminders, presentedReminders } from './scheduled-reminder-queue';
 
 const { id: channelId, name: channelName } = reminderChannels.class;
 const { serialize, settleAccount: settleClassAccount } = createScheduledReminderQueue(channelId);
@@ -18,34 +18,36 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
     const accountId = account?.lntId ?? null;
     const plan = classReminderPlan(classReminders ? accountId : null, schedule, classReminderMinutes, Date.now());
     const permitted = await prepareReminderChannel(api, channelId, channelName, classReminders, prompt);
-    const desired = new Map(plan.map(item => [item.identifier, {
-      identifier: item.identifier, content: {
-        title: item.course,
-        autoDismiss: false,
-        body: (item.rooms.join('、') || '地点待定') + ' ' + item.time.replace(/^0(?=\d:)/, ''),
-        data: { source: channelId, accountId: item.accountId, at: item.at, startAt: item.startAt, room: item.rooms.join('、') },
-      },
-      trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
-    }]));
+    const desired = new Map(plan.map(item => {
+      const room = item.rooms.join('、');
+      const body = (room || '地点待定') + ' ' + item.time.replace(/^0(?=\d:)/, '');
+      return [item.identifier, { item, room, body }];
+    }));
     const replacements = new Set<string>();
-    for (const item of await api.getAllScheduledNotificationsAsync()) {
-      if (!item.identifier.startsWith(channelId + ':')) continue;
+    for (const item of await scheduledReminders(api, channelId)) {
       const next = desired.get(item.identifier);
-      if (!next || item.content.data?.at !== next.content.data.at) await api.cancelScheduledNotificationAsync(item.identifier);
-      else if (item.content.title === next.content.title && item.content.body === next.content.body
+      if (!next || item.content.data?.at !== next.item.at) await api.cancelScheduledNotificationAsync(item.identifier);
+      else if (item.content.title === next.item.course && item.content.body === next.body
         && "autoDismiss" in item.content && item.content.autoDismiss === false) desired.delete(item.identifier);
       else replacements.add(item.identifier);
     }
-    for (const item of desired.values()) {
+    for (const { item, room, body } of desired.values()) {
       const latest = getSnapshot();
       if (!permitted || latest.account?.lntId !== accountId || !latest.classReminders
         || latest.classReminderMinutes !== classReminderMinutes || latest.schedule !== schedule) break;
-      if (item.trigger.date <= Date.now() && !replacements.has(item.identifier)) continue;
-      await api.scheduleNotificationAsync(item);
+      if (item.at <= Date.now() && !replacements.has(item.identifier)) continue;
+      await api.scheduleNotificationAsync({
+        identifier: item.identifier,
+        content: {
+          title: item.course, body, autoDismiss: false,
+          data: { source: channelId, accountId, at: item.at, startAt: item.startAt, room },
+        },
+        trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
+      });
     }
-    for (const item of await api.getPresentedNotificationsAsync()) {
+    for (const item of await presentedReminders(api, channelId)) {
       const { identifier, content: { data } } = item.request;
-      if (identifier.startsWith(channelId + ':') && (data?.accountId !== accountId || !classReminders)) await api.dismissNotificationAsync(identifier);
+      if (data?.accountId !== accountId || !classReminders) await api.dismissNotificationAsync(identifier);
     }
     return !classReminders || !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });

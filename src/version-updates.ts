@@ -8,10 +8,11 @@ export function versionCode(version: string): number | null {
   return code > 0 && code <= 2_100_000_000 ? code : null;
 }
 
-export type AvailableUpdate = { version: string; url: string; body: string };
+export const releaseAssetUrl = (version: string) => `https://github.com/${repository}/releases/download/v${version}/xmuc-v1.apk`;
+
+export type AvailableUpdate = { version: string; body: string };
 export type UpdateDownload = {
   version: string;
-  url: string;
   status: 'downloading' | 'failed' | 'downloaded';
   progress: number;
 };
@@ -35,10 +36,9 @@ export async function checkLatestRelease(installed: string, request: typeof fetc
     const version = typeof data?.tag_name === 'string' && data.tag_name.startsWith('v') ? data.tag_name.slice(1) : '';
     const latest = versionCode(version);
     const asset = Array.isArray(data?.assets) ? data.assets.find((item: { name?: string } | null) => item?.name === 'xmuc-v1.apk') : null;
-    const url = `https://github.com/${repository}/releases/download/v${version}/xmuc-v1.apk`;
-    if (latest === null || data.draft !== false || data.prerelease !== false || asset?.browser_download_url !== url) throw Error('Invalid formal release');
+    if (latest === null || data.draft !== false || data.prerelease !== false || asset?.browser_download_url !== releaseAssetUrl(version)) throw Error('Invalid formal release');
     const body = typeof data.body === 'string' ? data.body.trim() : '';
-    return latest > current ? { version, url, body } : null;
+    return latest > current ? { version, body } : null;
   })();
   try { return await Promise.race([task, timeout]); } finally { clearTimeout(timer); }
 }

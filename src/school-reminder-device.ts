@@ -9,14 +9,14 @@ import { schoolDevice } from './school-device';
 import { settleExamAccount, syncExamReminders as syncExams } from './exam-notifications';
 import { settleClassAccount, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
-import { prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
+import { prepareReminderChannel, presentedReminders, reminderChannels } from './scheduled-reminder-queue';
 
 type JobData = { token: string };
 type NativeJob = {
   schedule(at: number): Promise<void>;
   cancel(): Promise<void>;
   finish(token: string, nextAt: number | null): Promise<void>;
-  post(token: string, identifier: string, endAt: number, rollcallId: string, accountId: number, course: string, method: string): Promise<boolean>;
+  post(token: string, endAt: number, rollcallId: string, accountId: number, course: string, method: string): Promise<boolean>;
   isCurrent(token: string): boolean;
   isBatteryOptimizationExempt?(): boolean;
   addListener(event: 'onStop', listener: (data: JobData) => void): { remove(): void };
@@ -51,15 +51,14 @@ function currentAccount() {
   const { ready, account, authenticated, loggingIn } = schoolLearning.getSnapshot();
   return ready && authenticated && !loggingIn ? account : null;
 }
-async function load(id: number): Promise<SavedReminders> {
-  const empty: SavedReminders = { accountId: id, sent: [] };
+async function loadSent(id: number): Promise<Set<string>> {
   const saved = file(id);
-  if (!saved.exists) return empty;
+  if (!saved.exists) return new Set();
   const value = JSON.parse(await saved.text()) as SavedReminders;
   if (!value || !Number.isSafeInteger(value.accountId) || value.accountId <= 0
     || !Array.isArray(value.sent)
     || !value.sent.every(id => typeof id === 'string' && id.trim())) throw Error('REMINDER_STORAGE');
-  return value.accountId === id ? value : empty;
+  return new Set(value.accountId === id ? value.sent : []);
 }
 async function save(value: SavedReminders) {
   const temporary = temporaryFile(value.accountId);
@@ -84,7 +83,7 @@ async function schedule(enabled: boolean) {
 
 async function dismissAttendanceNotices(matches: (accountId: number, rollcallId: string) => boolean) {
   const api = await notifications();
-  for (const { request: { identifier, content: { data } } } of await api.getPresentedNotificationsAsync()) {
+  for (const { request: { identifier, content: { data } } } of await presentedReminders(api, channelId)) {
     const { source, accountId, rollcallId } = data ?? {};
     if (source !== 'school' || typeof rollcallId !== 'string') continue;
     if (typeof accountId === 'number' && identifier === `${channelId}:${accountId}:${rollcallId}` && matches(accountId, rollcallId)) {
@@ -126,7 +125,7 @@ export async function refreshAttendanceNotices() {
   try {
     const api = await notifications();
     const valid = () => currentAccount()?.lntId === account.lntId && !running?.scope?.valid();
-    const presented = await api.getPresentedNotificationsAsync();
+    const presented = await presentedReminders(api, channelId);
     if (!valid() || foregroundAttendanceAccount || schoolLearning.getSnapshot().refreshing || !presented.some(({ request }) => request.identifier.startsWith(`${channelId}:${account.lntId}:`))) return;
     // The ordinary batch already defers its activity read to an active reminder read.
     foregroundAttendanceAccount = account;
@@ -208,24 +207,21 @@ async function untilAborted<Result>(task: Promise<Result>, signal: AbortSignal) 
   finally { signal.removeEventListener('abort', abort); }
 }
 
-async function notifyRollcalls(job: NativeJob, token: string, account: Account, rollcalls: Rollcall[], endAt: number, valid: () => boolean) {
-  const saved = await serialize(async () => valid() ? load(account.lntId) : null);
-  if (!saved) return;
+async function notifyRollcalls(job: NativeJob, token: string, account: Account, rollcalls: Rollcall[], sent: Set<string>, endAt: number, valid: () => boolean) {
   for (const { id, courseId, title, method } of rollcalls) {
     if (!valid()) return;
-    if (saved.sent.includes(id)) continue;
+    if (sent.has(id)) continue;
     await serialize(async () => {
       if (!valid() || !await permitted() || !valid() || !schoolLearning.canNotifyRollcall(id)) return;
-      const identifier = `${channelId}:${account.lntId}:${id}`;
       const course = schoolLearning.getSnapshot().courses.find(course => String(course.id) === courseId)?.name ?? title ?? '课程';
       try {
-        if (!await job.post(token, identifier, endAt, id, account.lntId, course, methodLabel[method])) { void logRuntime('notification', 'skipped'); return; }
+        if (!await job.post(token, endAt, id, account.lntId, course, methodLabel[method])) { void logRuntime('notification', 'skipped'); return; }
       } catch (error) {
         void logRuntime('notification', 'failed', error);
         throw error;
       }
-      saved.sent.push(id);
-      await save(saved);
+      await save({ accountId: account.lntId, sent: [...sent, id] });
+      sent.add(id);
     });
   }
 }
@@ -250,7 +246,7 @@ export function runSchoolReminderJob(token: string): Promise<void> {
       if (!await schoolLearning.restore()) throw Error('LEARNING_RESTORE');
       const account = currentAccount();
       if (!active() || !account || !schoolLearning.getSnapshot().reminders || !await permitted() || !active()) return null;
-      await load(account.lntId);
+      const sent = await loadSent(account.lntId);
       if (!active()) return null;
       const now = Date.now();
       const { schedule } = schoolLearning.getSnapshot();
@@ -265,7 +261,7 @@ export function runSchoolReminderJob(token: string): Promise<void> {
           const rollcalls = await untilAborted(schoolLearning.refreshPendingRollcalls(account, signal, valid), signal);
           if (rollcalls && valid()) {
             await untilAborted(serialize(reconcileAttendanceNotices), signal);
-            if (rollcalls.length) await untilAborted(notifyRollcalls(job, token, account, rollcalls, window.end, valid), signal);
+            if (rollcalls.length) await untilAborted(notifyRollcalls(job, token, account, rollcalls, sent, window.end, valid), signal);
           }
         } catch (error) {
           void logRuntime('background-job-work', 'failed', error);

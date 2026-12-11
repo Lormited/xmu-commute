@@ -4,7 +4,7 @@ import { mock } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
-import { checkLatestRelease, createVersionUpdateChecks, createVersionPresses, versionCode } from '../src/version-updates.ts';
+import { checkLatestRelease, createVersionUpdateChecks, createVersionPresses, releaseAssetUrl, versionCode } from '../src/version-updates.ts';
 
 const assetFor = version => ({ name: 'xmuc-v1.apk', browser_download_url: `https://github.com/Lormited/xmu-commute/releases/download/v${version}/xmuc-v1.apk` });
 const latest = { tag_name: 'v0.10.0', draft: false, prerelease: false, body: '更新内容\n修复问题', assets: [assetFor('0.10.0')] };
@@ -23,7 +23,7 @@ assert.equal(versionCode('0.9.99'), 9099);
 assert.equal(versionCode('2.0.0'), 2000000);
 for (const invalid of ['0.1', 'v0.1.0', '0.1.0-beta', '0.1000.0', '01.0.0', '2100.0.1']) assert.equal(versionCode(invalid), null);
 assert.deepEqual(await checkLatestRelease('0.9.99', response(latest)), {
-  version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body,
+  version: '0.10.0', body: latest.body,
 });
 assert.equal((await checkLatestRelease('0.9.99', response({ ...latest, body: null }))).body, '');
 assert.equal(await checkLatestRelease('0.10.0', response(latest)), null);
@@ -142,9 +142,11 @@ function updateView(check = installed => checkLatestRelease(installed, response(
   const appState = { currentState: 'active', addEventListener(_event, listener) { appStateListeners.add(listener); return { remove: () => appStateListeners.delete(listener) }; } };
   const native = {
     currentDownload: async () => { reads++; return task && { ...task }; },
-    download: async (version, url) => {
+    download: async (...args) => {
+      assert.deepEqual(args, [assetFor('0.10.0').browser_download_url]);
+      const version = '0.10.0';
       downloads++;
-      task = { version, url, status: 'downloading', progress: 15 };
+      task = { version, status: 'downloading', progress: 15 };
       return { ...task };
     },
     install: async () => { installs++; assert.equal(task.status, 'downloaded'); },
@@ -182,7 +184,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     'expo-constants': { __esModule: true, default: { expoConfig: { version: '0.9.99' } } },
     'expo': { requireOptionalNativeModule: () => native },
     'expo-router': { useRootNavigationState: () => ({ key: 'root' }), router: { navigate: path => navigations.push(path) } },
-    './version-updates': { createVersionPresses, createVersionUpdateChecks, checkLatestRelease: installed => { checks++; return check(installed); } },
+    './version-updates': { releaseAssetUrl, createVersionPresses, createVersionUpdateChecks, checkLatestRelease: installed => { checks++; return check(installed); } },
     './ui': { SettingRow: 'SettingRow', SheetScreen: 'SheetScreen', Button: 'Button', Note: 'Note', c: {}, s: {} },
     './haptics': { withLightFeedback: action => value => { feedback++; action(value); } },
   };
@@ -256,7 +258,7 @@ try {
   button('下载').props.onPress();
   await tick();
   sheet = app.sheet();
-  assert.equal(app.task.url, assetFor('0.10.0').browser_download_url);
+  assert.equal(app.task.version, '0.10.0');
   assert.ok(app.find(sheet, node => hasText(node, '15%')));
   await tick();
   assert.equal(button('取消下载'), undefined);
@@ -337,20 +339,20 @@ try {
   const duringSimulation = updateView(() => new Promise(resolve => { finish = resolve; }));
   duringSimulation.provider(true); await tick();
   duringSimulation.debugRow().props.onPress();
-  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body }); await tick();
+  finish({ version: '0.10.0', body: latest.body }); await tick();
   assert.deepEqual(duringSimulation.navigations, ['/version-update']);
   assert.ok(duringSimulation.find(duringSimulation.sheet(), node => hasText(node, '厦课 9.9.9')));
   duringSimulation.find(duringSimulation.sheet(), node => node.props?.label === '下载').props.onPress(); await tick();
   assert.equal(duringSimulation.downloads, 0);
   duringSimulation.unmountSheet();
   duringSimulation.press(); await tick(500);
-  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body }); await tick();
+  finish({ version: '0.10.0', body: latest.body }); await tick();
   assert.ok(duringSimulation.find(duringSimulation.sheet(), node => hasText(node, '厦课 0.10.0')));
 
   const duringSingle = updateView(() => new Promise(resolve => { finish = resolve; }));
   duringSingle.provider(true); await tick();
   duringSingle.press();
-  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: latest.body }); await tick(100);
+  finish({ version: '0.10.0', body: latest.body }); await tick(100);
   assert.deepEqual(duringSingle.navigations, []);
   await tick(500);
   assert.equal(duringSingle.checks, 1);
@@ -359,7 +361,7 @@ try {
   const duringUnlock = updateView(() => new Promise(resolve => { finish = resolve; }));
   duringUnlock.provider(true); await tick();
   duringUnlock.press();
-  finish({ version: '0.10.0', url: assetFor('0.10.0').browser_download_url, body: '发布说明' }); await tick(100);
+  finish({ version: '0.10.0', body: '发布说明' }); await tick(100);
   for (let index = 1; index < 8; index++) { duringUnlock.press(); await tick(100); }
   assert.equal(duringUnlock.unlocks, 1);
   assert.deepEqual(duringUnlock.navigations, []);
