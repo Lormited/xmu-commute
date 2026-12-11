@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AccessibilityInfo, AppState } from 'react-native';
 import { historyDate, type AttendanceResult, type Method } from './learning-model';
 import { todoView, type GlobalSettings } from './learning';
-import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, syncForegroundReminders, refreshAttendanceNotices } from './school-reminder-device';
+import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
 import { schoolScheduleView } from './schedule';
 
 type SimulationOptions = { method: Method; outcome: AttendanceResult; code: string };
@@ -48,7 +48,8 @@ function useLearningValue() {
     const subscription = AppState.addEventListener('change', status => {
       if (status !== 'active') return;
       void refreshAttendanceNotices();
-      void syncForegroundReminders();
+      void syncExamReminders();
+      void syncClassReminders();
     });
     return () => subscription.remove();
   }, [data.ready]);

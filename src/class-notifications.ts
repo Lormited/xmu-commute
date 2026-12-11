@@ -2,13 +2,13 @@ import { Platform } from 'react-native';
 import { classReminderPlan } from './schedule';
 import type { LearningSnapshot } from './learning';
 import { logRuntime } from './runtime-logger';
-import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels, scheduledReminders, presentedReminders, type ReminderListings } from './scheduled-reminder-queue';
+import { createScheduledReminderQueue, prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
 
 const { id: channelId, name: channelName } = reminderChannels.class;
 const { serialize, settleAccount: settleClassAccount } = createScheduledReminderQueue(channelId);
 export { settleClassAccount };
 
-export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt = false, lists?: ReminderListings) {
+export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
   return serialize(async () => {
     const api = await import('expo-notifications');
@@ -24,7 +24,8 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
       return [item.identifier, { item, room, body }];
     }));
     const replacements = new Set<string>();
-    for (const item of await scheduledReminders(api, channelId, lists)) {
+    for (const item of await api.getAllScheduledNotificationsAsync()) {
+      if (!item.identifier.startsWith(channelId + ':')) continue;
       const next = desired.get(item.identifier);
       if (!next || item.content.data?.at !== next.item.at) await api.cancelScheduledNotificationAsync(item.identifier);
       else if (item.content.title === next.item.course && item.content.body === next.body
@@ -45,9 +46,9 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
         trigger: { type: api.SchedulableTriggerInputTypes.DATE, date: item.at, channelId },
       });
     }
-    for (const item of await presentedReminders(api, channelId, lists)) {
+    for (const item of await api.getPresentedNotificationsAsync()) {
       const { identifier, content: { data } } = item.request;
-      if (data?.accountId !== accountId || !classReminders) await api.dismissNotificationAsync(identifier);
+      if (identifier.startsWith(channelId + ':') && (data?.accountId !== accountId || !classReminders)) await api.dismissNotificationAsync(identifier);
     }
     return !classReminders || !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });
