@@ -21,10 +21,62 @@ jobs:
     uses: ./.github/workflows/android-apk.yml
     with:
       variant: release
-    secrets: inherit
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: android-release
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - uses: actions/download-artifact@v5
+        with:
+          name: xmuc-android-release-base
+          path: unsigned
+
+      - name: Apply formal Android signature
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?}" "${KEYSTORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
+          [[ "$CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          version=$(node -p "require('./package.json').version")
+          input=unsigned/xmuc-v${version}-android.apk
+          output=xmuc-v${version}-android.apk
+          test -f "$input"
+          umask 077
+          keystore=$(mktemp)
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apksigner="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$output" "$input"
+          certificate=$("$apksigner" verify --print-certs "$output" | sed -n 's/^V[0-9.]* Signer: certificate SHA-256 digest: //p')
+          test "${certificate,,}" = "${CERT_SHA256,,}" || {
+            echo "Signer certificate SHA-256 does not match ANDROID_CERT_SHA256" >&2
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xmuc-android-release
+          path: xmuc-v*-android.apk
+          if-no-files-found: error
+          retention-days: 14
 
   publish:
-    needs: build
+    needs: sign
     runs-on: ubuntu-24.04
     environment: android-release
     permissions:
