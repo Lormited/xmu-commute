@@ -53,8 +53,7 @@ jobs:
           import { readFileSync, appendFileSync } from 'node:fs';
           import appConfig from './app.config.ts';
           import { versionCode } from './src/version-updates.ts';
-          const { expo: staticConfig } = JSON.parse(readFileSync('app.json'));
-          const expo = appConfig({ config: staticConfig });
+          const expo = appConfig();
           const code = versionCode(expo.version);
           const tag = `v${expo.version}`;
           assert.equal(expo.name, '厦课');
@@ -75,9 +74,12 @@ jobs:
           test "$(apkanalyzer manifest application-id "$apk")" = lormited.xmuc
           test "$(apkanalyzer manifest version-name "$apk")" = "$version"
           test "$(apkanalyzer manifest version-code "$apk")" = "$RELEASE_VERSION_CODE"
-          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          certificate=$("$apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          test "${certificate,,}" = "${ANDROID_CERT_SHA256,,}"
+          apksigner="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          certificate=$("$apksigner" verify --print-certs "$apk" | sed -n 's/^V[0-9.]* Signer: certificate SHA-256 digest: //p')
+          test "${certificate,,}" = "${ANDROID_CERT_SHA256,,}" || {
+            echo "Signer certificate SHA-256 does not match ANDROID_CERT_SHA256" >&2
+            exit 1
+          }
 
       - name: Publish formal Release
         env:

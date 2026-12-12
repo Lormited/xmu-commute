@@ -8,10 +8,9 @@ import { checkLatestRelease, createVersionUpdateChecks, createVersionPresses, re
 
 const assetFor = version => ({ name: releaseAssetName(version), browser_download_url: releaseAssetUrl(version) });
 const latest = { tag_name: 'v0.10.0', draft: false, prerelease: false, body: '更新内容\n修复问题', assets: [assetFor('0.10.0')] };
-const { expo: staticConfig } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url)));
 const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version;
 const { default: appConfig } = await import('../app.config.ts');
-const configFor = () => appConfig({ config: staticConfig });
+const configFor = () => appConfig();
 process.env.XMUC_VARIANT = 'dev';
 const devConfig = configFor();
 process.env.XMUC_VARIANT = 'release';

@@ -10,12 +10,9 @@ on:
       - 'app/**'
       - 'modules/**'
       - 'app.config.ts'
-      - 'app.json'
       - 'package.json'
-      - 'tools/set-version.mjs'
       - 'tsconfig.json'
       - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
   workflow_call:
@@ -41,6 +38,7 @@ jobs:
     env:
       CI: '1'
       EXPO_NO_TELEMETRY: '1'
+      PNPM_CONFIG_NODE_LINKER: hoisted
       XMUC_VARIANT: ${{ inputs.variant || (github.ref_name == 'main' && 'release' || 'dev') }}
     steps:
       - uses: actions/checkout@v6
@@ -97,8 +95,6 @@ jobs:
           PY
           apk=android/app/build/outputs/apk/release/app-release.apk
           test "$(apkanalyzer manifest debuggable "$apk")" = false
-          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$apksigner" verify "$apk"
 
           version=$(node -p "require('./package.json').version")
           if [ "$XMUC_VARIANT" = release ]; then
@@ -108,7 +104,6 @@ jobs:
           fi
           test "$(apkanalyzer manifest application-id "$apk")" = "$expected_package"
           test "$(apkanalyzer manifest version-name "$apk")" = "$version"
-          cp "$apk" unsigned.apk
 
       - name: Apply formal Android signature
         env:
@@ -122,6 +117,7 @@ jobs:
           : "${KEYSTORE_BASE64:?}" "${KEYSTORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
           [[ "$CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
           version=$(node -p "require('./package.json').version")
+          apk=android/app/build/outputs/apk/release/app-release.apk
           if [ "$XMUC_VARIANT" = release ]; then
             output=xmuc-v${version}-android.apk
           else
@@ -131,10 +127,13 @@ jobs:
           keystore=$(mktemp)
           trap 'rm -f "$keystore"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$output" unsigned.apk
-          certificate=$("$apksigner" verify --print-certs "$output" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          test "${certificate,,}" = "${CERT_SHA256,,}"
+          apksigner="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$output" "$apk"
+          certificate=$("$apksigner" verify --print-certs "$output" | sed -n 's/^V[0-9.]* Signer: certificate SHA-256 digest: //p')
+          test "${certificate,,}" = "${CERT_SHA256,,}" || {
+            echo "Signer certificate SHA-256 does not match ANDROID_CERT_SHA256" >&2
+            exit 1
+          }
 
       - name: Upload APK
         uses: actions/upload-artifact@v7

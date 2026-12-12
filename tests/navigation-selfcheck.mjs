@@ -7,8 +7,9 @@ import { StackRouter } from 'expo-router/build/react-navigation/routers/StackRou
 import { TabRouter } from 'expo-router/build/react-navigation/routers/TabRouter.js';
 import { RouterActionHandling } from 'expo-router/build/react-navigation/routers/types.js';
 import { resolveNavigationDestination } from 'expo-router/build/global-state/resolveNavigationDestination.js';
+import appConfig from '../app.config.ts';
 
-const { expo } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
+const expo = appConfig();
 assert.deepEqual([...expo.platforms].sort(), ['android', 'ios']);
 
 const courseSource = readFileSync(new URL('../app/course.tsx', import.meta.url), 'utf8');
