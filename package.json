@@ -7,6 +7,7 @@
   "scripts": {
     "start": "expo start --localhost --port 1100",
     "phone": "expo run:android --port 1100",
+    "version:set": "node --experimental-strip-types tools/set-version.mjs",
     "check": "tsc --noEmit && node --experimental-strip-types tests/selfcheck.mjs && node --experimental-strip-types tests/attendance-selfcheck.mjs && node --experimental-strip-types tests/attendance-code-selfcheck.mjs && node --experimental-strip-types tests/learning-selfcheck.mjs && node --experimental-strip-types tests/schedule-selfcheck.mjs && node --experimental-strip-types tests/history-selfcheck.mjs && node --experimental-strip-types tests/school-cookies-selfcheck.mjs && node --experimental-strip-types tests/school-browser-selfcheck.mjs && node --experimental-strip-types tests/qr-camera-selfcheck.mjs && node --experimental-strip-types tests/notifications-selfcheck.mjs && node --experimental-strip-types tests/runtime-logs-selfcheck.mjs && node --experimental-strip-types tests/version-updates-selfcheck.mjs && node --experimental-strip-types tests/haptics-selfcheck.mjs && node --experimental-strip-types tests/exams-selfcheck.mjs && node tests/navigation-selfcheck.mjs && node tests/refresh-icon-selfcheck.mjs"
   },
   "dependencies": {

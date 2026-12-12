@@ -23,7 +23,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class VersionUpdateModule : Module() {
   private val context: Context get() = checkNotNull(appContext.reactContext).applicationContext
   private val manager: DownloadManager get() = checkNotNull(context.getSystemService(DownloadManager::class.java))
-  private val releaseUrl = Regex("https://github\\.com/Lormited/xmu-commute/releases/download/v((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]{0,2})\\.(?:0|[1-9][0-9]{0,2}))/xmuc-v1\\.apk")
+  private val releaseUrl = Regex("https://github\\.com/Lormited/xmu-commute/releases/download/v((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]{0,2})\\.(?:0|[1-9][0-9]{0,2}))/xmuc-v\\1-android\\.apk")
   private val apkMime = "application/vnd.android.package-archive"
   private var receiverContext: Context? = null
 
@@ -122,7 +122,7 @@ class VersionUpdateModule : Module() {
     val request = DownloadManager.Request(Uri.parse(url))
       .setTitle("厦课 $version")
       .setMimeType(apkMime)
-      .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "xmuc-v1-$version.apk")
+      .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "xmuc-v$version-android.apk")
       .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
     val id = manager.enqueue(request)
     return current(installed) ?: Download(id, version, "downloading", 0)

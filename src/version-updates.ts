@@ -8,7 +8,8 @@ export function versionCode(version: string): number | null {
   return code > 0 && code <= 2_100_000_000 ? code : null;
 }
 
-export const releaseAssetUrl = (version: string) => `https://github.com/${repository}/releases/download/v${version}/xmuc-v1.apk`;
+export const releaseAssetName = (version: string) => `xmuc-v${version}-android.apk`;
+export const releaseAssetUrl = (version: string) => `https://github.com/${repository}/releases/download/v${version}/${releaseAssetName(version)}`;
 
 export type AvailableUpdate = { version: string; body: string };
 export type UpdateDownload = {
@@ -35,7 +36,7 @@ export async function checkLatestRelease(installed: string, request: typeof fetc
     const data = await response.json();
     const version = typeof data?.tag_name === 'string' && data.tag_name.startsWith('v') ? data.tag_name.slice(1) : '';
     const latest = versionCode(version);
-    const asset = Array.isArray(data?.assets) ? data.assets.find((item: { name?: string } | null) => item?.name === 'xmuc-v1.apk') : null;
+    const asset = Array.isArray(data?.assets) ? data.assets.find((item: { name?: string } | null) => item?.name === releaseAssetName(version)) : null;
     if (latest === null || data.draft !== false || data.prerelease !== false || asset?.browser_download_url !== releaseAssetUrl(version)) throw Error('Invalid formal release');
     const body = typeof data.body === 'string' ? data.body.trim() : '';
     return latest > current ? { version, body } : null;

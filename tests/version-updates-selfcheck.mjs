@@ -4,14 +4,32 @@ import { mock } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import { ES2022, transpileSource } from './test-module.mjs';
-import { checkLatestRelease, createVersionUpdateChecks, createVersionPresses, releaseAssetUrl, versionCode } from '../src/version-updates.ts';
+import { checkLatestRelease, createVersionUpdateChecks, createVersionPresses, releaseAssetName, releaseAssetUrl, versionCode } from '../src/version-updates.ts';
 
-const assetFor = version => ({ name: 'xmuc-v1.apk', browser_download_url: `https://github.com/Lormited/xmu-commute/releases/download/v${version}/xmuc-v1.apk` });
+const assetFor = version => ({ name: releaseAssetName(version), browser_download_url: releaseAssetUrl(version) });
 const latest = { tag_name: 'v0.10.0', draft: false, prerelease: false, body: '更新内容\n修复问题', assets: [assetFor('0.10.0')] };
-const { expo } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url)));
-assert.equal(expo.version, JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version);
-assert.equal(expo.android.package, 'dev.lormited.xmuc');
-assert.equal(expo.android.versionCode, versionCode(expo.version));
+const { expo: staticConfig } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url)));
+const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version;
+const { default: appConfig } = await import('../app.config.ts');
+const configFor = () => appConfig({ config: staticConfig });
+process.env.XMUC_VARIANT = 'dev';
+const devConfig = configFor();
+process.env.XMUC_VARIANT = 'release';
+const releaseConfig = configFor();
+assert.equal(devConfig.name, '厦课 Dev');
+assert.equal(devConfig.android.package, 'lormited.xmuc.dev');
+assert.equal(devConfig.extra.xmucVariant, 'dev');
+assert.equal(releaseConfig.name, '厦课');
+assert.equal(releaseConfig.android.package, 'lormited.xmuc');
+assert.equal(releaseConfig.version, packageVersion);
+assert.equal(releaseConfig.android.versionCode, versionCode(packageVersion));
+assert.equal(releaseConfig.extra.xmucVariant, 'release');
+assert.equal(releaseAssetName('0.10.0'), 'xmuc-v0.10.0-android.apk');
+assert.equal(releaseAssetUrl('0.10.0'), 'https://github.com/Lormited/xmu-commute/releases/download/v0.10.0/xmuc-v0.10.0-android.apk');
+const nativeSource = readFileSync(new URL('../modules/version-update/android/src/main/java/expo/modules/versionupdate/VersionUpdateModule.kt', import.meta.url), 'utf8');
+assert.ok(nativeSource.includes('xmuc-v\\\\1-android\\\\.apk'));
+assert.match(nativeSource, /xmuc-v\$version-android\.apk/);
+assert.doesNotMatch(nativeSource, /xmuc-v1\.apk/);
 const response = data => async (url, options) => {
   assert.equal(url, 'https://api.github.com/repos/Lormited/xmu-commute/releases/latest');
   assert.equal(options.headers.Accept, 'application/vnd.github+json');
@@ -134,7 +152,7 @@ try {
 } finally {
   mock.timers.reset();
 }
-function updateView(check = installed => checkLatestRelease(installed, response(latest))) {
+function updateView(check = installed => checkLatestRelease(installed, response(latest)), variant = 'release') {
   const alerts = [], nativeToasts = [], navigations = [], automaticChanges = [];
   const providerHooks = [], sheetHooks = [];
   let context, hooks, cursor, task = null, checks = 0, downloads = 0, installs = 0, unlocks = 0, feedback = 0, reads = 0;
@@ -181,7 +199,7 @@ function updateView(check = installed => checkLatestRelease(installed, response(
       Alert: { alert: (...args) => alerts.push(args) },
       ToastAndroid: { SHORT: 0, show: (...args) => nativeToasts.push(args) },
     },
-    'expo-constants': { __esModule: true, default: { expoConfig: { version: '0.9.99' } } },
+    'expo-constants': { __esModule: true, default: { expoConfig: { version: '0.9.99', extra: { xmucVariant: variant } } } },
     'expo': { requireOptionalNativeModule: () => native },
     'expo-router': { useRootNavigationState: () => ({ key: 'root' }), router: { navigate: path => navigations.push(path) } },
     './version-updates': { releaseAssetUrl, createVersionPresses, createVersionUpdateChecks, checkLatestRelease: installed => { checks++; return check(installed); } },
@@ -229,6 +247,12 @@ function updateView(check = installed => checkLatestRelease(installed, response(
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
   const tick = async (ms = 0) => { mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  const dev = updateView(undefined, 'dev');
+  dev.provider(true); await tick();
+  dev.press(); await tick(500);
+  assert.equal(dev.checks, 0);
+  assert.deepEqual(dev.nativeToasts, []);
+  assert.equal(dev.downloads, 0);
   const app = updateView();
   app.provider(false); await tick();
   assert.equal(app.checks, 0);

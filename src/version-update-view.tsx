@@ -17,6 +17,7 @@ type UpdateDevice = {
 const device = Platform.OS === 'android' ? requireOptionalNativeModule<UpdateDevice>('VersionUpdate') : null;
 const UpdateContext = createContext<{
   press: (unlock: () => void) => void;
+  formal: boolean;
   simulateRelease: () => void;
   content: UpdateContent | null;
   show: (content: UpdateContent) => void;
@@ -24,6 +25,7 @@ const UpdateContext = createContext<{
 
 export function VersionUpdateProvider({ automatic, children }: { automatic: boolean | undefined; children: ReactNode }) {
   const navigation = useRootNavigationState();
+  const formal = Constants.expoConfig?.extra?.xmucVariant === 'release';
   const [content, setContent] = useState<UpdateContent | null>(null);
   const [presses] = useState(createVersionPresses);
   function report(result: UpdateContent | null, manual: boolean) {
@@ -45,15 +47,15 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
     if (manual || singlePress) ToastAndroid.show('检查更新失败，请稍后重试', ToastAndroid.SHORT);
   })));
   useEffect(() => {
-    if (Platform.OS !== 'android' || !navigation?.key) return;
+    if (!formal || Platform.OS !== 'android' || !navigation?.key) return;
     // Clean up already-installed APKs even when online automatic checks are disabled.
     if (automatic === false) void device?.currentDownload().catch(() => {});
     void checks.startup(automatic);
-  }, [automatic, checks, navigation?.key]);
+  }, [automatic, checks, formal, navigation?.key]);
   useEffect(() => presses.cancel, [presses]);
 
   function press(unlock: () => void) {
-    presses.press(() => { void checks.manual(); }, unlock);
+    presses.press(() => { if (formal) void checks.manual(); }, unlock);
   }
   function simulateRelease() {
     // A pending real result must not replace the selected simulation.
@@ -64,7 +66,7 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
       body: '模拟更新说明\n优化课程与作业展示。\n修复若干问题。',
     } }, true);
   }
-  return <UpdateContext.Provider value={{ press, simulateRelease, content, show: setContent }}>{children}</UpdateContext.Provider>;
+  return <UpdateContext.Provider value={{ press, formal, simulateRelease, content, show: setContent }}>{children}</UpdateContext.Provider>;
 }
 
 export function VersionUpdateSettings({ automatic, onAutomaticChange, onUnlock }: {
@@ -73,7 +75,7 @@ export function VersionUpdateSettings({ automatic, onAutomaticChange, onUnlock }
   const update = useContext(UpdateContext);
   if (!update || Platform.OS !== 'android') return null;
   return <>
-    {automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} {...settingSwitchColors} />} />}
+    {update.formal && automatic !== undefined && onAutomaticChange && <SettingRow icon="sync-outline" title="自动检查更新" trailing={<Switch accessibilityLabel="自动检查更新" value={automatic} onValueChange={withLightFeedback(onAutomaticChange)} {...settingSwitchColors} />} />}
     <SettingRow haptic icon="information-circle-outline" title="当前版本" value={Constants.expoConfig?.version} onPress={() => update.press(onUnlock)} />
   </>;
 }

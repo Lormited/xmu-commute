@@ -2,7 +2,6 @@
   "expo": {
     "name": "厦课",
     "slug": "xmuc",
-    "version": "0.2.0",
     "scheme": "xmuc",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
@@ -36,8 +35,6 @@
       "bundleIdentifier": "dev.lormited.xmuc"
     },
     "android": {
-      "package": "dev.lormited.xmuc",
-      "versionCode": 2000,
       "softwareKeyboardLayoutMode": "resize",
       "allowBackup": false
     },
