@@ -16,7 +16,7 @@ async function withFetch(fetchImplementation, work) {
 
 test('the debug query returns the stored code', async () => {
   await withFetch(async url => {
-    assert.equal(new URL(String(url)).pathname, '/demo-record');
+    assert.equal(new URL(String(url)).pathname, '/attendances/demo-record');
     return Response.json({ code: '0421' });
   }, async () => {
     assert.equal(await queryAttendanceCodeTest('demo-record'), '0421');
