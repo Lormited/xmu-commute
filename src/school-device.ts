@@ -55,7 +55,7 @@ let generation = 0;
 let authenticating: ReturnType<SchoolDevice['authenticate']> | null = null;
 let clearing: Promise<void> | null = null;
 let mustClear = false;
-type BoundSession = SchoolSessions & { account: Account; credentials?: Credentials; recovery?: Promise<void> };
+type BoundSession = SchoolSessions & { staged?: boolean; account: Account; credentials?: Credentials; recovery?: Promise<void> };
 type CachedLearning = { version: 1; account: Account };
 type CachedSession = { account: Account; credentials?: Credentials; lnt?: unknown; jw?: unknown };
 type SchoolResponse = { url: string; httpStatus: number; contentType: string; text: string; bytes?: Uint8Array; location: string | null; headers: readonly (readonly [string, string])[] };
@@ -151,18 +151,22 @@ function schoolResult(url: string, response: SchoolResponse, write = false) {
   if (httpStatus !== 200 && (!write || redirects.has(httpStatus))) throw fail('HTTP_ERROR', httpStatus);
   return response;
 }
+function cachedSession({ account, credentials, lnt, jw }: BoundSession): CachedSession {
+  return { account, credentials, lnt: lnt?.serializeSync(), jw: jw?.serializeSync() };
+}
 async function persistSession(session: BoundSession, version: number,
   { signal, beforeCommit, login = false }: { signal?: AbortSignal; beforeCommit?: () => void; login?: boolean } = {}) {
+  if (session.staged) return;
   try {
     return await persistCache(cache => {
-      const { account, credentials, lnt, jw } = session;
+      const { account } = session;
       const previous = cache.accounts.find(entry => entry.account.lntId === account.lntId);
       const pending = !previous && cache.pending?.account.lntId === account.lntId ? cache.pending : undefined;
       if (!login && !pending && (!previous || cache.selectedId !== account.lntId)) throw fail('AUTH_REQUIRED');
       if (previous || pending) assertLntAccount((previous ?? pending)!.account, account);
       else if (login) clearAccountReminderFiles(account.lntId);
       const entry = { account, exams: previous?.exams, learning: previous?.learning ? { ...previous.learning, account } : null,
-        session: { account, credentials, lnt: lnt?.serializeSync(), jw: jw?.serializeSync() } };
+        session: cachedSession(session) };
       if (!previous) return { ...cache, pending: entry };
       return { ...cache, pending: undefined, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
     }, version, signal, beforeCommit);
@@ -614,14 +618,21 @@ async function openSession(system: 'lnt' | 'jw', credentials: Credentials, signa
 
 async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSessions) {
   const version = await stopSession();
-  const account = lnt ? await verifyProfile(lnt, version)
-    : jw && (await readCache()).accounts.find(entry => entry.session?.credentials?.username === credentials.username)?.account;
+  const cache = await readCache();
+  const account = lnt ? await verifyProfile(lnt, version).catch(error => { throw Object.assign(error, { system: 'lnt' }); })
+    : jw && cache.accounts.find(entry => entry.session?.credentials?.username === credentials.username)?.account;
   if (!account) throw fail('AUTH_REQUIRED');
-  return bindAccount({ account, credentials, lnt, jw }, version);
+  const entry = cache.accounts.find(item => item.account.lntId === account.lntId);
+  if (entry) assertLntAccount(entry.account, account);
+  check(version);
+  active = { account, credentials, lnt, jw, staged: true };
+  restored = true;
+  return { account, exams: entry?.exams ?? null, learning: entry?.learning ?? null,
+    accounts: cache.accounts.map(item => item.account), settings: cache.settings };
 }
 
 async function bindAccount(session: BoundSession, version: number, beforeCommit?: () => void) {
-  const saved = await persistSession(session, version, { login: true, beforeCommit });
+  const saved = (await persistSession(session, version, { login: true, beforeCommit }))!;
   check(version);
   active = session;
   restored = true;
@@ -684,9 +695,18 @@ export const schoolDevice: SchoolDevice = {
     }, generation);
   },
   async save(learning, exams) {
+    const login = active?.staged ? active : null;
     await persistCache(previous => {
       if (learning?.version !== 1) throw fail('INVALID_CACHE');
       const account = learningAccount(learning);
+      if (login) {
+        assertLntAccount(login.account, account);
+        const existing = previous.accounts.find(item => item.account.lntId === account.lntId);
+        if (!existing) clearAccountReminderFiles(account.lntId);
+        const entry = { account, learning, exams: exams ?? existing?.exams, session: cachedSession(login) };
+        return { ...previous, selectedId: account.lntId, pending: undefined,
+          accounts: existing ? previous.accounts.map(item => item === existing ? entry : item) : [...previous.accounts, entry] };
+      }
       const pending = previous.pending?.account.lntId === account.lntId ? previous.pending : undefined;
       const entry = pending ?? selectedEntry(previous);
       if (!entry) throw fail('AUTH_REQUIRED');
@@ -696,11 +716,12 @@ export const schoolDevice: SchoolDevice = {
         ? { ...previous, pending: undefined, selectedId: account.lntId, accounts: [...previous.accounts, updated] }
         : { ...previous, accounts: previous.accounts.map(item => item === entry ? updated : item) };
     }, generation);
+    if (login) login.staged = false;
   },
   async discardLogin() {
     const version = await stopSession();
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
-    const saved = await persistCache(previous => ({ ...previous, pending: undefined }), version);
+    const saved = await readCache();
     return restoreCache(saved, version);
   },
   async saveSettings(patch) {

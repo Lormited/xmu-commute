@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AccessibilityInfo, AppState } from 'react-native';
 import { historyDate, type AttendanceResult, type Method } from './learning-model';
-import { todoView, type GlobalSettings } from './learning';
+import { todoView, type Credentials, type GlobalSettings } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
 import { schoolScheduleView } from './schedule';
 
@@ -126,9 +126,9 @@ function useLearningValue() {
     });
   }, [learning, setHistoryFeedback]);
 
-  function login() {
+  function login(credentials: Credentials) {
     clearHistoryResult();
-    return learning.login();
+    return learning.login(credentials);
   }
   function logout(ids?: number[]) {
     setSyncFeedback(idleFeedback);
