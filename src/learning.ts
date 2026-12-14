@@ -73,7 +73,12 @@ type SchoolRead =
   | [action: 'homework', params: { activityId: number }]
   | [action: 'homeworkUpload', params: { referenceId: number }];
 
+export type Credentials = { username: string; password: string };
+export type SchoolSessions = Partial<Record<'lnt' | 'jw', import('tough-cookie').CookieJar>>;
+
 export type SchoolDevice = {
+  openSession(system: 'lnt' | 'jw', credentials: Credentials, signal?: AbortSignal): Promise<import('tough-cookie').CookieJar>;
+  bindSessions(credentials: Credentials, sessions: SchoolSessions): ReturnType<SchoolDevice['authenticate']>;
   load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings; reminderCleanupFailed?: boolean; exams?: ExamCache | null }>;
   select(id: number): ReturnType<SchoolDevice['load']>;
   remove(ids: number[]): ReturnType<SchoolDevice['load']>;

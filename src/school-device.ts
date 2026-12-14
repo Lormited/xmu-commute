@@ -3,10 +3,11 @@ import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
-import { CALLBACK, CAS_LOGIN, IDENTITY, LNT_HOME, createSchoolBrowser } from './school-browser';
-import { defaultSettings, settingsFrom, lntTermFrom, type GlobalSettings, type Account, type SchoolDevice } from './learning';
+import { CALLBACK, CAS_LOGIN, IDENTITY, JW_APP, LNT_HOME, createSchoolBrowser } from './school-browser';
+import { defaultSettings, settingsFrom, lntTermFrom, type GlobalSettings, type Account, type SchoolDevice, type Credentials, type SchoolSessions } from './learning';
 import { captureSchoolCookies, schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
-import type { CookieJar } from 'tough-cookie';
+import { credentialError, extractSchoolLoginForm, encryptSchoolPassword } from './school-auth.ts';
+import { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
 import { isPosition, wgs84ToGcj02 } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
@@ -54,9 +55,9 @@ let generation = 0;
 let authenticating: ReturnType<SchoolDevice['authenticate']> | null = null;
 let clearing: Promise<void> | null = null;
 let mustClear = false;
-type BoundSession = { account: Account; jar: CookieJar; recovery?: Promise<void> };
+type BoundSession = SchoolSessions & { account: Account; credentials?: Credentials; recovery?: Promise<void> };
 type CachedLearning = { version: 1; account: Account };
-type CachedSession = { account: Account; cookies: unknown };
+type CachedSession = { account: Account; credentials?: Credentials; lnt?: unknown; jw?: unknown };
 type SchoolResponse = { url: string; httpStatus: number; contentType: string; text: string; bytes?: Uint8Array; location: string | null; headers: readonly (readonly [string, string])[] };
 const lntOrigin = new URL(LNT_HOME).origin;
 const renewalHosts = new Set(['lnt.xmu.edu.cn', 'ids.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'c-mobile.xmu.edu.cn']);
@@ -154,13 +155,14 @@ async function persistSession(session: BoundSession, version: number,
   { signal, beforeCommit, login = false }: { signal?: AbortSignal; beforeCommit?: () => void; login?: boolean } = {}) {
   try {
     return await persistCache(cache => {
-      const { account, jar } = session;
+      const { account, credentials, lnt, jw } = session;
       const previous = cache.accounts.find(entry => entry.account.lntId === account.lntId);
       const pending = !previous && cache.pending?.account.lntId === account.lntId ? cache.pending : undefined;
       if (!login && !pending && (!previous || cache.selectedId !== account.lntId)) throw fail('AUTH_REQUIRED');
       if (previous || pending) assertLntAccount((previous ?? pending)!.account, account);
       else if (login) clearAccountReminderFiles(account.lntId);
-      const entry = { account, exams: previous?.exams, learning: previous?.learning ? { ...previous.learning, account } : null, session: { account, cookies: jar.serializeSync() } };
+      const entry = { account, exams: previous?.exams, learning: previous?.learning ? { ...previous.learning, account } : null,
+        session: { account, credentials, lnt: lnt?.serializeSync(), jw: jw?.serializeSync() } };
       if (!previous) return { ...cache, pending: entry };
       return { ...cache, pending: undefined, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
     }, version, signal, beforeCommit);
@@ -195,7 +197,8 @@ function recoverLnt(previous: BoundSession, version: number, expiredUrl: string,
   const drain = (async () => {
     if (writes.size) await Promise.allSettled(writes);
     check(version, signal);
-    const jar = schoolJarFrom(previous.jar.serializeSync());
+    if (!previous.lnt) throw fail('AUTH_REQUIRED');
+    const jar = schoolJarFrom(previous.lnt.serializeSync());
     setSchoolCookies(jar, expiredUrl, expiredResponse.headers);
     let url = LNT_HOME;
     for (let hop = 0; hop < 10; hop++) {
@@ -205,7 +208,7 @@ function recoverLnt(previous: BoundSession, version: number, expiredUrl: string,
         if (response.httpStatus === 401 || response.httpStatus === 403) throw fail('AUTH_REQUIRED');
         if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
         if (new URL(url).origin !== lntOrigin) throw fail('AUTH_REQUIRED');
-        const next = { account: previous.account, jar };
+        const next = { ...previous, recovery: undefined, lnt: jar };
         await persistSession(next, version, {
           signal, beforeCommit: () => {
             if (Date.now() >= deadline) throw fail('AUTH_REQUIRED');
@@ -266,9 +269,11 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
   const pending = recovering;
   if (pending) await waitForRecovery(pending.result, version, signal);
   const session = boundSession(version, account);
-  const response = await request(url, version, init, { jar: session.jar, signal, read: binary ? 'binary' : 'json' });
-  check(version, signal);
   const lnt = new URL(url).origin === lntOrigin;
+  const jar = lnt ? session.lnt : session.jw;
+  if (!jar) throw fail('AUTH_REQUIRED');
+  const response = await request(url, version, init, { jar, signal, read: binary ? 'binary' : 'json' });
+  check(version, signal);
   const expired = response.httpStatus === 401 || isLoginRedirect(url, response);
   if (lnt && expired) {
     if (context.replayed || (pending && !pending.abandoned)) {
@@ -289,7 +294,7 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
   if (binary && (!response.bytes || response.contentType.includes('json') || response.contentType.includes('html'))) throw fail('INVALID_RESPONSE');
   const data = binary ? response.bytes : jsonResponse(response);
   if (session.recovery) await waitForRecovery(session.recovery, version, signal);
-  if (active === session && !session.recovery && setSchoolCookies(session.jar, url, response.headers)) {
+  if (active === session && !session.recovery && setSchoolCookies(jar, url, response.headers)) {
     await persistSession(session, version);
   }
   check(version, signal);
@@ -403,14 +408,7 @@ async function authenticate(version: number) {
       || academicIdentity.data[0]?.XH !== account.studentNumber) throw fail('INVALID_ACADEMIC_SESSION');
     setSchoolCookies(jar, academicProfileUrl, identityResponse.headers);
     stage = 'flush';
-    const session = { account, jar };
-    const saved = await persistSession(session, version, { login: true, beforeCommit: schoolBrowser.beginCommit });
-    check(version);
-    active = session;
-    restored = true;
-    sessionFailure = 'AUTH_REQUIRED';
-    const entry = saved.pending ?? selectedEntry(saved);
-    return { account, exams: entry?.exams ?? null, learning: entry?.learning ?? null, accounts: saved.accounts.map(entry => entry.account), settings: saved.settings };
+    return await bindAccount({ account, lnt: jar, jw: jar }, version, schoolBrowser.beginCommit);
   } catch (cause) {
     const { code: rawCode, httpStatus, nativeCode } = (cause as { code?: string; httpStatus?: number; nativeCode?: number }) ?? {};
     // Only known codes and numeric statuses may leave the authentication boundary.
@@ -425,8 +423,8 @@ async function authenticate(version: number) {
   }
 }
 type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null; exams?: ExamCache | null };
-type LocalCache = { version: 5; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[]; pending?: CachedAccount };
-const emptyCache = (): LocalCache => ({ version: 5, selectedId: null, settings: defaultSettings(), accounts: [] });
+type LocalCache = { version: 6; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[]; pending?: CachedAccount };
+const emptyCache = (): LocalCache => ({ version: 6, selectedId: null, settings: defaultSettings(), accounts: [] });
 const selectedEntry = (data: LocalCache) => data.accounts.find(entry => entry.account.lntId === data.selectedId);
 function learningAccount(learning: CachedLearning | null) {
   const account = learning?.account;
@@ -439,8 +437,8 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   const contents = await file.text();
   let data;
   try { data = JSON.parse(contents); } catch { throw fail('INVALID_CACHE'); }
-  if (Number.isInteger(data?.version) && data.version >= 1 && data.version < 5) return emptyCache();
-  if (data?.version !== 5 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
+  if (Number.isInteger(data?.version) && data.version >= 1 && data.version < 6) return emptyCache();
+  if (data?.version !== 6 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
   const accounts: CachedAccount[] = data.accounts.map((entry: CachedAccount) => {
     const { account, learning, session } = entry;
     const exams = entry.exams === undefined ? undefined : examCacheFrom(entry.exams);
@@ -459,7 +457,7 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
     || typeof pending.account.name !== 'string' || pending.learning !== null || !pending.session
     || accounts.some(entry => entry.account.lntId === pending.account.lntId))) throw fail('INVALID_CACHE');
   if (pending) assertLntAccount(pending.account, pending.session!.account);
-  return { version: 5, selectedId: data.selectedId, settings: settingsFrom(data.settings), accounts, pending };
+  return { version: 6, selectedId: data.selectedId, settings: settingsFrom(data.settings), accounts, pending };
 }); }
 function persistCache(update: (previous: LocalCache) => LocalCache | Promise<LocalCache>, version: number, signal?: AbortSignal, beforeCommit?: () => void) {
   const saved = persistence.then(() => trackRuntime('cache-write', async () => {
@@ -528,14 +526,15 @@ async function answerRollcall(rollcallId: string, kind: 'number' | 'qr' | 'locat
   const recovery = recovering;
   if (recovery) await waitForRecovery(recovery.result, version);
   const session = boundSession(version, account);
+  if (!session.lnt) throw fail('AUTH_REQUIRED');
   const url = `https://lnt.xmu.edu.cn/api/rollcall/${encodeURIComponent(rollcallId)}/${kind === 'location' ? 'answer' : `answer_${kind}_rollcall`}`;
   const response = schoolResult(url, await request(url, version, {
     method: 'PUT', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({ deviceId: Crypto.randomUUID(), ...payload }),
-  }, { jar: session.jar }), true);
+  }, { jar: session.lnt }), true);
   if (response.contentType.includes('html') || response.text.trim().startsWith('<')) throw fail('AUTH_REQUIRED', response.httpStatus);
   const body = response.text.trim() ? jsonResponse(response) : null;
-  if (active === session && setSchoolCookies(session.jar, url, response.headers)) {
+  if (active === session && setSchoolCookies(session.lnt, url, response.headers)) {
     await persistSession(session, version).catch(() => {});
   }
   check(version);
@@ -555,7 +554,10 @@ async function restoreCache(data: LocalCache, version: number) {
   const session = entry?.session;
   if (!restored && !authenticating) {
     if (session && entry?.learning) {
-      try { active = { account: session.account, jar: schoolJarFrom(session.cookies) }; }
+      try {
+        active = { account: session.account, credentials: session.credentials, lnt: session.lnt ? schoolJarFrom(session.lnt) : undefined,
+          jw: session.jw ? schoolJarFrom(session.jw) : undefined };
+      }
       catch { sessionFailure = 'COOKIE_STORAGE'; }
     }
     restored = true;
@@ -563,7 +565,74 @@ async function restoreCache(data: LocalCache, version: number) {
   return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: entry?.account.lntId === active?.account.lntId ? active?.account ?? null : null, selected: entry?.account ?? null, accounts, settings: data.settings, reminderCleanupFailed };
 }
 
+
+async function openSession(system: 'lnt' | 'jw', credentials: Credentials, signal?: AbortSignal) {
+  const version = generation;
+  const jar = new CookieJar();
+  const headers = { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36' };
+  const lnt = system === 'lnt';
+  let url = lnt ? LNT_HOME : JW_APP;
+  let init: RequestInit = { headers };
+  let submitted = false;
+  for (let hop = 0; hop < 15; hop++) {
+    const response = await request(url, version, init, { jar, signal, read: 'navigation' });
+    if (response.url !== url) throw fail('INVALID_RESPONSE');
+    setSchoolCookies(jar, url, response.headers);
+    if (redirects.has(response.httpStatus)) {
+      if (!response.location) throw fail('INVALID_RESPONSE');
+      let next: URL;
+      try { next = schoolHttpUrl(new URL(response.location, url).href); }
+      catch { throw fail('UNTRUSTED_LINK'); }
+      if (lnt ? !renewalHosts.has(next.hostname) : !['ids.xmu.edu.cn', 'jw.xmu.edu.cn'].includes(next.hostname)) throw fail('UNTRUSTED_LINK');
+      url = next.href;
+      init = { headers };
+      continue;
+    }
+    if (init.method === 'POST' && credentialError(response.text)) throw fail('INVALID_CREDENTIALS', response.httpStatus);
+    if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
+    const page = new URL(url);
+    const landed = lnt ? page.origin === lntOrigin && page.pathname === '/user/index'
+      : page.hostname === 'jw.xmu.edu.cn' && page.pathname.startsWith('/gsapp/sys/wdkbapp/');
+    if (submitted && landed && jar.getCookiesSync(lnt ? endpoints.profile : endpoints.jwTerms)
+      .some(cookie => cookie.key === (lnt ? 'session' : 'GS_SESSIONID') && cookie.value)) return jar;
+    if (submitted || page.origin + page.pathname !== CAS_LOGIN) throw fail('INVALID_RESPONSE');
+    const services = page.searchParams.getAll('service');
+    if (services.length !== 1 || !services[0].startsWith(lnt ? 'https://c-identity.xmu.edu.cn/' : 'https://jw.xmu.edu.cn/')) {
+      throw fail('UNTRUSTED_LINK');
+    }
+    const { fields, salt } = extractSchoolLoginForm(response.text);
+    const bytes = await Crypto.getRandomBytesAsync(80);
+    const password = encryptSchoolPassword(credentials.password, salt, bytes);
+    init = {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Origin: page.origin, Referer: url },
+      body: new URLSearchParams({ ...fields, username: credentials.username, password, cllt: 'userNameLogin', _eventId: 'submit' }).toString(),
+    };
+    submitted = true;
+  }
+  throw fail('INVALID_RESPONSE');
+}
+
+async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSessions) {
+  const version = await stopSession();
+  const account = lnt ? await verifyProfile(lnt, version)
+    : jw && (await readCache()).accounts.find(entry => entry.session?.credentials?.username === credentials.username)?.account;
+  if (!account) throw fail('AUTH_REQUIRED');
+  return bindAccount({ account, credentials, lnt, jw }, version);
+}
+
+async function bindAccount(session: BoundSession, version: number, beforeCommit?: () => void) {
+  const saved = await persistSession(session, version, { login: true, beforeCommit });
+  check(version);
+  active = session;
+  restored = true;
+  sessionFailure = 'AUTH_REQUIRED';
+  const entry = saved.pending ?? selectedEntry(saved);
+  return { account: session.account, exams: entry?.exams ?? null, learning: entry?.learning ?? null,
+    accounts: saved.accounts.map(item => item.account), settings: saved.settings };
+}
+
 export const schoolDevice: SchoolDevice = {
+  openSession, bindSessions,
   async load() {
     if (logoutMarker().exists || mustClear) await clear();
     const version = generation;
@@ -575,6 +644,7 @@ export const schoolDevice: SchoolDevice = {
     boundSession(version, account);
     const term = examTermCode((currentTerm ?? lntTermFrom(await read('lntTerms', undefined, account))).name);
     const session = boundSession(version, account);
+    if (!session.jw) throw fail('AUTH_REQUIRED');
     const examOrigin = 'https://jw.xmu.edu.cn';
     const examRoot = '/jwapp/sys/studentWdksapApp/';
     const entryUrl = examOrigin + '/appShow?appId=4768574631264620';
@@ -582,9 +652,9 @@ export const schoolDevice: SchoolDevice = {
     let entered = false;
     let changed = false;
     for (let hop = 0; hop < 10; hop++) {
-      const response = await request(url, version, { headers: { Accept: 'text/html' } }, { jar: session.jar, read: 'navigation' });
+      const response = await request(url, version, { headers: { Accept: 'text/html' } }, { jar: session.jw, read: 'navigation' });
       if (active !== session) throw fail('CANCELLED');
-      changed = setSchoolCookies(session.jar, response.url, response.headers) || changed;
+      changed = setSchoolCookies(session.jw, response.url, response.headers) || changed;
       if (redirects.has(response.httpStatus)) {
         if (!response.location) throw fail('HTTP_ERROR', response.httpStatus);
         url = schoolHttpUrl(new URL(response.location, response.url).href).href;
