@@ -294,6 +294,26 @@ test('current cache with incomplete settings reports a storage failure and prese
   assert.deepEqual(f.calls, []);
 });
 
+test('homework limit defaults on upgrade and follows the user across accounts and reopening', async () => {
+  const cache = JSON.parse(cacheEnvelope(learningFixture()));
+  delete cache.settings.homeworkLimit;
+  cache.settings.showWeekends = true;
+  const account = { lntId: 43, studentNumber: '004343', name: '第二账号' };
+  cache.accounts.push({ account, learning: learningFixture({ account }), session: null });
+  const f = fixture(new Map([[cacheName, JSON.stringify(cache)]]));
+  await f.learning.restore();
+  assert.equal(f.learning.getSnapshot().homeworkLimit, 3);
+  assert.equal(f.learning.getSnapshot().showWeekends, true);
+  assert.equal(await f.learning.setSettings({ homeworkLimit: 10 }), true);
+  assert.equal(await f.learning.selectAccount(43), true);
+  assert.equal(f.learning.getSnapshot().homeworkLimit, 10);
+  assert.equal(await f.learning.setSettings({ homeworkLimit: 'all' }), true);
+  const reopened = fixture(f.files);
+  await reopened.learning.restore();
+  assert.equal(reopened.learning.getSnapshot().homeworkLimit, 'all');
+  assert.deepEqual([...f.calls, ...reopened.calls], []);
+});
+
 test('global settings persist through the device when the selected learning cache is damaged', async () => {
   const damaged = learningFixture({ coursesAt: null });
   const second = { lntId: 43, studentNumber: '004343', name: '第二账号' };
@@ -348,7 +368,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(f.learning.getSnapshot().account.lntId, 43);
 
   app.render();
-  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  assert.equal(app.today().props.title, '11月16日 星期一');
   app.find(app.profile(), props => props?.title === '退出账号').props.onPress();
   assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', { pathname: '/accounts', params: { mode: 'logout' } }]);
   assert.equal(app.find(app.accountsPage(), props => props?.label === '新增账号').props.haptic, true);
@@ -367,7 +387,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.ok(app.attendanceEntry('模拟签到'));
   app.todoClock.now = Date.parse('2026-11-17T10:30:00+08:00');
   app.render();
-  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  assert.equal(app.today().props.title, '11月16日 星期一');
   const gate = deferred();
   f.handler = async url => { if (url.includes('/todos')) { await gate.promise; return response(url, { todo_list: [todo] }); } };
   configureRuntimeLogger((...fields) => f.runtimeRecords.push(fields));
@@ -380,7 +400,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   app.render();
   assert.equal(app.attendanceEntry('模拟签到'), undefined, 'switching accounts clears the previous account’s simulation');
   const home = app.today();
-  assert.equal(home.props.title, '11月17日 · 星期二');
+  assert.equal(home.props.title, '11月17日 星期二');
   const carousel = app.find(home, props => props?.horizontal);
   const scrolls = [];
   carousel.props.ref.current = { scrollTo: value => scrolls.push(value) };
@@ -1851,7 +1871,8 @@ function pages(f, { development = true, reminders = null } = {}) {
   const accountsPage = loadPage('../app/accounts.tsx', { ...pageMocks, 'expo-router': { router, useNavigation: () => ({ isFocused: () => accountsFocused }), useLocalSearchParams: () => ({ mode: accountsMode }) } });
   const classSettings = loadPage('../src/class-reminder-settings.tsx', { react, 'react-native': native,
     './learning-context': learningContext, './haptics': haptics, './school-reminder-device': { syncClassReminders: async () => true }, './ui': ui });
-  const settingsPage = loadPage('../app/settings.tsx', { ...pageMocks,
+  const homeworkLimit = loadPage('../src/homework-limit.tsx', pageMocks);
+  const settingsPage = loadPage('../app/settings.tsx', { ...pageMocks, '@/homework-limit': homeworkLimit,
     'expo-router': { router, useFocusEffect: callback => settingsFocusEffects.push(callback) },
     '@/haptics': haptics, '@/class-reminder-settings': classSettings,
     '@/school-reminder-device': { isBatteryOptimizationExempt: () => f.batteryExempt === true },
@@ -1887,7 +1908,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     return root.type(root.props);
   }
   return {
-    navigations, find, todoClock, derivations,
+    navigations, find, expand, todoClock, derivations,
     get pulses() { return pulses; },
     get stateUpdates() { return stateUpdates; },
     focusToday() { const cleanups = todayFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
@@ -1910,6 +1931,10 @@ function pages(f, { development = true, reminders = null } = {}) {
     runStartupEffects: () => effects.splice(0).map(effect => effect()),
     pullToRefresh(page, distance, canceled) { return this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
     learningPage: renderLearning,
+    homeworkSheet() {
+      cursor = 110;
+      return expand(loadPage('../app/homework-limit.tsx', { ...pageMocks, '@/homework-limit': homeworkLimit }).default());
+    },
     settings() { cursor = 100; settingsFocusEffects.length = 0; return settingsPage.default(); },
     focusSettings() { const cleanups = settingsFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     examsPage: () => examsPage.default(),
@@ -3006,6 +3031,59 @@ test('settings share the lavender switch colors, reminder icons and the minutes 
   assert.equal(input.props.style[0].lineHeight, unit.props.style.lineHeight);
 });
 
+test('general settings preview homework limits while dragging and save on release only', async () => {
+  const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture())]]));
+  await f.learning.restore();
+  const app = pages(f);
+  app.render();
+  const settings = () => app.expand(app.settings());
+  const slider = () => app.find(settings(), p => p?.accessibilityRole === 'adjustable' && p.accessibilityLabel === '作业显示数量');
+  assert.equal(slider()?.props.accessibilityValue.text, '3 条');
+  const track = slider().props;
+  track.onLayout({ nativeEvent: { layout: { width: 324 } } });
+  assert.equal(track.onStartShouldSetResponder(), true);
+  track.onResponderGrant({ nativeEvent: { locationX: 72 } });
+  for (const [x, label] of [[0, '1 条'], [162, '6 条'], [324, '全部'], [282, '10 条']]) {
+    track.onResponderMove({ nativeEvent: { locationX: x } });
+    assert.equal(slider().props.accessibilityValue.text, label);
+    assert.ok(app.find(settings(), p => p?.children === label));
+    await tick();
+    assert.equal(app.render().data.homeworkLimit, 3);
+  }
+  track.onResponderRelease({ nativeEvent: { locationX: 282 } });
+  await tick();
+  assert.equal(app.render().data.homeworkLimit, 10);
+  assert.equal(slider().props.accessibilityValue.text, '10 条');
+  const onlyRow = app.find(app.today(), props => props?.todo);
+  assert.equal(onlyRow.props.last, true);
+  assert.deepEqual(f.calls, []);
+});
+
+test('the homework settings sheet opens at the inline value and updates both rows on release', async () => {
+  const f = fixture(), app = pages(f);
+  await f.learning.restore();
+  await app.render().setSettings({ homeworkLimit: 10 });
+  app.render();
+  const row = () => app.find(app.settings(), p => p?.title === '作业显示数量' && p.onPress);
+  assert.equal(row()?.props.value, '10 条');
+  row().props.onPress();
+  assert.deepEqual(app.navigations, [['push', '/homework-limit']]);
+  const sheet = () => app.homeworkSheet();
+  assert.equal(sheet().props.title, '作业显示数量');
+  const track = app.find(sheet(), p => p?.accessibilityRole === 'adjustable').props;
+  assert.equal(track.accessibilityValue.text, '10 条');
+  track.onLayout({ nativeEvent: { layout: { width: 324 } } });
+  track.onResponderGrant({ nativeEvent: { locationX: 282 } });
+  track.onResponderMove({ nativeEvent: { locationX: 324 } });
+  assert.ok(app.find(sheet(), p => p?.children === '全部'));
+  assert.equal(row().props.value, '10 条');
+  track.onResponderRelease({ nativeEvent: { locationX: 324 } });
+  await tick();
+  app.render();
+  assert.equal(row().props.value, '全部');
+  assert.equal(app.find(app.expand(app.settings()), p => p?.accessibilityRole === 'adjustable').props.accessibilityValue.text, '全部');
+});
+
 test('settings timetable switch persists across reopening', async () => {
   const f = fixture(); await f.learning.restore();
   const app = pages(f); app.render();
@@ -3255,11 +3333,12 @@ test('today renders school course cards by starting section', async () => {
   assert.deepEqual(React.Children.toArray(carousel.props.children).map(card => card.props.children.props.session.start), [0, 1]);
 });
 
-test('today shows the same empty card with no classes today or no timetable', async () => {
+test('today keeps the course card size, position and attendance gap on lesson-free days', async () => {
   const monday = Date.parse('2026-11-16T09:30:00+08:00');
   const tuesday = { WID: 'tuesday', BJDM: '001-A', KCMC: '周二课程', JASMC: '教室', JSXM: '张老师', XQ: 2, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
-  for (const [scenario, rows] of [['classes on another day', [tuesday]], ['empty timetable', []], ['no timetable cache', null]]) {
-    const learning = learningFixture({ todosAt: monday,
+  for (const [scenario, rows] of [['one lesson', [{ ...tuesday, XQ: 1 }]], ['classes on another day', [tuesday]], ['empty timetable', []], ['no timetable cache', null]]) {
+    const learning = learningFixture({ todosAt: monday, rollcallsAt: monday,
+      rollcalls: [{ id: '81', courseId: '3', method: 'number', title: '学校签到', time: '' }],
       ...(rows && { schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows }, scheduleAt: monday }) });
     const f = fixture(new Map([[cacheName, cacheEnvelope(learning)]]));
     await f.learning.restore();
@@ -3270,6 +3349,22 @@ test('today shows the same empty card with no classes today or no timetable', as
     if (rows?.length) assert.equal(context.timetable.sessionsForWeek(8).length, 1, scenario);
     const courseBlock = app.find(app.today(), props => props?.resource === 'jw' && props?.emptyTitle);
     const courseArea = courseBlock.type(courseBlock.props);
+    if (rows) {
+      const activity = app.find(app.today(), (props, node) => props?.style?.marginTop != null && app.find(node, p => p?.label?.includes('去签到')));
+      assert.equal(activity.props.style.marginTop, 2, scenario);
+      const carousel = app.find(courseArea, props => props?.horizontal);
+      const card = carousel ? app.find(carousel, props => props?.session) : app.find(courseArea, props => props?.title === '今天没有课程');
+      const style = Object.assign({}, ...[card.type(card.props).props.style].flat());
+      assert.equal(style.width, 300, scenario);
+      assert.equal(style.minHeight, 218, scenario);
+      if (scenario === 'one lesson') {
+        assert.equal(carousel.props.contentContainerStyle.paddingHorizontal, 50);
+        assert.equal(carousel.props.contentContainerStyle.paddingBottom, 20);
+        continue;
+      }
+      assert.equal(style.alignSelf, 'center', scenario);
+      assert.equal(style.marginBottom, 20, scenario);
+    }
     const title = rows === null ? '尚未获取数据' : '今天没有课程';
     const card = app.find(courseArea, props => props?.title === title);
     assert.ok(card, scenario);
@@ -3345,7 +3440,7 @@ test('closing a successful attendance updates the school course selection and hi
   await f.learning.restore(); assert.equal(await f.learning.refresh(), true);
   const context = app.render();
   const carousel = () => app.find(app.today(), props => props?.horizontal);
-  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  assert.equal(app.today().props.title, '11月16日 星期一');
   const scrolls = [];
   carousel().props.ref.current = { scrollTo: value => scrolls.push(value) };
   carousel().props.onContentSizeChange();
@@ -3362,7 +3457,7 @@ test('closing a successful attendance updates the school course selection and hi
   assert.equal(await f.learning.refresh(), true);
   const refreshed = app.render();
   assert.equal(refreshed.todayDate.getTime(), app.todoClock.now);
-  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  assert.equal(app.today().props.title, '11月16日 星期一');
   const cards = React.Children.toArray(carousel().props.children);
   assert.equal(scrolls.at(-1).x, 312);
   assert.deepEqual(cards.map(card => card.props.children.props.attendance), ['signed', 'not-started']);
@@ -3386,7 +3481,7 @@ test('today reuses its timetable and changes school date only on refresh', async
   const carousel = page => app.find(page, props => props?.horizontal);
   const home = app.today(), scrolls = [];
   assert.equal(app.derivations.timetable, builds, 'today uses the provider timetable');
-  assert.equal(home.props.title, '11月16日 · 星期一');
+  assert.equal(home.props.title, '11月16日 星期一');
   assert.ok(app.find(carousel(home), props => props?.label === '查看周一课程课程详情，已签到'));
   carousel(home).props.ref.current = { scrollTo: value => scrolls.push(value) };
   carousel(home).props.onContentSizeChange(400, 260);
@@ -3402,14 +3497,14 @@ test('today reuses its timetable and changes school date only on refresh', async
   app.todoClock.emit('active');
   assert.strictEqual(app.render().timetable, timetable);
   const resumed = app.today();
-  assert.equal(resumed.props.title, '11月16日 · 星期一');
+  assert.equal(resumed.props.title, '11月16日 星期一');
   assert.ok(carousel(resumed), 'foreground return does not change the displayed day');
   assert.equal(f.calls.length, requests);
   app.refreshButton('today').props.onPress();
   assert.equal(await f.learning.refresh(), true);
   assert.equal(app.render().timetable.currentWeek, 9);
   const refreshed = app.today();
-  assert.equal(refreshed.props.title, '11月24日 · 星期二');
+  assert.equal(refreshed.props.title, '11月24日 星期二');
   assert.equal(carousel(refreshed), undefined);
   assert.ok(app.find(refreshed, props => props?.title === '今天没有课程'));
 });
@@ -3428,12 +3523,12 @@ test('today selects the next day lessons once and preserves the carousel between
   const requests = f.calls.length;
   app.todoClock.now = Date.parse('2026-11-17T09:00:00+08:00');
   app.todoClock.emit('active'); app.render();
-  assert.equal(app.today().props.title, '11月16日 · 星期一');
+  assert.equal(app.today().props.title, '11月16日 星期一');
   assert.equal(f.calls.length, requests);
   app.refreshButton('today').props.onPress();
   assert.equal(await f.learning.refresh(), true);
   app.render();
-  assert.equal(app.today().props.title, '11月17日 · 星期二');
+  assert.equal(app.today().props.title, '11月17日 星期二');
   const cards = React.Children.toArray(carousel().props.children);
   assert.deepEqual(cards.map(card => card.props.children.props.session.day), [1, 1]);
   assert.equal(scrolls.at(-1).x, 0);
@@ -3466,7 +3561,7 @@ test('untimed pending activities belong to their confirmed school read date', as
     assert.equal(f.learning.getSnapshot().rollcallsAt, monday);
     app.todoClock.now = tuesday;
     app.todoClock.emit('active'); app.render();
-    assert.equal(app.today().props.title, '11月16日 · 星期一');
+    assert.equal(app.today().props.title, '11月16日 星期一');
     assert.equal(status(), 'not-signed');
     const before = f.calls.length;
     polling = usePolling;
@@ -3490,13 +3585,37 @@ test('today title does not schedule a midnight update or change on foreground re
   app.todoClock.now = Date.parse('2026-11-15T23:59:59+08:00');
   app.render();
   const cleanups = app.runStartupEffects();
-  assert.equal(app.today().props.title, '11月15日 · 星期日');
+  assert.equal(app.today().props.title, '11月15日 星期日');
   assert.equal(app.todoClock.timer, null);
   app.todoClock.now += 1000;
   app.todoClock.emit('active');
   app.render();
-  assert.equal(app.today().props.title, '11月15日 · 星期日');
+  assert.equal(app.today().props.title, '11月15日 星期日');
   cleanups.forEach(cleanup => { if (typeof cleanup === 'function') cleanup(); });
+});
+
+test('today limits existing homework in order and opens the complete learning list', async () => {
+  const todos = Array.from({ length: 12 }, (_, i) => ({ ...todo, id: i + 1, title: '作业' + (i + 1) }));
+  const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture({ todos }))]]));
+  await f.learning.restore();
+  const app = pages(f);
+  const rows = page => app.find(page, props => props?.children?.[0]?.props?.todo)?.props.children;
+  const context = app.render();
+  assert.equal(rows(app.today()).length, 3);
+  for (const [homeworkLimit, count] of [[1, 1], [10, 10], ['all', 12]]) {
+    await context.setSettings({ homeworkLimit, listStyle: 'group' });
+    app.render();
+    const preview = rows(app.today());
+    assert.deepEqual(preview.map(row => row.props.todo), context.todos.slice(0, count));
+    assert.deepEqual(preview.filter(row => row.props.last), [preview.at(-1)]);
+  }
+  await context.setSettings({ homeworkLimit: 1 });
+  app.render();
+  app.find(app.today(), props => props?.action === '查看全部').props.onPress();
+  assert.deepEqual(app.navigations, [['navigate', '/learning']]);
+  const pager = app.find(app.learningPage(), props => typeof props?.children === 'function');
+  assert.equal(rows(pager.props.children(0)).length, 12);
+  assert.deepEqual(f.calls, []);
 });
 
 test('shared todo dates change only with the ordinary refresh; missing deadlines leave no placeholder or separator', async () => {

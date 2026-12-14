@@ -2,9 +2,11 @@ import { StyleSheet, Text, View } from 'react-native';
 import { sessionTime, todayAttendanceLabel, type Course, type Session, type TodayAttendance } from './learning-model';
 import { Glass, Icon, c } from './ui';
 
+export const todayCardHeight = 218;
+
 export function TodayCourseCard({ session, course, width, attendance }: { session: Session; course: Course; width: number; attendance: TodayAttendance }) {
   const color = attendance === 'signed' ? c.green : attendance === 'not-signed' ? c.red : c.muted;
-  return <Glass style={[k.card, { width, minHeight: 218 }]}>
+  return <Glass style={[k.card, { width, minHeight: todayCardHeight }]}>
       <View style={k.header}>
         <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[k.courseIcon, { backgroundColor: course.tint }]}><Icon name="school-outline" size={22} /></View>
         <Text selectable style={[k.meta, k.time]}>{sessionTime(session)}</Text>

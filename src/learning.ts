@@ -8,7 +8,9 @@ import { defaultExamOffsets, examOffsets, type ExamOffset, type ExamCache } from
 import { logRuntime } from './runtime-logger.ts';
 
 export type Account = { lntId: number; studentNumber: string; name: string };
+export const homeworkLimits = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 'all'] as const;
 export type GlobalSettings = {
+  homeworkLimit: typeof homeworkLimits[number];
   refreshSchedule: boolean; reminders: boolean; showWeekends: boolean;
   listStyle: 'space' | 'soft' | 'group'; courseStyle: 'grid' | 'list';
   accountCardStyle: 'original' | 'stacked'; conflictStyle: 'stack' | 'fold';
@@ -16,7 +18,7 @@ export type GlobalSettings = {
   classReminders: boolean; classReminderMinutes: number;
   developerModeUnlocked: boolean; developerMode: boolean; attendanceCodeQuery: boolean;
 };
-export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false,
+export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false, homeworkLimit: 3,
   listStyle: 'space', courseStyle: 'list', accountCardStyle: 'stacked', conflictStyle: 'fold',
   autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets], classReminders: false, classReminderMinutes: 10,
   developerModeUnlocked: false, developerMode: false, attendanceCodeQuery: false });
@@ -28,9 +30,10 @@ export function settingsFrom(value: unknown): GlobalSettings {
     || !['original', 'stacked'].includes(settings.accountCardStyle) || !['stack', 'fold'].includes(settings.conflictStyle)
     || !Array.isArray(settings.examOffsets) || !settings.examOffsets.length || settings.examOffsets.some(offset => !examOffsets.includes(offset))
     || !Number.isInteger(settings.classReminderMinutes) || settings.classReminderMinutes < 1 || settings.classReminderMinutes > 999) throw Error('INVALID_SETTINGS');
-  const { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
+  const { homeworkLimit = 3, refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
     examReminders, classReminders, classReminderMinutes, developerModeUnlocked, developerMode, attendanceCodeQuery } = settings;
-  return { refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
+  if (!homeworkLimits.includes(homeworkLimit)) throw Error('INVALID_SETTINGS');
+  return { homeworkLimit, refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
     examReminders, examOffsets: examOffsets.filter(offset => settings.examOffsets.includes(offset)), classReminders, classReminderMinutes,
     developerModeUnlocked, developerMode: developerModeUnlocked && developerMode, attendanceCodeQuery };
 }
