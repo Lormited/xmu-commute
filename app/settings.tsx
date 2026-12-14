@@ -4,6 +4,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
 import { withLightFeedback } from '@/haptics';
+import { HomeworkLimitSlider, homeworkLimitLabel } from '@/homework-limit';
 import { ClassReminderSettingsRows } from '@/class-reminder-settings';
 import { isBatteryOptimizationExempt } from '@/school-reminder-device';
 
@@ -51,7 +52,9 @@ export default function Settings() {
     <Text accessibilityRole="header" style={s.sectionTitle}>通用</Text>
     <RowGroup>
       <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={data.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => void setSettings({ refreshSchedule: enabled }))} {...settingSwitchColors} />} />
-      <SettingRow icon="calendar-outline" title="课表显示周末" last trailing={<Switch accessibilityLabel="课表显示周末" value={data.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => void setSettings({ showWeekends: enabled }))} {...settingSwitchColors} />} />
+      <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={data.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => void setSettings({ showWeekends: enabled }))} {...settingSwitchColors} />} />
+      <HomeworkLimitSlider inline />
+      <SettingRow haptic icon="document-text-outline" title="作业显示数量" value={homeworkLimitLabel(data.homeworkLimit)} last onPress={() => router.push('/homework-limit')} />
     </RowGroup>
   </DetailScreen>;
 }

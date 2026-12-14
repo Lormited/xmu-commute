@@ -890,7 +890,7 @@ test('T39 demo blocks direct access to private and writable routes and preserves
     app.rerender();
   };
   toggle(true);
-  for (const route of ['settings', 'accounts', 'runtime-logs', 'exam-reminder-settings', 'version-update', ...Object.keys(styleOptions.styleSheets)]) {
+  for (const route of ['settings', 'accounts', 'runtime-logs', 'homework-limit', 'exam-reminder-settings', 'version-update', ...Object.keys(styleOptions.styleSheets)]) {
     assert.ok(app.blocked(route), route);
   }
   for (const route of ['attendance', 'about', 'lab', 'history', 'exams', 'todo']) assert.ok(!app.blocked(route), route);

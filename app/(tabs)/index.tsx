@@ -5,7 +5,7 @@ import { useLearning } from '@/learning-context';
 import { methodLabel, schoolClock, todayAttendanceLabel, type Course, type Method } from '@/learning-model';
 import { currentCourseIndex, schoolWeekday } from '@/schedule';
 import { todayAttendanceStatuses } from '@/learning';
-import { TodayCourseCard } from '@/today-course-card';
+import { TodayCourseCard, todayCardHeight } from '@/today-course-card';
 import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
 
 export default function Today() {
@@ -22,10 +22,10 @@ export default function Today() {
   }, [timetable, todayDate]);
   const statuses = useMemo(() => todayAttendanceStatuses(today, data.history, data.rollcalls, todayDate, data.rollcallsAt),
     [today, data.history, data.rollcalls, todayDate, data.rollcallsAt]);
-  const title = schoolClock(todayDate).toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'long' }).replace('星期', ' · 星期');
+  const title = schoolClock(todayDate).toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'long' }).replace(/\s*星期/, ' 星期');
   const hasAttendance = !!simulation || data.rollcalls.length > 0;
-  const cardWidth = Math.min(Math.min(carouselWidth, 440) - 84, 300);
   const courseId = today[courseIndex]?.id;
+  const cardWidth = Math.min((courseId ? carouselWidth : width) - 84, 300);
   const offset = Math.max(0, courseIndex) * (cardWidth + 12);
   const centerCourse = useCallback(() => carousel.current?.scrollTo({ x: offset, animated: false }), [offset]);
   useEffect(() => { contentWidth.current = null; centerCourse(); }, [centerCourse, courseId, todayDate]);
@@ -38,7 +38,7 @@ export default function Today() {
         </Glass>
     </Tap>;
   }
-  const attendanceCards = hasAttendance && <View style={{ marginHorizontal: 24, marginTop: data.account && courseId ? 2 : 22, marginBottom: 22, gap: 10 }}>
+  const attendanceCards = hasAttendance && <View style={{ marginHorizontal: 24, marginTop: data.account && data.scheduleAt !== null ? 2 : 22, marginBottom: 22, gap: 10 }}>
     {simulation && attendanceCard({ simulationId: simulation.id }, simulation.method, '模拟签到')}
     {data.rollcalls.map(item => {
       const course = timetable.courseFor(item.courseId);
@@ -49,9 +49,10 @@ export default function Today() {
     {attendanceCards}
     <StateCard icon="school-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={login} />
   </Screen>;
+  const preview = data.homeworkLimit === 'all' ? list : list.slice(0, data.homeworkLimit);
   return <Screen tab resource="jw" title={title}>
     <Section title="今日课程" action="全部课表" onPress={() => router.navigate('/schedule')} />
-    <ResourceBlock resource="jw" emptyTitle="今天没有课程">
+    <ResourceBlock resource="jw" emptyTitle="今天没有课程" showEmptyState={false}>
       {courseId ? <ScrollView ref={carousel} onLayout={event => setCarouselWidth(event.nativeEvent.layout.width)} onContentSizeChange={width => {
         if (contentWidth.current === width) return;
         contentWidth.current = width;
@@ -65,12 +66,12 @@ export default function Today() {
             <TodayCourseCard session={session} course={course} width={cardWidth} attendance={status} />
           </Tap>;
         })}
-      </ScrollView> : <StateCard icon="sunny-outline" title="今天没有课程" />}
+      </ScrollView> : <StateCard icon="sunny-outline" title="今天没有课程" style={{ alignSelf: 'center', width: cardWidth, minHeight: todayCardHeight, marginBottom: 20 }} />}
     </ResourceBlock>
     {attendanceCards}
     <View style={{ marginTop: (list.length || hasAttendance) ? 23 : 43 }}><Section title="作业" action="查看全部" onPress={() => router.navigate('/learning')} /></View>
     <ResourceBlock resource="lnt" emptyTitle="暂无作业">
-      <View style={{ marginHorizontal: 24 }}><RowGroup>{list.slice(0, 3).map((todo, index) => <TodoRow key={todo.id} todo={todo} flushTop={index === 0} last={index === 2} />)}</RowGroup></View>
+      <View style={{ marginHorizontal: 24 }}><RowGroup>{preview.map((todo, index) => <TodoRow key={todo.id} todo={todo} flushTop={index === 0} last={index === preview.length - 1} />)}</RowGroup></View>
     </ResourceBlock>
   </Screen>;
 }

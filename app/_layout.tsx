@@ -40,6 +40,7 @@ function Navigation() {
         <Stack.Screen name="accounts" options={contentSheetOptions} />
         {Object.keys(styleSheets).map(name => <Stack.Screen key={name} name={name} options={contentSheetOptions} />)}
         <Stack.Screen name="exam-reminder-settings" options={contentSheetOptions} />
+        <Stack.Screen name="homework-limit" options={contentSheetOptions} />
       </Stack.Protected>
       <Stack.Screen name="conflicts" options={contentSheetOptions} />
     </Stack>

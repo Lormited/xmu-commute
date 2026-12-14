@@ -135,8 +135,8 @@ export function ResourceBlock({ resource, children, emptyTitle, emptyDescription
   if (!count && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
   return <>{children}</>;
 }
-export function StateCard({ icon, title, description, action, onPress, busy, haptic = false }: { icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; busy?: boolean; haptic?: boolean }) {
-  return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 16 }}><View style={s.bigIcon}><Icon name={icon} color={c.accent} size={28} /></View><Text accessibilityRole="header" style={s.cardTitle}>{title}</Text>{description && <Text selectable style={s.body}>{description}</Text>}{action && onPress && <Button haptic={haptic} secondary label={action} onPress={onPress} busy={busy} />}</Glass>;
+export function StateCard({ icon, title, description, action, onPress, busy, haptic = false, style }: { style?: ViewStyle; icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; busy?: boolean; haptic?: boolean }) {
+  return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 16, ...style }}><View style={s.bigIcon}><Icon name={icon} color={c.accent} size={28} /></View><Text accessibilityRole="header" style={s.cardTitle}>{title}</Text>{description && <Text selectable style={s.body}>{description}</Text>}{action && onPress && <Button haptic={haptic} secondary label={action} onPress={onPress} busy={busy} />}</Glass>;
 }
 export function RowGroup({ children }: { children: ReactNode }) {
   const { data } = useLearning();
