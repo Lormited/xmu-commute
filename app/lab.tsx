@@ -13,7 +13,7 @@ const methods = { number: '四位数字码', qr: '二维码', radar: '雷达' } 
 const outcomes = { success: '签到成功', ended: '签到已结束', failed: '签到失败' } as const;
 
 export default function Lab() {
-  const { data, simulation, startSimulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
+  const { data, demo, setDemo, simulation, startSimulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
   const [code, setCode] = useState('0000');
   const [method, setMethod] = useState<Method>('number');
   const [outcome, setOutcome] = useState<AttendanceResult>('success');
@@ -34,6 +34,9 @@ export default function Lab() {
     router.dismissTo('/');
   }
   if (!data.developerMode) return <DetailScreen title="调试设置"><Note>请先在关于页开启开发者模式。</Note></DetailScreen>;
+  const demoRow = <SettingRow icon="images-outline" title="演示数据" trailing={<Switch accessibilityLabel="演示数据" value={demo}
+    onValueChange={withLightFeedback((enabled: boolean) => { setDemo(enabled); router.dismissTo('/'); })} {...settingSwitchColors} />} />;
+  if (demo) return <DetailScreen title="调试设置"><RowGroup>{demoRow}</RowGroup></DetailScreen>;
   return <DetailScreen title="调试设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>外观</Text>
     <RowGroup>
@@ -43,6 +46,7 @@ export default function Lab() {
     </RowGroup>
     <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
     <RowGroup>
+      {demoRow}
       <SettingRow icon="search-outline" title="签到码查询" trailing={<Switch accessibilityLabel="签到码查询" value={data.attendanceCodeQuery}
         onValueChange={withLightFeedback((enabled: boolean) => { void setSettings({ attendanceCodeQuery: enabled }); })} {...settingSwitchColors} />} />
       <VersionUpdateDebugRow />

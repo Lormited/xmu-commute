@@ -13,7 +13,7 @@ import { lightFeedback } from '@/haptics';
 
 type Phase = 'input' | 'locating' | 'submitting' | AttendanceResult;
 export default function Attendance() {
-  const { simulation, endSimulation, data, timetable, submitNumber, submitQr, submitLocation } = useLearning();
+  const { demo, simulation, endSimulation, data, timetable, submitNumber, submitQr, submitLocation } = useLearning();
   const { id, simulationId } = useLocalSearchParams<{ id?: string; simulationId?: string }>();
   const navigation = useNavigation();
   const focused = useIsFocused();
@@ -39,7 +39,7 @@ export default function Attendance() {
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
   const eligible = simulated ? !!local : !!rollcall && data.authenticated && !data.loggingIn && !data.pendingAttendance[rollcallId] && !data.attendance[rollcallId];
   const method = local?.method ?? rollcall?.method ?? receiptMethod ?? 'number';
-  const showQuery = !simulated && data.developerMode && data.attendanceCodeQuery;
+  const showQuery = !demo && !simulated && data.developerMode && data.attendanceCodeQuery;
   const panelHeight = method === 'number' ? phase === 'failed' ? 316 : phase === 'input' && eligible && !showQuery ? 184 : 256 : 408;
   useEffect(() => {
     mounted.current = true;
@@ -91,7 +91,7 @@ export default function Attendance() {
     }
   }
   async function locate() {
-    if (!mounted.current || !navigation.isFocused() || !eligible || busyRef.current || phase !== 'input' || closing.current) return;
+    if (demo || !mounted.current || !navigation.isFocused() || !eligible || busyRef.current || phase !== 'input' || closing.current) return;
     const request = { cancelled: false };
     locationRequest.current = request;
     busyRef.current = true;
@@ -120,7 +120,7 @@ export default function Attendance() {
     }
   }
   function submit(value?: string) {
-    if (!mounted.current || closing.current || !navigation.isFocused() || !eligible || busyRef.current || phase === 'ended' || phase === 'success') return;
+    if (demo || !mounted.current || closing.current || !navigation.isFocused() || !eligible || busyRef.current || phase === 'ended' || phase === 'success') return;
     if (simulated) {
       if (!local) return;
       const wrongCode = method === 'number' && (value ?? code) !== local.code;

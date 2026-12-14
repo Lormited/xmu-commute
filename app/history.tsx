@@ -2,18 +2,17 @@ import { useCallback, useMemo, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { Text, View } from 'react-native';
 import { useLearning } from '@/learning-context';
-import { historyDate, historyLabel, historyOnDay } from '@/learning-model';
+import { historyLabel, historyOnDay } from '@/learning-model';
 import { historyView } from '@/learning';
 import { Badge, Screen, Glass, ResourceBlock, Segments, StateCard, s } from '@/ui';
 import { SwipePages } from '@/swipe-pages';
 export default function History() {
-  const { data, refreshHistory } = useLearning();
+  const { data, refreshHistory, scheduleDay: day } = useLearning();
   useFocusEffect(useCallback(() => {
     if (data.ready && data.authenticated) refreshHistory();
   }, [data.ready, data.authenticated, refreshHistory]));
   const [page, setPage] = useState(0);
   const schoolHistory = useMemo(() => data.history.map(historyView), [data.history]);
-  const day = historyDate();
   const today = useMemo(() => historyOnDay(schoolHistory, day), [schoolHistory, day]);
   return <Screen back scroll={false} title="历史签到" resource="history">
     <View style={{ marginHorizontal: 24, marginBottom: 18 }}><Segments labels={['当日', '全部']} index={page} onChange={setPage} /></View>

@@ -7,7 +7,7 @@ import { schoolLearning } from './school-reminder-device';
 import { logRuntime } from './runtime-logger';
 
 export function NotificationBridge() {
-  const { data: { ready } } = useLearning();
+  const { demo, data: { ready } } = useLearning();
   const navigation = useRootNavigationState();
   useEffect(() => {
     if (Platform.OS !== 'android' || !ready || !navigation?.key) return;
@@ -28,10 +28,10 @@ export function NotificationBridge() {
         seen.add(key);
         const { source, rollcallId, accountId } = data ?? {};
         try {
-          const snapshot = schoolLearning.getSnapshot();
-          if (source === 'school' && snapshot.authenticated && !snapshot.loggingIn && accountId === snapshot.account?.lntId && typeof rollcallId === 'string' && rollcallId.trim()) {
+          const snapshot = demo ? null : schoolLearning.getSnapshot();
+          if (source === 'school' && snapshot?.authenticated && !snapshot.loggingIn && accountId === snapshot.account?.lntId && typeof rollcallId === 'string' && rollcallId.trim()) {
             router.push({ pathname: '/attendance', params: { id: rollcallId } });
-          } else if (source === 'school-exam' && !snapshot.loggingIn && snapshot.account && accountId === snapshot.account.lntId) {
+          } else if (source === 'school-exam' && snapshot && !snapshot.loggingIn && snapshot.account && accountId === snapshot.account.lntId) {
             router.push('/exams');
           } else if (source === 'school-class') {
             void api.dismissNotificationAsync(identifier).catch(error => { void logRuntime('notification', 'failed', error); });
@@ -45,6 +45,6 @@ export function NotificationBridge() {
       handle(api.getLastNotificationResponse());
     }).catch(() => {});
     return () => { active = false; subscription?.remove(); };
-  }, [ready, navigation?.key]);
+  }, [demo, ready, navigation?.key]);
   return null;
 }

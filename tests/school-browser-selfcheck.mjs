@@ -10,6 +10,7 @@ import { CookieJar } from 'tough-cookie';
 import { ES2022, transpileSource } from './test-module.mjs';
 import { findElement } from './react-tree.mjs';
 import * as examsModule from '../src/exams.ts';
+import * as demo from '../src/demo.ts';
 import * as learningModule from '../src/learning.ts';
 import { configureRuntimeLogger } from '../src/runtime-logger.ts';
 import * as model from '../src/learning-model.ts';
@@ -1777,7 +1778,7 @@ function pages(f, { development = true, reminders = null } = {}) {
         });
       }
     } }, 'react-native': native, './learning-model': model,
-    './schedule': schedule, './learning': learningViews,
+    './demo': demo, './schedule': schedule, './learning': learningViews,
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: reminders !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
       syncSchoolReminders: reminders?.sync ?? (async () => reminders),
       refreshAttendanceNotices: f.refreshAttendanceNotices ?? (async () => {}),
@@ -3724,4 +3725,150 @@ test('real reminder settings report failed scheduling and retry the saved prefer
   assert.equal(await current.setSettings({ classReminderMinutes: 25 }), true);
   assert.deepEqual(Array.from(f.learning.getSnapshot().examOffsets), [15, 30]);
   assert.equal(f.learning.getSnapshot().classReminderMinutes, 25);
+});
+
+function switchDemo(app, enabled) {
+  const toggle = app.find(app.lab(), props => props?.title === '演示数据')?.props.trailing;
+  assert.ok(toggle, '调试设置提供演示数据开关');
+  assert.equal(toggle.props.value, !enabled);
+  toggle.props.onValueChange(enabled);
+  assert.deepEqual(app.navigations.at(-1), ['dismissTo', '/']);
+  return app.render();
+}
+
+test('T39 logged-out demo opens Today, uses saved appearance and closes without persisting a user', async () => {
+  const f = fixture();
+  await f.learning.restore();
+  await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true, showWeekends: true, accountCardStyle: 'original' });
+  const app = pages(f);
+  app.render();
+  const demo = switchDemo(app, true);
+  assert.equal(app.loginButton('today'), undefined);
+  assert.ok(app.find(app.profile(), props => props?.children === '林知夏'));
+  assert.ok(app.find(app.profile(), props => props?.accessibilityLabel === '学号，20260101234567'));
+  assert.equal(demo.data.accountCardStyle, 'original');
+  assert.equal(demo.data.showWeekends, true);
+  assert.equal(pages(f).render().data.account, null);
+  assert.equal(switchDemo(app, false).data.account, null);
+  assert.ok(app.loginButton('today'));
+  assert.deepEqual(f.calls, []);
+});
+
+async function openDemo(f = fixture()) {
+  await f.learning.restore();
+  await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true });
+  const app = pages(f);
+  app.render();
+  switchDemo(app, true);
+  return app;
+}
+
+test('T39 fixed school day agrees across Today, schedule, courses, history and exams', async () => {
+  const app = await openDemo();
+  app.todoClock.now = Date.parse('2030-05-02T09:00:00+08:00');
+  app.render();
+  assert.match(app.today().props.title, /12月14日.*星期一/);
+  assert.ok(app.find(app.today(), props => props?.label === '查看数据结构课程详情，已签到'));
+  assert.ok(app.find(app.today(), props => props?.label === '查看计算机网络课程详情，未签到'));
+  assert.equal(app.schedulePage().props.title, '第 15 周');
+  assert.ok(app.find(app.weekGrid(15), props => props?.accessibilityLabel === '今天，周一，12月14日'));
+  app.find(app.courseList(), props => props?.label === '查看课程：计算机网络').props.onPress();
+  const { id } = app.navigations.at(-1)[1].params;
+  assert.ok(app.find(app.courseDetail(id), props => props?.children === '周一 10:10 — 11:50'));
+  assert.ok(app.find(app.historyContents(0), props => props?.children === '数据结构'));
+  assert.ok(app.find(app.historyContents(1), props => props?.children === '操作系统'));
+  assert.ok(app.find(app.examsPage(), props => props?.children === '计算机网络'));
+});
+
+test('T39 Learning opens twelve fixed homework details with read-only attachments', async () => {
+  const app = await openDemo();
+  const list = app.find(app.learningPage(), props => props?.max === 1).props.children(0);
+  const rows = app.find(list, props => Array.isArray(props?.children) && props.children[0]?.props.todo);
+  assert.equal(rows?.props.children.length, 12);
+  assert.equal(rows.props.children[0].props.todo.deadline, '今天 23:59');
+  for (const row of rows.props.children) {
+    row.type(row.props).props.onPress();
+    const { id, accountId } = app.navigations.at(-1)[1].params;
+    const detail = app.todoDetail(id, accountId);
+    assert.ok(app.find(detail, props => props?.children === row.props.todo.title));
+    assert.ok(app.find(detail, props => props?.children === '正文'));
+    assert.equal(app.find(detail, props => props?.accessibilityLabel?.startsWith('下载 ')), undefined);
+  }
+  const { id } = rows.props.children[0].props.todo;
+  assert.ok(app.find(app.todoDetail(id, '-1'), props => props?.children === '实验指导书.pdf'));
+});
+
+test('T39 demo refreshes and history focus leave the original session and cache untouched', async () => {
+  const f = await boundFixture();
+  const app = await openDemo(f);
+  const saved = new Map(f.files);
+  app.refreshButton().props.onPress();
+  app.pullToRefresh('learning');
+  app.historyPage();
+  app.focusHistory();
+  await app.find(app.examsPage(), props => props?.label === '刷新考试安排').props.onPress();
+  await tick();
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.files, saved);
+  const real = switchDemo(app, false);
+  assert.equal(real.data.account.studentNumber, recoveryAccount.studentNumber);
+  assert.equal(real.data.authenticated, true);
+  assert.equal(real.todos[0].title, todo.title);
+  await real.refresh();
+  assert.ok(f.calls.length > 0);
+});
+
+test('T39 profile prevents changes and private log access while keeping the exit route', async () => {
+  const f = await boundFixture();
+  const app = await openDemo(f);
+  const saved = new Map(f.files);
+  assert.ok(!app.profile().props.headerAction);
+  for (const title of ['切换账号', '退出账号']) {
+    assert.ok(app.find(app.profile(), props => props?.title === title).props.disabled);
+  }
+  app.find(app.profile(), props => props?.title === '关于').props.onPress();
+  assert.deepEqual(app.navigations.at(-1), ['push', '/about']);
+  assert.equal(app.find(app.about(), props => props?.title === '查看日志'), undefined);
+  assert.equal(app.find(app.about(), props => props?.onAutomaticChange), undefined);
+  app.find(app.about(), props => props?.title === '调试设置').props.onPress();
+  assert.deepEqual(app.navigations.at(-1), ['push', '/lab']);
+  assert.equal(app.find(app.lab(), props => props?.title === '发起签到提醒'), undefined);
+  const demo = app.render();
+  assert.equal(await demo.setSettings({ showWeekends: true }), false);
+  assert.equal(await demo.logout([recoveryAccount.lntId]), false);
+  assert.deepEqual(f.files, saved);
+  assert.equal(switchDemo(app, false).data.account.lntId, recoveryAccount.lntId);
+});
+
+test('T39 foreground keeps demo day without checking school attendance or changing real reminder plans', async () => {
+  const f = await boundFixture();
+  let reads = 0, syncs = 0;
+  f.refreshAttendanceNotices = async () => { reads++; };
+  f.syncClassReminders = f.syncExamReminders = async () => { syncs++; return true; };
+  await f.learning.restore();
+  await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true });
+  const app = pages(f);
+  app.render(); app.runStartupEffects(); await tick();
+  app.render(); app.runStartupEffects(); await tick();
+  const before = syncs;
+  const calls = f.calls.length;
+  switchDemo(app, true);
+  app.runStartupEffects();
+  app.schedulePage();
+  const leave = app.focusSchedule();
+  app.todoClock.emit('background');
+  app.todoClock.now += 14 * 86400000;
+  app.todoClock.emit('active');
+  app.render();
+  leave();
+  assert.equal(reads, 0);
+  assert.equal(syncs, before);
+  assert.equal(f.calls.length, calls);
+  assert.equal(app.schedulePage().props.title, '第 15 周');
+  assert.ok(app.find(app.today(), props => props?.todo?.deadline === '今天 23:59'));
+  switchDemo(app, false);
+  app.runStartupEffects();
+  app.todoClock.emit('active');
+  assert.equal(reads, 1);
+  assert.equal(syncs, before + 2);
 });

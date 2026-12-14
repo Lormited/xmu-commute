@@ -12,7 +12,7 @@ import { NotificationBridge } from '@/notification-bridge';
 import { VersionUpdateProvider } from '@/version-update-view';
 
 function Navigation() {
-  const { reducedMotion, attendanceDismissed } = useLearning();
+  const { demo, reducedMotion, attendanceDismissed } = useLearning();
   const navigation = useNavigationContainerRef();
   const contentSheetOptions = {
     presentation: 'formSheet', gestureEnabled: true, contentStyle: { backgroundColor: '#fcf8fc' },
@@ -33,10 +33,14 @@ function Navigation() {
     } }} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#fff' }, animation: 'fade', animationDuration: 180, gestureEnabled: false }}>
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="attendance" options={{ ...contentSheetOptions, contentStyle: { backgroundColor: '#f9f2f8' } }} />
-      <Stack.Screen name="version-update" options={contentSheetOptions} />
-      <Stack.Screen name="accounts" options={contentSheetOptions} />
-      {Object.keys(styleSheets).map(name => <Stack.Screen key={name} name={name} options={contentSheetOptions} />)}
-      <Stack.Screen name="exam-reminder-settings" options={contentSheetOptions} />
+      <Stack.Protected guard={!demo}>
+        <Stack.Screen name="settings" />
+        <Stack.Screen name="runtime-logs" />
+        <Stack.Screen name="version-update" options={contentSheetOptions} />
+        <Stack.Screen name="accounts" options={contentSheetOptions} />
+        {Object.keys(styleSheets).map(name => <Stack.Screen key={name} name={name} options={contentSheetOptions} />)}
+        <Stack.Screen name="exam-reminder-settings" options={contentSheetOptions} />
+      </Stack.Protected>
       <Stack.Screen name="conflicts" options={contentSheetOptions} />
     </Stack>
   </View>;

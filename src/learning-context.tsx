@@ -3,6 +3,7 @@ import { AccessibilityInfo, AppState } from 'react-native';
 import { historyDate, type AttendanceResult, type Method } from './learning-model';
 import { todoView, type GlobalSettings } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
+import { demoSnapshot } from './demo';
 import { schoolScheduleView } from './schedule';
 
 type SimulationOptions = { method: Method; outcome: AttendanceResult; code: string };
@@ -10,6 +11,7 @@ type Simulation = SimulationOptions & { id: string; owner: number | null };
 const Context = createContext<ReturnType<typeof useLearningValue> | null>(null);
 type SyncFeedback = { refreshing: boolean; result: 'success' | 'offline' | null };
 const idleFeedback: SyncFeedback = { refreshing: false, result: null };
+const readOnly = async () => false;
 const pendingFeedback: SyncFeedback = { refreshing: true, result: null };
 
 function useSyncFeedback(refreshing?: boolean, message?: string | null) {
@@ -27,10 +29,9 @@ function useSyncFeedback(refreshing?: boolean, message?: string | null) {
   return [feedback, setFeedback] as const;
 }
 
-function useLearningValue() {
+function useSchoolData(demo: boolean) {
   const learning = schoolLearning;
   const data = useSyncExternalStore(learning.subscribe, learning.getSnapshot, learning.getSnapshot);
-  const now = useMemo(() => data.homeRefreshAt ?? new Date(), [data.homeRefreshAt]);
   useEffect(() => {
     if (!schoolRemindersAvailable || !data.ready) return;
     void syncSchoolReminders().catch(() => {});
@@ -44,7 +45,7 @@ function useLearningValue() {
     void syncClassReminders();
   }, [data.ready, data.account?.lntId, data.loggingIn, data.schedule]);
   useEffect(() => {
-    if (!data.ready) return;
+    if (demo || !data.ready) return;
     const subscription = AppState.addEventListener('change', status => {
       if (status !== 'active') return;
       void refreshAttendanceNotices();
@@ -52,7 +53,16 @@ function useLearningValue() {
       void syncClassReminders();
     });
     return () => subscription.remove();
-  }, [data.ready]);
+  }, [demo, data.ready]);
+  return data;
+}
+
+function useLearningValue() {
+  const learning = schoolLearning;
+  const [demo, setDemo] = useState(false);
+  const real = useSchoolData(demo);
+  const data = useMemo(() => demo ? demoSnapshot(real) : real, [demo, real]);
+  const now = useMemo(() => data.homeRefreshAt ?? new Date(), [data.homeRefreshAt]);
   async function changeSchoolReminders(enabled: boolean) {
     return setSchoolReminders(enabled).catch(() => false);
   }
@@ -65,9 +75,9 @@ function useLearningValue() {
   }
   const changeExamReminders = (enabled: boolean) => setSettings({ examReminders: enabled });
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
-  const scheduleDay = historyDate(new Date());
+  const scheduleDay = historyDate(demo ? now : new Date());
   const [previousScheduleDay, setScheduleDay] = useState(scheduleDay);
-  const syncScheduleDay = useCallback(() => setScheduleDay(historyDate(new Date())), []);
+  const syncScheduleDay = useCallback(() => { if (!demo) setScheduleDay(historyDate(new Date())); }, [demo]);
   if (previousScheduleDay !== scheduleDay) setScheduleDay(scheduleDay);
   const { courses, schedule } = data;
   const timetableDay = historyDate(now);
@@ -143,11 +153,25 @@ function useLearningValue() {
   }
 
   const todos = useMemo(() => data.todos.map(item => todoView(item, now)), [data.todos, now]);
-  return { data, refresh: learning.refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: syncFeedback.refreshing,
-    syncResult: data.message ? 'offline' as const : syncFeedback.result, historyRefreshing: data.historyRefreshing || historyFeedback.refreshing,
-    historySyncResult: historyFeedback.result, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,
-    login, logout, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings, selectAccount,
-    submitNumber: learning.submitNumber, submitQr: learning.submitQr, submitLocation: learning.submitLocation, attendanceDismissed: learning.attendanceDismissed,
+  function switchDemo(enabled: boolean) {
+    setSelectedWeek(null);
+    setDemo(enabled);
+  }
+  const actions = demo ? {
+    demo: true as const, submitNumber: null, submitQr: null, submitLocation: null, attendanceDismissed: readOnly,
+    login: readOnly, logout: readOnly, selectAccount: readOnly,
+    changeSchoolReminders: readOnly, changeExamReminders: readOnly, setSettings: readOnly,
+    refresh: readOnly, refreshHistory: readOnly, refreshExams: readOnly,
+    refreshing: false, syncResult: null, historyRefreshing: false, historySyncResult: null,
+  } : {
+    demo: false as const, submitNumber: learning.submitNumber, submitQr: learning.submitQr, submitLocation: learning.submitLocation, attendanceDismissed: learning.attendanceDismissed,
+    login, logout, selectAccount, changeSchoolReminders, changeExamReminders, setSettings,
+    refresh: learning.refresh, refreshHistory, refreshExams: learning.refreshExams,
+    refreshing: syncFeedback.refreshing, syncResult: data.message ? 'offline' as const : syncFeedback.result,
+    historyRefreshing: data.historyRefreshing || historyFeedback.refreshing, historySyncResult: historyFeedback.result,
+  };
+  return { data, setDemo: switchDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,
+    schoolRemindersAvailable,
     simulation: activeSimulation, startSimulation, endSimulation };
 }
 export function LearningProvider({ children }: { children: ReactNode }) {

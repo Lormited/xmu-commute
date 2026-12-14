@@ -15,7 +15,7 @@ function attachmentSize(bytes: number) {
 
 export default function TodoDetail() {
   const { id, accountId } = useLocalSearchParams<{ id: string; accountId?: string }>();
-  const { data } = useLearning();
+  const { data, demo } = useLearning();
   const [downloading, setDownloading] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState('');
   const todo = todoDetail(data, id, accountId);
@@ -46,7 +46,7 @@ export default function TodoDetail() {
       {!detail?.uploads.length && <Text style={s.rowLabel}>{detail ? '无附件' : '暂不可用'}</Text>}
       {detail?.uploads.map(upload => <View key={upload.reference_id} style={[s.between, { gap: 12 }]}>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}><Text selectable style={s.rowLabel}>{upload.name}</Text><Text style={s.small}>{attachmentSize(upload.size)}</Text></View>
-        {downloadableHomeworkUpload(upload) ? <Pressable accessibilityRole="button" accessibilityLabel={`下载 ${upload.name}`} disabled={downloading || !data.authenticated} onPress={() => void download(upload)} style={[s.inline, { minHeight: 44, gap: 5, opacity: downloading || !data.authenticated ? 0.5 : 1 }]}>
+        {!demo && downloadableHomeworkUpload(upload) ? <Pressable accessibilityRole="button" accessibilityLabel={`下载 ${upload.name}`} disabled={downloading || !data.authenticated} onPress={() => void download(upload)} style={[s.inline, { minHeight: 44, gap: 5, opacity: downloading || !data.authenticated ? 0.5 : 1 }]}>
           <Icon name="download-outline" color={c.accent} size={20} /><Text style={s.actionText}>{downloading ? '下载中…' : '下载'}</Text>
         </Pressable> : <Text style={s.small}>不可下载</Text>}
       </View>)}

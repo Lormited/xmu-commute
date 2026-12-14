@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as exams from '../src/exams.ts';
 import * as schedule from '../src/schedule.ts';
+import * as demo from '../src/demo.ts';
 import * as learning from '../src/learning.ts';
 import * as learningModel from '../src/learning-model.ts';
 import { createRequire } from 'node:module';
@@ -1253,6 +1254,7 @@ async function foregroundFixture(rows = []) {
   await fixture.schoolLearning.restore();
   let change;
   const provider = load('../src/learning-context.tsx', {
+    './demo': demo,
     './school-reminder-device': fixture, './learning': learning, './learning-model': learningModel, './schedule': schedule,
     react: { createContext: () => ({}), useMemo: fn => fn(), useEffect: fn => fn(), useCallback: fn => fn,
       useState: value => [value, () => {}], useRef: current => ({ current }), useSyncExternalStore: (_, get) => get() },
@@ -1644,4 +1646,33 @@ test('debug reminder buttons deliver isolated synthetic system notifications on 
   platform.OS = 'web';
   assert.equal(await sendTestReminder('class'), false);
   assert.equal(sent.length, 3);
+});
+
+test('T39 notification taps during demo never open or queue a real school route', async () => {
+  let listener, last, cleanup, demo = true;
+  const routes = [];
+  const bridge = load('../src/notification-bridge.tsx', {
+    react: { useEffect: effect => { cleanup = effect(); } }, 'react-native': { Platform: { OS: 'android' } },
+    'expo-router': { router: { push: route => routes.push(route) }, useRootNavigationState: () => ({ key: 'root' }) },
+    './learning-context': { useLearning: () => ({ demo, data: { ready: true } }) },
+    './school-reminder-device': { schoolLearning: { getSnapshot: () => ({ authenticated: true, account: { lntId: 41 } }) } },
+    './runtime-logger': { logRuntime: () => {} },
+    'expo-notifications': { DEFAULT_ACTION_IDENTIFIER: 'default',
+      addNotificationResponseReceivedListener(callback) { listener = callback; return { remove() {} }; },
+      getLastNotificationResponse: () => last, clearLastNotificationResponse() { last = null; },
+    },
+  });
+  bridge.NotificationBridge(); await flush();
+  const tap = source => listener(last = { actionIdentifier: 'default', notification: {
+    date: monday(10), request: { identifier: source, content: { data: { source, rollcallId: '81', accountId: 41 } } },
+  } });
+  tap('school'); tap('school-exam');
+  assert.deepEqual(routes, []);
+  assert.equal(last, null);
+  cleanup();
+  demo = false;
+  bridge.NotificationBridge(); await flush();
+  assert.deepEqual(routes, []);
+  tap('school-exam');
+  assert.deepEqual(routes, ['/exams']);
 });

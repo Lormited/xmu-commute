@@ -8,6 +8,7 @@ import React from 'react';
 import ts from 'typescript';
 import { ES2022, transpileSource } from './test-module.mjs';
 import { findElement } from './react-tree.mjs';
+import * as demo from '../src/demo.ts';
 import * as data from '../src/learning-model.ts';
 import * as schedule from '../src/schedule.ts';
 import * as styleOptions from '../src/style-options.ts';
@@ -92,6 +93,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       if (name === 'react') return react;
       if (name === 'react-native') return { AppState: { addEventListener: () => ({ remove() {} }) }, Platform: { OS: 'android' }, AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() { } }) } };
       if (name === './learning-model') return data;
+      if (name === './demo') return demo;
       if (name === './schedule') return schedule;
       if (name === './learning') return { todoView };
       if (name === './school-reminder-device') return { schoolLearning: learning, schoolRemindersAvailable: false, syncClassReminders: async () => true, syncExamReminders: async () => true };
@@ -170,7 +172,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
   }
   const find = (predicate, node = tree) => findElement(node, predicate);
   const layout = {};
-  const Stack = Object.assign(() => null, { Screen: 'StackScreen' });
+  const Stack = Object.assign(() => null, { Screen: 'StackScreen', Protected: 'Protected' });
   runInNewContext(layoutSource + '\nexports.navigation = Navigation;', {
     exports: layout, require(name) {
       if (name === 'react') return react;
@@ -219,6 +221,10 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
   render();
   return {
     stackState, renderProvider,
+    blocked(name) {
+      return !!find(node => node.type === Stack.Protected && !node.props.guard &&
+        find(screen => screen.props?.name === name, node), layout.navigation());
+    },
     get state() { return context.data; },
     get context() { return context; },
     rerender: render,
@@ -846,4 +852,48 @@ test('installed native-stack dismissal consumes school receipts for each method 
     app.advance(2000);
     assert.equal(app.backRequests, close === 'auto' || close === 'manual' ? 1 : 0, 'native dismissal cannot schedule a second back');
   }
+});
+
+test('T39 demo number sheet accepts input without queries, submissions or receipts, then reopens unchanged', async () => {
+  const { app, answers, learning } = await realScreen();
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true });
+  app.rerender();
+  const before = learning.getSnapshot();
+  app.page('../app/lab.tsx')(node => node.props?.title === '演示数据').props.trailing.props.onValueChange(true);
+  app.rerender();
+  const open = () => {
+    app.page('../app/(tabs)/index.tsx')(node => node.props?.label === '计算机网络，数字签到，去签到').props.onPress();
+    app.rerender();
+  };
+  open();
+  assert.equal(app.find(node => node.props?.label === '查询签到码'), undefined);
+  app.enter('1234');
+  await app.flush();
+  const code = () => app.find(node => node.props?.testID === 'attendance-code')?.props.value;
+  assert.equal(code(), '1234');
+  app.close();
+  app.nativeDismiss();
+  app.focus();
+  open();
+  assert.equal(code(), '');
+  assert.equal(learning.getSnapshot(), before);
+  assert.deepEqual(answers, []);
+  assert.deepEqual(app.queries, []);
+});
+
+test('T39 demo blocks direct access to private and writable routes and preserves the exit', async () => {
+  const { app } = await realScreen();
+  await app.context.setSettings({ developerModeUnlocked: true, developerMode: true });
+  app.rerender();
+  const toggle = enabled => {
+    app.page('../app/lab.tsx')(node => node.props?.title === '演示数据').props.trailing.props.onValueChange(enabled);
+    app.rerender();
+  };
+  toggle(true);
+  for (const route of ['settings', 'accounts', 'runtime-logs', 'exam-reminder-settings', 'version-update', ...Object.keys(styleOptions.styleSheets)]) {
+    assert.ok(app.blocked(route), route);
+  }
+  for (const route of ['attendance', 'about', 'lab', 'history', 'exams', 'todo']) assert.ok(!app.blocked(route), route);
+  toggle(false);
+  assert.ok(!app.blocked('settings'));
 });
