@@ -13,7 +13,9 @@ import { QrAttendance } from '@/qr-attendance';
 import { lightFeedback } from '@/haptics';
 
 type Phase = 'input' | 'locating' | 'submitting' | AttendanceResult;
+type LocationRequest = { cancelled: boolean };
 const maxLocationAgeSeconds = 3;
+let androidFix: LocationRequest | null = null;
 export default function Attendance() {
   const { demo, simulation, endSimulation, data, timetable, submitNumber, submitQr, submitLocation } = useLearning();
   const { id, simulationId } = useLocalSearchParams<{ id?: string; simulationId?: string }>();
@@ -35,7 +37,7 @@ export default function Attendance() {
   const queryLock = useRef(false);
   const mounted = useRef(true);
   const closing = useRef(false);
-  const locationRequest = useRef<{ cancelled: boolean; androidFixPending: boolean } | null>(null);
+  const locationRequest = useRef<LocationRequest | null>(null);
   const busy = phase === 'submitting' || phase === 'locating';
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
   const eligible = simulated ? !!local : !!rollcall && data.authenticated && !data.loggingIn && !data.pendingAttendance[rollcallId] && !data.attendance[rollcallId];
@@ -53,7 +55,7 @@ export default function Attendance() {
     const request = locationRequest.current;
     if (!request) return;
     request.cancelled = true;
-    if (request.androidFixPending) return;
+    if (androidFix === request) return;
     locationRequest.current = null;
     busyRef.current = false; setPhase('input');
   }), [navigation]);
@@ -99,7 +101,8 @@ export default function Attendance() {
   }
   async function locate() {
     if (demo || !mounted.current || !navigation.isFocused() || !eligible || busyRef.current || phase !== 'input' || closing.current) return;
-    const request = { cancelled: false, androidFixPending: false };
+    if (Platform.OS === 'android' && androidFix) return;
+    const request = { cancelled: false };
     locationRequest.current = request;
     busyRef.current = true;
     setPhase('locating'); setMessage('');
@@ -119,12 +122,16 @@ export default function Attendance() {
       }
       let coords: LegacyLocation.LocationObjectCoords;
       if (systemLocation) {
+        if (androidFix) { setPhase('input'); return; }
         const { Location, LocationProfile, LocationProvider } = systemLocation;
         Location.setLocationProvider(LocationProvider.Android());
-        request.androidFixPending = true;
-        const position = await Location.getPosition({
-          profile: LocationProfile.OTHER_NAVIGATION, timeout: 15, maxCachedAge: 0,
-        });
+        androidFix = request;
+        let position;
+        try {
+          position = await Location.getPosition({
+            profile: LocationProfile.OTHER_NAVIGATION, timeout: 15, maxCachedAge: 0,
+          });
+        } finally { androidFix = null; }
         // A failed native reading can return an older cached fix.
         const now = Date.now();
         if (!position || !(position.timestamp >= now - maxLocationAgeSeconds * 1000 && position.timestamp <= now)) {

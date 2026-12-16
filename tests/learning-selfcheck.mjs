@@ -178,6 +178,7 @@ test('account replacement during concurrent refresh stops old semester work and 
       await detailGate.promise;
       throw Object.assign(Error('expired'), { code: 'AUTH_REQUIRED' });
     }
+    if (action === 'jwClass') return { success: true, data: [] };
     return read(action, params);
   };
   const refreshing = f.learning.refresh();
@@ -505,6 +506,7 @@ test('a late reminder failure cannot invalidate a newly authenticated session fo
   const polling = f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true);
   f.device.read = read;
   assert.equal(await f.learning.login(credentials), true);
+  await tick();
   const snapshot = f.learning.getSnapshot();
   delayed.reject(Object.assign(Error('renewal failed'), { needsLogin: true }));
   await assert.rejects(polling, { needsLogin: true });
@@ -514,7 +516,9 @@ test('a late reminder failure cannot invalidate a newly authenticated session fo
 
 test('login saves one account, preserves the school collection, and publishes only after saving', async () => {
   const f = fixture(), gate = deferred();
-  const save = f.device.save;
+  const { save, read } = f.device;
+  f.device.read = async action => action === 'jwClass'
+    ? (f.calls.push(action), { success: true, data: [] }) : read(action);
   f.device.save = async value => { await gate.promise; await save(value); };
   const progress = [];
   f.learning.subscribe(() => {
@@ -964,6 +968,108 @@ test('late term, week, or course responses cannot restore courses after logout',
     assert.equal(f.learning.getSnapshot().coursesAt, null);
   }
 });
+test('login publishes timetable, LNT and exams while the teaching-class lookup is pending', async () => {
+  const f = fixture(), group = deferred();
+  const read = f.device.read;
+  const exams = { term: '2026-2027-1', rows: [] };
+  f.device.readExams = async () => exams;
+  f.device.read = async (action, params) => action === 'jwClass' ? group.promise : read(action, params);
+  const login = f.learning.login(credentials);
+  await tick();
+  try {
+    const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.loggingIn, false);
+    assert.equal(snapshot.refreshing, false);
+    assert.equal(snapshot.schedule.rows[0].BJDM, '001-A');
+    assert.deepEqual(snapshot.courses, [course]);
+    assert.deepEqual(snapshot.exams, exams);
+    assert.deepEqual((await f.device.load()).exams, exams);
+    assert.equal(JSON.parse(f.stored()).schedule.rows[0].BJDM, '001-A');
+    assert.equal(await login, true);
+  } finally {
+    group.resolve({ success: true, data: [{ BJQH: 'QQ: 123456789' }] });
+    await login;
+    await tick();
+  }
+  const snapshot = f.learning.getSnapshot();
+  assert.equal(snapshot.scheduleAt, 2000);
+  assert.equal(schoolScheduleView(snapshot).courseFor('3').qqGroup, '123456789');
+  assert.equal(JSON.parse(f.stored()).schedule.qqGroups['001-A'].number, '123456789');
+});
+
+test('a newer refresh cancels the old class lookup and only saves the groups for its own timetable', async () => {
+  const f = fixture(previous), oldGroup = deferred(), newGroup = deferred();
+  const read = f.device.read, signals = [];
+  let row = scheduleRow;
+  f.device.read = async (action, params, account, signal) => {
+    if (action === 'jwSchedule') return { success: true, pkjgList: [row] };
+    if (action === 'jwClass') {
+      signals.push(signal);
+      return signals.length === 1 ? oldGroup.promise : newGroup.promise;
+    }
+    return read(action, params);
+  };
+  await f.learning.restore();
+  await f.learning.setSettings({ refreshSchedule: true });
+  try {
+    assert.equal(await f.learning.refresh(), true);
+    row = { ...row, WID: 'new-row', JASMC: '新教室' };
+    assert.equal(await f.learning.refresh(), true);
+    assert.deepEqual(signals.map(signal => signal?.aborted), [true, false]);
+    assert.equal(f.learning.getSnapshot().refreshing, false);
+    assert.equal(f.learning.getSnapshot().schedule.rows[0].JASMC, '新教室');
+    newGroup.resolve({ success: true, data: [{ BJQH: 'QQ: 234567890' }] });
+    await tick();
+  } finally {
+    newGroup.resolve({ success: true, data: [] });
+    oldGroup.resolve({ success: true, data: [{ BJQH: 'QQ: 123456789' }] });
+    await tick();
+  }
+  assert.equal(schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, '234567890');
+  assert.equal(JSON.parse(f.stored()).schedule.rows[0].WID, 'new-row');
+  assert.equal(JSON.parse(f.stored()).schedule.qqGroups['001-A'].number, '234567890');
+});
+
+for (const change of ['term', 'account']) {
+  test(`the same teaching-class code does not carry a cached or late group across a new ${change}`, async () => {
+    const f = fixture(), oldGroup = deferred(), signals = [];
+    let clock = Date.parse('2026-11-16T08:00:00+08:00'), termCode = '20261';
+    f.learning = createLearning(f.device, () => clock);
+    const read = f.device.read;
+    f.device.read = async (action, params, account, signal) => {
+      if (action === 'jwTerms' && termCode === '20262') {
+        return { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: termCode, XNXQDM_DISPLAY: '新学期' }] } } };
+      }
+      if (action !== 'jwClass') return read(action, params);
+      signals.push(signal);
+      if (signals.length === 2) return oldGroup.promise;
+      return { success: true, data: [{ BJQH: signals.length === 1 ? 'QQ: 123456789' : null }] };
+    };
+    assert.equal(await f.learning.login(credentials), true);
+    await f.learning.setSettings({ refreshSchedule: true });
+    await tick();
+    clock += 7 * 86_400_000;
+    assert.equal(await f.learning.refresh(), true);
+    assert.equal(schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, '123456789');
+    if (change === 'term') {
+      termCode = '20262';
+      clock += 20 * 7 * 86_400_000;
+      assert.equal(await f.learning.refresh(), true);
+    } else {
+      f.loginAs({ lntId: 99, studentNumber: '009999', name: '新账号' });
+      assert.equal(await f.learning.login(credentials), true);
+    }
+    assert.equal(signals[1].aborted, true);
+    oldGroup.resolve({ success: true, data: [{ BJQH: 'QQ: 234567890' }] });
+    await tick();
+    const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.schedule.jwTermCode, termCode);
+    assert.equal(snapshot.account.lntId, change === 'term' ? 42 : 99);
+    assert.equal(schoolScheduleView(snapshot).courseFor('3').qqGroup, undefined);
+    assert.deepEqual(JSON.parse(f.stored()).schedule.qqGroups, { '001-A': { number: null, checkedAt: clock } });
+  });
+}
+
 test('first login saves school timetable without section metadata, then cache reopens before requests', async () => {
   const f = fixture();
   assert.equal(await f.learning.login(credentials), true);
@@ -990,6 +1096,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), ['jwSchedule', 'jwClass']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   assert.equal(schoolScheduleView(f.learning.getSnapshot(), new Date(clock)).currentWeek, 9);
+  await tick();
   f.calls.length = 0;
   assert.equal(await f.learning.login(credentials), true);
   assert.deepEqual(f.calls, ['lnt', 'jw', 'bind', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwSchedule', 'save']);
@@ -1118,6 +1225,7 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     assert.deepEqual(JSON.parse(f.stored()), partial);
     failedAction = null; scheduleCalls.length = 0; f.calls.length = 0;
     assert.equal(await f.learning.refresh(), true);
+    await tick();
     assert.deepEqual(scheduleCalls, [...expectedScheduleCalls, ['jwClass', { classCode: '009-B' }, account]]);
     const snapshot = f.learning.getSnapshot(), savedB = JSON.parse(f.stored());
     assert.deepEqual(snapshot.account, account);

@@ -232,7 +232,7 @@ function fixture(raw = JSON.stringify(saved), account = JSON.parse(raw)?.account
       return { todos: { todo_list: [] }, rollcalls: { rollcalls: [] }, courses: { courses: [course, otherCourse] },
         lntTerms: { semesters: [{ id: 9, name: 'LNT 秋季', is_active: true }] },
         jwTerms: { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季学期' }] } } }, jwWeek: { success: true, currentZc: 8, zcList: [{ ZC: 8 }] },
-        jwSchedule: { success: true, pkjgList: [scheduleRow] }, jwClass: { success: true, data: [{ BJQH: null }] } }[action];
+        jwSchedule: { success: true, pkjgList: [scheduleRow] }, jwClass: { success: true, data: [] } }[action];
     },
   };
   return { device, calls, loginAs: next => { loginAccount = next; }, stored: () => raw, learning: createLearning(device, () => 2000) };
@@ -726,7 +726,7 @@ test('both ordinary/history orders preserve all collections, accepted receipts a
     const before = f.learning.getSnapshot(); f.calls.length = 0;
     const first = f.learning[order[0]](), second = f.learning[order[1]]();
     assert.equal(await first, true); assert.equal(await second, true);
-    const ordinary = ['todos', 'lntTerms', 'rollcalls', 'courses', ...(enabled ? ['jwSchedule'] : [])];
+    const ordinary = ['todos', 'lntTerms', 'rollcalls', 'courses', ...(enabled ? ['jwSchedule', 'jwClass'] : [])];
     const history = ['history', 'history'];
     assert.deepEqual(f.calls.map(([action]) => action), order[0] === 'refreshHistory' ? [...history, ...ordinary] : [...ordinary, ...history]);
     const stored = JSON.parse(f.stored());

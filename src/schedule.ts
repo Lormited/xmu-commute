@@ -104,11 +104,18 @@ export async function readSchedule(device: Pick<SchoolDevice, 'read'>, account: 
   return { jwTermCode, name, currentWeek, weeks, weekAt, rows: scheduleRowsFrom(rows) };
 }
 
-export async function readScheduleGroups(schedule: SchoolSchedule, cached: SchoolSchedule | null, checkedAt: number,
+export function carryScheduleGroups(schedule: SchoolSchedule, cached: SchoolSchedule | null): SchoolSchedule {
+  if (cached?.jwTermCode !== schedule.jwTermCode || !cached.qqGroups) return schedule;
+  const classes = new Set(schedule.rows.map(row => row.BJDM));
+  const groups = Object.entries(cached.qqGroups).filter(([code]) => classes.has(code));
+  return groups.length ? { ...schedule, qqGroups: Object.fromEntries(groups) } : schedule;
+}
+
+export async function readScheduleGroups(schedule: SchoolSchedule, checkedAt: number,
   readClass: (code: string) => Promise<unknown>): Promise<SchoolSchedule> {
   const classes = new Set(schedule.rows.map(row => row.BJDM).filter(code => code.trim()));
-  const groups = new Map(Object.entries(cached?.jwTermCode === schedule.jwTermCode ? cached.qqGroups ?? {} : {})
-    .filter(([code]) => classes.has(code)));
+  const groups = new Map(Object.entries(schedule.qqGroups ?? {}));
+  let changed = false;
   for (const code of classes) {
     const previousCheck = groups.get(code)?.checkedAt;
     if (previousCheck !== undefined && checkedAt >= previousCheck && checkedAt - previousCheck < groupCacheAge) continue;
@@ -117,21 +124,25 @@ export async function readScheduleGroups(schedule: SchoolSchedule, cached: Schoo
       response = await readClass(code) as { success?: unknown; data?: { BJQH?: unknown }[] } | null;
     } catch (error) {
       if (typeof error !== 'symbol') void logRuntime('school-request', 'failed', error);
+      const failure = error as { code?: string; httpStatus?: number } | null;
+      if (failure?.code === 'HTTP_ERROR' && failure.httpStatus === 500) continue;
       break;
     }
     if (response?.success !== true || !Array.isArray(response.data)) {
       void logRuntime('school-request', 'failed', Error('INVALID_RESPONSE'));
       continue;
     }
-    const numbers = new Set<string>();
-    for (const row of response.data) {
+    const numbers = response.data.map(row => {
       const value = row?.BJQH;
-      const match = typeof value === 'string' && /^QQ: (\d+)$/.exec(value.trim());
-      if (match) numbers.add(match[1]);
-    }
-    groups.set(code, { number: numbers.size === 1 ? [...numbers][0] : null, checkedAt });
+      if (value === null) return null;
+      return typeof value === 'string' ? /^QQ: (\d+)$/.exec(value.trim())?.[1] : undefined;
+    });
+    const [number] = numbers;
+    if (number === undefined || !numbers.every(value => value === number)) continue;
+    groups.set(code, { number, checkedAt });
+    changed = true;
   }
-  return groups.size ? { ...schedule, qqGroups: Object.fromEntries(groups) } : schedule;
+  return changed ? { ...schedule, qqGroups: Object.fromEntries(groups) } : schedule;
 }
 
 function teachingWeeks(value: string) {

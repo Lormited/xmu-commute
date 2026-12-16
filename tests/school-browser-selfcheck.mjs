@@ -323,6 +323,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.deepEqual(Array.from(history, item => item.status), ['on_sick_leave', 'on_call_leave_early']);
   assert.deepEqual(Array.from(history, item => model.historyLabel(historyView(item).status)), ['未知', '未知']);
   assert.deepEqual(selectedEntry(f).learning.history.map(item => item.status), ['on_sick_leave', 'on_call_leave_early']);
+  await tick();
   const saved = f.files.get(cacheName);
   f.handler = () => { throw Error('offline'); };
   assert.equal(await f.learning.login(credentials), false);
@@ -2696,25 +2697,28 @@ test('timetable refresh stores each teaching class group once and restores the a
   f.handler = async (url, options) => {
     if (url.endsWith('/queryXspkjg.do')) return response(url, { success: true, pkjgList: [
       { ...row, WID: 'empty-class', BJDM: 'empty-class' },
-      { ...row, WID: 'unavailable-class', BJDM: 'unavailable-class' },
+      { ...row, WID: 'failed-class', BJDM: 'failed-class' },
       row, { ...row, WID: 'second-row', XQ: 2 },
       { ...row, WID: 'other-row', BJDM: 'other-class', KBBZ: 'QQ: 987654321' },
       { ...row, WID: 'unrecognized-format', BJDM: 'unrecognized-format' },
+      { ...row, WID: 'missing-field', BJDM: 'missing-field' },
     ] });
     if (url.endsWith(path)) {
       assert.equal(options.method, 'POST');
       assert.equal(new Headers(options.headers).get('Content-Type'), 'application/x-www-form-urlencoded');
       if (unavailable) throw Error('offline');
       if (options.body === 'BJDM=empty-class') return response(url, { success: true, data: [] });
-      if (options.body === 'BJDM=unavailable-class') return response(url, { success: false });
+      if (options.body === 'BJDM=failed-class') return response(url, { success: false }, 500);
       if (options.body === 'BJDM=unrecognized-format') return response(url, { success: true, data: [{ BJQH: '请加 QQ: 987654321' }] });
-      const group = options.body === 'BJDM=001-A' ? ' QQ: 123456789 ' : groupPublished ? ' QQ: 567890123 ' : null;
+      if (options.body === 'BJDM=missing-field') return response(url, { success: true, data: [{}] });
+      const group = options.body === 'BJDM=001-A' ? groupPublished ? 'unknown' : ' QQ: 123456789 ' : groupPublished ? ' QQ: 567890123 ' : null;
       return response(url, { success: true, data: [{ BJQH: group, KBBZ: null }] });
     }
   };
   const requests = () => f.calls.filter(call => call.url.endsWith(path)).map(call => call.options.body);
   assert.equal(await f.learning.refresh(), true);
-  const initialRequests = ['BJDM=empty-class', 'BJDM=unavailable-class', 'BJDM=001-A', 'BJDM=other-class', 'BJDM=unrecognized-format'];
+  await tick();
+  const initialRequests = ['BJDM=empty-class', 'BJDM=failed-class', 'BJDM=001-A', 'BJDM=other-class', 'BJDM=unrecognized-format', 'BJDM=missing-field'];
   assert.deepEqual(requests(), initialRequests);
   const reopened = fixture(f.files);
   await reopened.learning.restore();
@@ -2723,13 +2727,15 @@ test('timetable refresh stores each teaching class group once and restores the a
   assert.equal(view.courseFor('jw:other-class').qqGroup, undefined);
   assert.equal(view.courseFor('jw:unrecognized-format').qqGroup, undefined);
   assert.equal(await f.learning.refresh(), true);
-  assert.deepEqual(requests(), [...initialRequests, 'BJDM=unavailable-class'],
-    'reuse successful lookups within a week and retry the failed class');
+  await tick();
+  assert.deepEqual(requests().slice(initialRequests.length), ['BJDM=empty-class', 'BJDM=failed-class', 'BJDM=unrecognized-format', 'BJDM=missing-field'],
+    'reuse confirmed values within a week and retry inconclusive classes');
   const week = 7 * 86_400_000;
   now += week;
   unavailable = true;
   const beforeFailure = requests().length;
   assert.equal(await f.learning.refresh(), true, 'the supplementary request cannot fail timetable refresh');
+  await tick();
   assert.deepEqual(requests().slice(beforeFailure), ['BJDM=empty-class'], 'transport failure stops the remaining lookups');
   let nextView = scheduleModule.schoolScheduleView(f.learning.getSnapshot());
   assert.equal(nextView.courseFor('3').qqGroup, '123456789');
@@ -2737,8 +2743,58 @@ test('timetable refresh stores each teaching class group once and restores the a
   unavailable = false;
   groupPublished = true;
   assert.equal(await f.learning.refresh(), true);
+  await tick();
   nextView = scheduleModule.schoolScheduleView(f.learning.getSnapshot());
+  assert.equal(nextView.courseFor('3').qqGroup, '123456789', 'unknown data preserves a confirmed group after expiration');
   assert.equal(nextView.courseFor('jw:other-class').qqGroup, '567890123', 'a group published after the first refresh becomes visible');
+});
+
+test('the first expired teaching-class request stops the lookups without renewing or replaying', async () => {
+  const f = await boundFixture(learningFixture({ refreshSchedule: true }));
+  await f.learning.restore();
+  const row = { WID: 'first', BJDM: '001-A', KCMC: '测试课程', XQ: 1,
+    KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  f.handler = async url => {
+    if (url.endsWith('/queryXspkjg.do')) return response(url, { success: true, pkjgList: [row, { ...row, WID: 'second', BJDM: 'second' }] });
+    if (url.endsWith('/acquireJxbxx.do')) return response(url, {}, 401);
+  };
+  assert.equal(await f.learning.refresh(), true);
+  await tick();
+  assert.deepEqual(f.calls.filter(call => new URL(call.url).hostname !== 'lnt.xmu.edu.cn').map(call => new URL(call.url).pathname.split('/').at(-1)),
+    ['kfdxnxqcx.do', 'getZcxx.do', 'queryXspkjg.do', 'acquireJxbxx.do']);
+  assert.equal(f.learning.getSnapshot().message, null);
+  assert.equal(f.learning.getSnapshot().schedule.rows.length, 2);
+});
+
+test('a teaching-class lookup uses the bound cookie during an independent timetable recovery', async () => {
+  const f = await boundFixture();
+  const recoveryStarted = deferred(), finishRecovery = deferred();
+  let scheduleAttempts = 0;
+  f.handler = async (url, options) => {
+    if (url.endsWith('/queryXspkjg.do') && ++scheduleAttempts === 1) return response(url, {}, 401);
+    if (url.endsWith('/acquireJxbxx.do')) return response(url, {}, 401);
+    if (url === JW_APP) {
+      recoveryStarted.resolve();
+      await finishRecovery.promise;
+    }
+    return apiResponse(url, options);
+  };
+  const timetable = f.schoolDevice.read('jwSchedule', { jwTermCode: '20261' }, recoveryAccount);
+  await Promise.race([recoveryStarted.promise, timetable.then(() => assert.fail('timetable did not renew'))]);
+  try {
+    const group = f.schoolDevice.read('jwClass', { classCode: '001-A' }, recoveryAccount, undefined, { renewed: true });
+    const rejected = assert.rejects(group, { code: 'AUTH_REQUIRED', httpStatus: 401 });
+    await tick();
+    const requests = f.calls.filter(call => call.url.endsWith('/acquireJxbxx.do'));
+    assert.equal(requests.length, 1, 'group lookup must not wait for the pending renewal');
+    assert.equal(requestCookie(requests[0]), 'JSESSIONID=cached-jw');
+    await rejected;
+  } finally {
+    finishRecovery.resolve();
+    assert.deepEqual(await timetable, { success: true, pkjgList: [] });
+  }
+  assert.equal(scheduleAttempts, 2);
+  assert.equal(f.calls.filter(call => call.url.endsWith('/acquireJxbxx.do')).length, 1);
 });
 
 test('decrement at the minimum teaching week keeps following the calendar into Monday', async () => {
@@ -2756,21 +2812,34 @@ test('decrement at the minimum teaching week keeps following the calendar into M
 });
 
 test('school timetable reaches today, selected weeks and conflict details through the provider', async () => {
-  const f = fixture(), app = pages(f);
+  const f = fixture(), group = deferred();
+  let classSyncs = 0, schoolSyncs = 0;
+  f.syncClassReminders = async () => { classSyncs++; return true; };
+  const app = pages(f, { reminders: { sync: async () => { schoolSyncs++; } } });
   const morning = Date.parse('2026-11-16T07:30:00+08:00');
   app.todoClock.now = Date.parse('2026-11-15T23:55:00+08:00');
   app.render();
+  app.runStartupEffects();
+  await tick();
   const weekday = 1;
   const row = { WID: 'school-row', BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室 101', JSXM: '张老师', XQ: weekday, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   const englishTermName = 'Fall semester of the 2026-2027 academic year';
   f.handler = async (url, options) => url.includes('kfdxnxqcx') ? response(url, { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName, XNXQYWMC: englishTermName }] } } })
     : url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'monday-later', ZCMC: '10周' }, { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '学校教室 102', ZCMC: '8-10周，双周' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
-    : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? ' QQ: 123456789 ' : null }] })
+    : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? await group.promise : null }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = loginFixture(f);
   app.todoClock.now = morning;
   assert.equal(await login, true);
   let context = app.render();
+  app.runStartupEffects();
+  assert.equal(context.timetable.sessionsForWeek(8).length, 3);
+  const reminderSyncs = [classSyncs, schoolSyncs];
+  group.resolve(' QQ: 123456789 ');
+  await tick();
+  context = app.render();
+  app.runStartupEffects();
+  assert.deepEqual([classSyncs, schoolSyncs], reminderSyncs);
   assert.equal(context.todos.length, 0);
   assert.equal(context.timetable.currentWeek, 8);
   assert.equal(context.week, 8);

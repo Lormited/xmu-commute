@@ -277,6 +277,7 @@ const examEntry = examOrigin + '/appShow?appId=4768574631264620';
 const examLanding = '/jwapp/sys/cjcx/*default/index.do';
 const examQuery = examOrigin + '/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
 const timetableRoot = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/';
+const classQuery = timetableRoot + 'acquireJxbxx.do';
 function hasExamSession(jar: CookieJar) {
   return jar.getCookiesSync(examQuery).some(cookie => cookie.key === 'GS_SESSIONID' && cookie.path === '/jwapp/' && cookie.value);
 }
@@ -288,9 +289,10 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
   check(version, signal);
   const session = boundSession(version, account);
   const system = new URL(url).origin === lntOrigin ? 'lnt' : 'jw';
+  const canRenew = url !== classQuery;
   // 同时发出的请求即使稍后才收到 401，也共享这一轮续登的失败结果。
   let observed = recovering.get(system);
-  if (observed && !observed.settled && await waitForRecovery(observed, version, signal, foreground)) operation.renewed = true;
+  if (canRenew && observed && !observed.settled && await waitForRecovery(observed, version, signal, foreground)) operation.renewed = true;
   const jar = session[system];
   if (!jar) throw fail('SESSION_MISSING');
   let entryChanged = false;
@@ -311,7 +313,7 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
   }
   check(version, signal);
   if (!response || sessionExpired(response)) {
-    if (replayed) {
+    if (replayed || !canRenew) {
       if (session[system] !== jar) throw fail('CANCELLED');
       throw fail('AUTH_REQUIRED', response?.httpStatus ?? authStatus);
     }
@@ -383,17 +385,17 @@ async function read(...[action, params, account, signal, operation = {}]: Parame
     return query(timetableRoot + 'getZcxx.do?' + new URLSearchParams({ XNXQDM: params.jwTermCode }), context);
   }
   if (action === 'jwSchedule' || action === 'jwClass') {
-    let route, form;
+    let url, form;
     if (action === 'jwSchedule') {
       if (!/^\d{4}[123]$/.test(params?.jwTermCode ?? '')) throw fail('INVALID_TERM');
-      route = 'queryXspkjg.do';
+      url = timetableRoot + 'queryXspkjg.do';
       form = { XNXQDM: params.jwTermCode };
     } else {
       if (typeof params?.classCode !== 'string' || !params.classCode.trim()) throw fail('INVALID_RESPONSE');
-      route = 'acquireJxbxx.do';
+      url = classQuery;
       form = { BJDM: params.classCode };
     }
-    return query(timetableRoot + route, context, {
+    return query(url, context, {
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(),
     });
   }

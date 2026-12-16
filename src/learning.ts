@@ -1,5 +1,5 @@
 import { decodeHTMLStrict } from 'entities';
-import { coursesOnDay, readAcademicCalendar, readSchedule, readScheduleGroups, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
+import { carryScheduleGroups, coursesOnDay, readAcademicCalendar, readSchedule, readScheduleGroups, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
 import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './learning-model.ts';
 import { isPosition, type Position } from './location-attendance.ts';
@@ -380,6 +380,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   let writing = Promise.resolve();
   let attendanceNeedsSave = false;
   let operation: { task: Promise<boolean>; historySaved: boolean } | null = null;
+  let groupController: AbortController | undefined;
   let historyOperation: Promise<boolean> | null = null;
   let examOperation: Promise<boolean> | null = null;
   let calendarRead: {
@@ -591,6 +592,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const refreshAt = new Date(now());
     let diagnosticError: unknown;
     const includeSchedule = login || state.refreshSchedule;
+    groupController?.abort();
+    const groupsController = includeSchedule ? new AbortController() : undefined;
+    groupController = groupsController;
     const progress = (loginProgress: string) => { if (login && current(version)) publish({ loginProgress }); };
     publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {}, examRefreshing: false, historyRefreshing: false, historyMessage: null } : { homeRefreshAt: refreshAt }) });
     const previous = state;
@@ -600,7 +604,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       const failures: { kind: RefreshResource; error: unknown }[] = [];
       const sessions: SchoolSessions = {};
       let failure = '学校登录失败，请重试';
-      let base = state;
+      let base: LearningSnapshot;
       let bound = false;
       let newAccount = false;
       let changesCurrent = false;
@@ -608,6 +612,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       try {
         await writing;
         if (!current(version)) return false;
+        base = state;
         if (login) {
           await settleReminderAccount();
           if (!current(version)) return false;
@@ -771,20 +776,24 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         ]);
         if (!current(version)) return false;
         if (signal?.aborted) throw networkError;
-        if (schedule !== undefined) next.scheduleAt = now();
+        const scheduleAt = schedule === undefined ? undefined : now();
+        const timetable = schedule && carryScheduleGroups(schedule, base.schedule);
+        if (timetable) {
+          next.schedule = timetable;
+          next.scheduleAt = scheduleAt;
+        }
         if (!login && schedule !== undefined && next.courses !== undefined) {
           await updateHistory(next.courses, schedule, base.term?.id === next.term?.id);
         }
         if (!current(version)) return false;
         if (signal?.aborted) throw networkError;
-        if (schedule !== undefined) {
-          // Group lookup must not abort the timetable, exam or LNT batch.
-          next.schedule = await readScheduleGroups(schedule, base.schedule, now(), classCode => {
-            if (!current(version)) return Promise.reject(skippedRequest);
-            return device.read('jwClass', { classCode }, account, undefined, readOperations.jw);
-          });
-          if (!current(version)) return false;
-        }
+        let groupedSchedule: SchoolSchedule | undefined;
+        const groupRead = timetable && scheduleAt !== undefined && groupsController
+          ? readScheduleGroups(timetable, scheduleAt, classCode => {
+            if (groupsController.signal.aborted || !current(version)) return Promise.reject(skippedRequest);
+            return device.read('jwClass', { classCode }, account, groupsController.signal);
+          }).then(result => groupedSchedule = result)
+          : undefined;
 
         const firstFailure = failures.find(({ error }) => authFailure(error)) ?? failures.find(({ kind }) => kind !== 'homework') ?? failures[0];
         diagnosticError = firstFailure?.error;
@@ -793,8 +802,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         const examMessage = examFailure ? failureLabel(examFailure) : null;
         progress('正在保存学习数据');
         failure = attendanceNeedsSave ? attendanceSaveFailure : '学校数据保存失败';
-        const success = await enqueueWrite(async () => {
+        const saved = enqueueWrite(async () => {
           if (!current(version)) return false;
+          if (groupedSchedule) next.schedule = groupedSchedule;
           if (!login && pollRevision !== revisionAtReadStart) {
             delete next.rollcalls;
             delete next.rollcallsAt;
@@ -808,10 +818,24 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           } else publish({ ...next, message });
           return current(version);
         });
+        if (groupRead) {
+          void Promise.all([saved.catch(() => false), groupRead]).then(([success, enriched]) => {
+            if (!success || enriched === next.schedule) return;
+            return enqueueWrite(async () => {
+              const ownsSchedule = () => identity === loginIdentity && state.account?.lntId === account.lntId
+                && state.schedule === next.schedule;
+              if (!current(version) || !ownsSchedule()) return;
+              await saveLearning({ schedule: enriched });
+              if (ownsSchedule()) publish({ schedule: enriched });
+            });
+          }).catch(error => { void logRuntime('cache-write', 'failed', error); });
+        }
+        const success = await saved;
         active.historySaved = success && historySaved;
         if (success && changesCurrent) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
         return success && (login || failures.every(({ kind, error }) => kind === 'homework' && !authFailure(error)));
       } catch (error) {
+        groupsController?.abort();
         diagnosticError = error;
         if (current(version)) {
           if (bound) {
@@ -987,6 +1011,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const started = Date.now();
     changingAccount = true;
     generation++; identity++; submissions.clear(); operation = null; historyOperation = null; examOperation = null; restoring = null;
+    groupController?.abort();
     publish({ refreshing: false, historyRefreshing: false, examRefreshing: false, loggingIn: true });
     try {
       await writing;

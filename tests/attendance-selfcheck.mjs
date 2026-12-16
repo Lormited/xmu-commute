@@ -249,6 +249,7 @@ function screen(learning, params, { location = {}, platform = 'android', parent,
     queries,
     enter(value) { find(node => node.type === 'TextInput').props.onChangeText(value); render(); },
     close() { find(node => node.props?.label === '关闭签到').props.onPress(); },
+    reopen() { focused = true; pushAttendance(params); render(); },
     blur() { focused = false; navigationListeners.get('blur')?.(); render(); },
     focus() { focused = true; navigationListeners.get('focus')?.(); render(); },
     transitionEnd,
@@ -873,6 +874,38 @@ test('a covered QR sheet releases the camera and accepts a fresh scan when focus
   app.find(node => node.type === 'QrAttendance').props.onScan('{"rollcallId":81,"data":"fresh frame"}'); await app.flush();
   assert.deepEqual(answers, [{ id: '81', data: 'fresh frame' }]);
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
+});
+
+test('a reopened Android sheet accepts a tap without starting a second native fix', async () => {
+  const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: null, heading: 0, speed: 0 };
+  let completeOld, reads = 0;
+  const old = new Promise(resolve => { completeOld = resolve; });
+  const { app, answers } = await realScreen(undefined, 'radar', '81', {
+    requestForegroundPermissions: async () => ({ granted: true }),
+    getPosition: async () => ++reads === 1 ? old : locationFix(position),
+  });
+  const button = () => app.find(node => node.props?.label === '获取位置并签到');
+  button().props.onPress();
+  await app.flush();
+  app.close();
+  app.nativeDismiss();
+  app.reopen();
+  try {
+    assert.ok(button());
+    assert.ok(!button().props.disabled);
+    button().props.onPress();
+    await app.flush();
+    assert.equal(reads, 1);
+    assert.deepEqual(answers, []);
+  } finally {
+    completeOld(locationFix(position));
+    await app.flush();
+  }
+  assert.deepEqual(answers, [], 'the old result belongs to the closed sheet');
+  button().props.onPress();
+  await app.flush();
+  assert.equal(reads, 2);
+  assert.deepEqual(answers, [{ id: '81', position }]);
 });
 
 test('refocusing permits a retry after the old Android fix settles or before a cancelled permission can start one', async () => {
