@@ -77,6 +77,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       return next;
     },
     async advance(at) { now = at; for (const [timer, time] of timers) if (time <= now) { timers.delete(timer); timer(); } await flush(); },
+    startJob(token) { current = token; return fixture.runSchoolReminderJob(token); },
     stop(token = current) { if (current === token) current = null; onStop?.({ token }); },
     read: async () => ({ rollcalls: [pending, { ...pending, rollcall_id: 82, status: 'on_call_fine' }, { ...pending, rollcall_id: 83 }] }),
     readHistory: async () => ({ rollcalls: [] }),
@@ -104,7 +105,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       if (action === 'lntTerms') return fixture.readTerms?.() ?? { semesters: [{ id: 1, name: '本学期', is_active: true }] };
       if (action === 'courses') return { courses };
       if (action === 'history') return fixture.readHistory();
-      if (action === 'jwTerms') return { datas: { kfdxnxqcx: { rows: [{ DM: '20261', MC: '秋季' }] } } };
+      if (action === 'jwTerms') return { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季' }] } } };
       if (action === 'jwWeek') return { success: true, currentZc: 9, zcList: [{ ZC: 9 }, { ZC: 10 }] };
       if (action === 'jwSchedule') return { success: true, pkjgList: fixture.scheduleRows ?? rows };
       throw Error('UNEXPECTED_READ');
@@ -359,32 +360,40 @@ test('stopping a starting Job releases its shared wait while foreground keeps it
   }
 });
 
-test('a reminder renewal failure keeps the account and a later poll can notify', async () => {
+test('a reminder renewal failure stops the current Job and a new Job can notify', async () => {
   const fixture = schoolFixture(new Map(), 41, [lesson('first', '10:00', '10:50'), lesson('later', '14:00', '15:00')]);
   await fixture.schoolLearning.restore();
   await fixture.setSchoolReminders(true);
   await fixture.advance(monday(10));
   const read = fixture.read, before = fixture.schoolLearning.getSnapshot();
   fixture.read = async () => { throw Object.assign(Error('renewal failed'), { code: 'AUTH_REQUIRED', system: 'lnt' }); };
-  const running = fixture.runSchoolReminderJob('job-1');
+  const first = fixture.runSchoolReminderJob('job-1');
+  await flush();
+  assert.deepEqual(fixture.finished, [['job-1', null]]);
+  await first;
+
+  const failed = fixture.schoolLearning.getSnapshot();
+  assert.equal(failed.authenticated, true);
+  assert.match(failed.message, /畅课登录失效/);
+  assert.strictEqual(failed.account, before.account);
+  assert.strictEqual(failed.schedule, before.schedule);
+  assert.strictEqual(failed.rollcalls, before.rollcalls);
+  assert.equal(failed.rollcallsAt, before.rollcallsAt);
+  assert.deepEqual(fixture.notices, []);
+
+  fixture.read = read;
+  await fixture.advance(monday(10, 1));
+  assert.deepEqual(fixture.calls.map(([action]) => action), ['rollcalls']);
+  const next = fixture.startJob('job-2');
   try {
     await flush();
-    const failed = fixture.schoolLearning.getSnapshot();
-    assert.equal(failed.authenticated, true);
-    assert.match(failed.message, /畅课登录失效/);
-    assert.strictEqual(failed.account, before.account);
-    assert.strictEqual(failed.schedule, before.schedule);
-    assert.strictEqual(failed.rollcalls, before.rollcalls);
-    assert.equal(failed.rollcallsAt, before.rollcallsAt);
-    assert.deepEqual(fixture.notices, []);
-    assert.deepEqual(fixture.calls.map(([action]) => action), ['rollcalls']);
-    fixture.read = read;
-    await fixture.advance(monday(10, 1));
+    assert.deepEqual(fixture.calls.map(([action]) => action), ['rollcalls', 'rollcalls']);
+    assert.equal(fixture.schoolLearning.getSnapshot().message, null);
     assert.deepEqual(fixture.notices, ['school-attendance:41:81']);
     await fixture.advance(monday(11));
-    await running;
-    assert.deepEqual(fixture.finished, [['job-1', monday(13, 50)]]);
-  } finally { fixture.stop(); await running; }
+    await next;
+    assert.deepEqual(fixture.finished, [['job-1', null], ['job-2', monday(13, 50)]]);
+  } finally { fixture.stop(); await next; }
 });
 
 test('history and a live receipt preserve an empty Job result when saving', async () => {
@@ -1251,7 +1260,7 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-login
       read: async action => ({
         todos: { todo_list: [] }, rollcalls: { rollcalls: [] },
         lntTerms: { semesters: [{ id: 1, name: '本学期', is_active: true }] }, courses: { courses: [] },
-        jwTerms: { datas: { kfdxnxqcx: { rows: [{ DM: '20261', MC: '秋季' }] } } },
+        jwTerms: { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季' }] } } },
         jwWeek: { success: true, currentZc: 9, zcList: [{ ZC: 9 }] }, jwSchedule: { success: true, pkjgList: [] },
       })[action],
     }, Date.now, () => false, async () => {}, examNotifications.settleExamAccount);
