@@ -1,23 +1,16 @@
 import { useState } from 'react';
-import { Switch, Text, TextInput } from 'react-native';
+import { Switch, Text } from 'react-native';
 import { router } from 'expo-router';
 import { useLearning } from '@/learning-context';
-import { Button, Choice, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
+import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
 import { withLightFeedback } from '@/haptics';
 import { styleSheets } from '@/style-options';
-import { cleanCode, type Method, type AttendanceResult } from '@/learning-model';
 import { sendTestReminder, type TestReminder } from '@/test-reminders';
 import { VersionUpdateDebugRow } from '@/version-update-view';
 import { showSystemToast } from '@/system-toast';
 
-const methods = { number: '四位数字码', qr: '二维码', radar: '雷达' } as const;
-const outcomes = { success: '签到成功', ended: '签到已结束', failed: '签到失败' } as const;
-
 export default function Lab() {
-  const { data, demo, setDemo, simulation, startSimulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
-  const [code, setCode] = useState('0000');
-  const [method, setMethod] = useState<Method>('number');
-  const [outcome, setOutcome] = useState<AttendanceResult>('success');
+  const { data, demo, setDemo, simulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
   const [testing, setTesting] = useState(false);
   async function testReminder(kind: TestReminder) {
     if (testing || !schoolRemindersAvailable) return;
@@ -29,10 +22,6 @@ export default function Lab() {
     } finally {
       setTesting(false);
     }
-  }
-  function startSimulatedAttendance() {
-    startSimulation({ method, outcome, code });
-    router.dismissTo('/');
   }
   if (!data.developerMode) return <DetailScreen title="调试设置"><Note>请先在关于页开启开发者模式。</Note></DetailScreen>;
   const demoRow = <SettingRow icon="images-outline" title="演示数据" trailing={<Switch accessibilityLabel="演示数据" value={demo}
@@ -56,13 +45,7 @@ export default function Lab() {
       <SettingRow haptic icon="time-outline" title="发起课前提醒" last disabled={testing || !schoolRemindersAvailable} onPress={() => void testReminder('class')} />
     </RowGroup>
     <Text accessibilityRole="header" style={s.sectionTitle}>模拟签到</Text>
-    {simulation ? <Button secondary label="结束模拟签到" onPress={() => endSimulation(simulation.id)} /> : <>
-      <Text style={s.small}>签到方式</Text>
-      {(Object.keys(methods) as Method[]).map(key => <Choice key={key} title={methods[key]} selected={method === key} onPress={() => setMethod(key)} />)}
-      {method === 'number' && <TextInput value={code} onChangeText={value => setCode(cleanCode(value))} accessibilityLabel="模拟签到码" inputMode="numeric" maxLength={4} placeholder="四位签到码" style={s.detailBox} />}
-      <Text style={s.small}>模拟回执</Text>
-      {(Object.keys(outcomes) as AttendanceResult[]).map(key => <Choice key={key} title={outcomes[key]} selected={outcome === key} onPress={() => setOutcome(key)} />)}
-      <Button haptic label="发起模拟签到" disabled={method === 'number' && code.length !== 4} onPress={startSimulatedAttendance} />
-    </>}
+    {simulation ? <Button secondary label="结束模拟签到" onPress={() => endSimulation(simulation.id)} /> :
+      <RowGroup><SettingRow haptic icon="flask-outline" title="发起模拟签到" last onPress={() => router.push('/simulation-settings')} /></RowGroup>}
   </DetailScreen>;
 }

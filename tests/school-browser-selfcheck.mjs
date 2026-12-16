@@ -340,7 +340,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   choices[0].props.onPress();
   assert.equal(app.find(app.accountsPage(true, 'logout'), props => props?.label === '确定').props.disabled, false);
 
-  app.find(app.lab(), props => props?.label === '发起模拟签到').props.onPress(); app.render();
+  app.find(app.simulationSheet(), props => props?.label === '发起模拟签到').props.onPress(); app.render();
   assert.ok(app.attendanceEntry('模拟签到'));
   app.todoClock.now = Date.parse('2026-11-17T10:30:00+08:00');
   app.render();
@@ -1947,6 +1947,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   function renderProfile() { cursor = 120; return profilePage.default(); }
   const labPage = loadPage('../app/lab.tsx', { ...pageMocks, '@/haptics': haptics, '@/style-options': styleOptions,
     '@/test-reminders': { sendTestReminder: f.sendTestReminder ?? (async () => true) }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' } });
+  const simulationPage = loadPage('../app/simulation-settings.tsx', pageMocks);
   const aboutPage = loadPage('../app/about.tsx', { ...pageMocks, '@/haptics': haptics, '@/version-update-view': { VersionUpdateSettings: () => null } });
   const historyPage = loadPage('../app/history.tsx', { ...pageMocks, react: { ...react, useMemo: memo },
     '@/learning': learningViews, '@/swipe-pages': { SwipePages: 'SwipePages' } });
@@ -2039,6 +2040,7 @@ function pages(f, { development = true, reminders = null } = {}) {
       return expand(page.default());
     },
     lab() { cursor = 160; return labPage.default(); },
+    simulationSheet() { cursor = 165; return simulationPage.default(); },
     courseList: (preview = false) => courseList.CourseList({ preview }),
     courseDetail: (id, session, week) => { Object.assign(params, { id, session, week }); return courseDetail.default(); },
     todoDetail: (id, accountId) => { cursor = 70; Object.assign(params, { id, accountId }); return todoDetails.default(); },
@@ -2924,13 +2926,13 @@ test('settings share the lavender switch colors, reminder icons and the minutes 
   assert.equal(input.props.style[0].lineHeight, unit.props.style.lineHeight);
 });
 
-test('general settings preview homework limits while dragging and save on release only', async () => {
+test('the homework sheet previews discrete limits while dragging and saves on release only', async () => {
   const f = fixture(new Map([[cacheName, cacheEnvelope(learningFixture())]]));
   await f.learning.restore();
   const app = pages(f);
   app.render();
-  const settings = () => app.expand(app.settings());
-  const slider = () => app.find(settings(), p => p?.accessibilityRole === 'adjustable' && p.accessibilityLabel === '作业显示数量');
+  const sheet = () => app.homeworkSheet();
+  const slider = () => app.find(sheet(), p => p?.accessibilityRole === 'adjustable' && p.accessibilityLabel === '作业显示数量');
   assert.equal(slider()?.props.accessibilityValue.text, '3 条');
   const track = slider().props;
   track.onLayout({ nativeEvent: { layout: { width: 324 } } });
@@ -2939,7 +2941,7 @@ test('general settings preview homework limits while dragging and save on releas
   for (const [x, label] of [[0, '1 条'], [162, '6 条'], [324, '全部'], [282, '10 条']]) {
     track.onResponderMove({ nativeEvent: { locationX: x } });
     assert.equal(slider().props.accessibilityValue.text, label);
-    assert.ok(app.find(settings(), p => p?.children === label));
+    assert.ok(app.find(sheet(), p => p?.children === label));
     await tick();
     assert.equal(app.render().data.homeworkLimit, 3);
   }
@@ -2952,7 +2954,7 @@ test('general settings preview homework limits while dragging and save on releas
   assert.deepEqual(f.calls, []);
 });
 
-test('the homework settings sheet opens at the inline value and updates both rows on release', async () => {
+test('one homework settings row opens the saved value and updates after release in the sheet', async () => {
   const f = fixture(), app = pages(f);
   await f.learning.restore();
   await app.render().setSettings({ homeworkLimit: 10 });
@@ -2961,6 +2963,7 @@ test('the homework settings sheet opens at the inline value and updates both row
   assert.equal(row()?.props.value, '10 条');
   row().props.onPress();
   assert.deepEqual(app.navigations, [['push', '/homework-limit']]);
+  assert.equal(app.find(app.expand(app.settings()), p => p?.accessibilityRole === 'adjustable'), undefined);
   const sheet = () => app.homeworkSheet();
   assert.equal(sheet().props.title, '作业显示数量');
   const track = app.find(sheet(), p => p?.accessibilityRole === 'adjustable').props;
@@ -2974,44 +2977,41 @@ test('the homework settings sheet opens at the inline value and updates both row
   await tick();
   app.render();
   assert.equal(row().props.value, '全部');
-  assert.equal(app.find(app.expand(app.settings()), p => p?.accessibilityRole === 'adjustable').props.accessibilityValue.text, '全部');
+  assert.equal(app.find(sheet(), p => p?.accessibilityRole === 'adjustable').props.accessibilityValue.text, '全部');
 });
 
-for (const inline of [true, false]) {
-  test(`the ${inline ? 'inline' : 'sheet'} homework slider reports a failed save and can retry`, async () => {
-    const f = fixture(), app = pages(f);
-    await f.learning.restore();
-    await app.render().setSettings({ homeworkLimit: 10 });
-    app.render();
-    app.runStartupEffects();
-    await tick();
-    const slider = () => app.find(inline ? app.expand(app.settings()) : app.homeworkSheet(),
-      props => props?.accessibilityRole === 'adjustable').props;
-    function dragToAll() {
-      const track = slider();
-      const event = { nativeEvent: { locationX: 324 } };
-      track.onLayout({ nativeEvent: { layout: { width: 324 } } });
-      track.onResponderGrant(event);
-      track.onResponderRelease(event);
-    }
+test('the homework sheet reports a failed save and can retry', async () => {
+  const f = fixture(), app = pages(f);
+  await f.learning.restore();
+  await app.render().setSettings({ homeworkLimit: 10 });
+  app.render();
+  app.runStartupEffects();
+  await tick();
+  const slider = () => app.find(app.homeworkSheet(), props => props?.accessibilityRole === 'adjustable').props;
+  function dragToAll() {
+    const track = slider();
+    const event = { nativeEvent: { locationX: 324 } };
+    track.onLayout({ nativeEvent: { layout: { width: 324 } } });
+    track.onResponderGrant(event);
+    track.onResponderRelease(event);
+  }
 
-    f.failMove = true;
-    dragToAll();
-    await tick();
-    app.render();
-    assert.deepEqual(app.toasts, ['设置保存失败，请重试']);
-    assert.equal(slider().accessibilityValue.text, '10 条');
-    assert.equal(envelope(f).settings.homeworkLimit, 10);
+  f.failMove = true;
+  dragToAll();
+  await tick();
+  app.render();
+  assert.deepEqual(app.toasts, ['设置保存失败，请重试']);
+  assert.equal(slider().accessibilityValue.text, '10 条');
+  assert.equal(envelope(f).settings.homeworkLimit, 10);
 
-    f.failMove = false;
-    dragToAll();
-    await tick();
-    app.render();
-    assert.deepEqual(app.toasts, ['设置保存失败，请重试']);
-    assert.equal(slider().accessibilityValue.text, '全部');
-    assert.equal(envelope(f).settings.homeworkLimit, 'all');
-  });
-}
+  f.failMove = false;
+  dragToAll();
+  await tick();
+  app.render();
+  assert.deepEqual(app.toasts, ['设置保存失败，请重试']);
+  assert.equal(slider().accessibilityValue.text, '全部');
+  assert.equal(envelope(f).settings.homeworkLimit, 'all');
+});
 
 test('settings timetable switch persists across reopening', async () => {
   const f = fixture(); await f.learning.restore();
@@ -3160,7 +3160,8 @@ for (const development of [true, false]) {
     const app = pages(f, { development });
     app.render();
     const labEntry = () => app.find(app.about(), props => props?.title === '调试设置');
-    const start = () => app.find(app.lab(), props => props?.label === '发起模拟签到');
+    const entry = () => app.find(app.lab(), props => props?.title === '发起模拟签到');
+    const start = () => app.find(app.simulationSheet(), props => props?.label === '发起模拟签到');
     const toggle = () => app.find(app.about(), props => props?.title === '开发者模式').props.trailing;
     assert.equal(labEntry(), undefined);
     assert.equal(start(), undefined);
@@ -3169,9 +3170,18 @@ for (const development of [true, false]) {
     labEntry().props.onPress();
     assert.deepEqual(app.navigations.at(-1), ['push', '/lab']);
     const saved = selectedEntry(f).learning;
-    start().props.onPress(); app.render();
+    entry().props.onPress();
+    assert.deepEqual(app.navigations.at(-1), ['push', '/simulation-settings']);
+    const { startSimulation } = app.render();
+    start().props.onPress();
+    startSimulation({ method: 'radar', outcome: 'failed', code: '0000' });
+    assert.equal(app.render().simulation.method, 'number', 'another start before render preserves the initial activity');
     assert.deepEqual(app.navigations.at(-1), ['dismissTo', '/']);
     assert.ok(app.attendanceEntry('模拟签到'));
+    const current = app.render().simulation;
+    assert.equal(start(), undefined, 'directly opening the sheet while active cannot start again');
+    assert.equal(app.render().startSimulation({ method: 'radar', outcome: 'failed', code: '0000' }), false);
+    assert.equal(app.render().simulation.id, current.id);
     assert.ok(app.attendanceEntry('学校签到'));
     toggle().props.onValueChange(false); await tick(); app.render();
     assert.equal(app.attendanceEntry('模拟签到'), undefined);
@@ -3212,7 +3222,13 @@ test('release debug settings expose appearance, reminder tests and local attenda
   assert.deepEqual(sent, ['attendance', 'exam', 'class']);
   assert.equal(app.learningPage().props.headerAction, undefined);
   assert.ok(app.find(labRows[3], (_props, node) => node.type === 'VersionUpdateDebugRow'));
-  assert.ok(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'));
+  assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
+  const simulation = app.find(lab, props => props?.title === '发起模拟签到');
+  simulation.props.onPress();
+  assert.deepEqual(app.navigations.at(-1), ['push', '/simulation-settings']);
+  const sheet = app.simulationSheet();
+  assert.equal(sheet.props.title, '模拟签到');
+  assert.ok(app.find(sheet, props => props?.accessibilityLabel === '模拟签到码'));
   assert.equal(app.find(app.settings(), props => props?.title === '调试设置'), undefined);
   assert.equal(app.find(app.about(), props => props?.title === '调试设置').props.icon, 'flask-outline');
   assert.equal(app.find(app.about(), props => props?.title === '开发者模式').props.icon, 'code-slash-outline');
@@ -3796,7 +3812,7 @@ test('T38/T39 demo applies the saved Today homework limit and keeps the full Lea
   await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true });
   const app = pages(f);
   app.render();
-  const slider = () => app.find(app.expand(app.settings()), props => props?.accessibilityLabel === '作业显示数量').props;
+  const slider = () => app.find(app.homeworkSheet(), props => props?.accessibilityLabel === '作业显示数量').props;
   const homework = page => app.find(page, props => props?.children?.[0]?.props?.todo).props.children.map(row => row.props.todo);
 
   for (const [limit, label, locationX, count] of [[10, '10 条', 282, 10], ['all', '全部', 312, 12]]) {

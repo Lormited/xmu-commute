@@ -97,7 +97,7 @@ export function SheetScreen({ title, children, height = 332 }: { title: string; 
   return <View style={{ ...(fitContent ? { paddingBottom: 8 } : { height: height + 8 }), backgroundColor: '#fcf8fc' }}>
     <View accessibilityViewIsModal style={{ ...panelSize, borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden', backgroundColor: '#fcf8fc' }}>
       <View style={[s.between, { paddingLeft: 24, paddingRight: 14, minHeight: 68 }]}><Text accessibilityRole="header" style={s.headerTitle}>{title}</Text><Tap label={'关闭' + title} onPress={goBack} style={s.iconButton}><Icon name="close" /></Tap></View>
-      <Animated.ScrollView style={fitContent ? { flexGrow: 0, flexShrink: 1 } : undefined} bounces alwaysBounceVertical overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 20), gap: 9 }}>{children}</Animated.ScrollView>
+      <Animated.ScrollView style={fitContent ? { flexGrow: 0, flexShrink: 1 } : undefined} keyboardShouldPersistTaps="handled" bounces alwaysBounceVertical overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 20), gap: 9 }}>{children}</Animated.ScrollView>
     </View>
   </View>;
 }

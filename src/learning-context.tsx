@@ -119,7 +119,10 @@ function useLearningValue() {
   const activeSimulation = data.developerMode && simulation?.owner === owner ? simulation : null;
   if (simulation && !activeSimulation) setSimulation(null);
   function startSimulation(options: SimulationOptions) {
-    if (data.developerMode) setSimulation({ ...options, owner, id: 'local-' + ++sequence.current });
+    if (demo || !data.developerMode || activeSimulation) return false;
+    const next = { ...options, owner, id: 'local-' + ++sequence.current };
+    setSimulation(current => current?.owner === owner ? current : next);
+    return true;
   }
   function endSimulation(id: string) {
     setSimulation(current => current?.id === id ? null : current);

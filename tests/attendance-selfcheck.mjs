@@ -263,10 +263,11 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
 test('local number receipt leaves school history, cards and worker untouched', async () => {
   const { app, answers } = await realScreen();
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true }); app.rerender();
-  let lab = app.page('../app/lab.tsx');
-  lab(node => node.props?.accessibilityLabel === '模拟签到码').props.onChangeText('0206');
-  lab = app.page('../app/lab.tsx');
-  lab(node => node.props?.label === '发起模拟签到').props.onPress();
+  const sheet = () => app.page('../app/simulation-settings.tsx');
+  sheet()(node => node.props?.accessibilityLabel === '模拟签到码').props.onChangeText('02');
+  assert.equal(sheet()(node => node.props?.label === '发起模拟签到').props.disabled, true);
+  sheet()(node => node.props?.accessibilityLabel === '模拟签到码').props.onChangeText('0206');
+  sheet()(node => node.props?.label === '发起模拟签到').props.onPress();
   assert.equal(app.navigationLog.at(-1), '/'); app.rerender();
   const home = app.page('../app/(tabs)/index.tsx');
   assert.ok(home(node => node.props?.label === '学校返回的活动名称，数字签到，去签到'));
@@ -291,13 +292,17 @@ test('debug QR and location simulate permission, receipt and ending on the curre
   for (const [method, receipt] of [['qr', 'ended'], ['qr', 'success'], ['radar', 'ended'], ['radar', 'success'], ['radar', 'failed']]) {
     const { app, answers } = await realScreen();
     const lab = () => app.page('../app/lab.tsx');
+    const sheet = () => app.page('../app/simulation-settings.tsx');
     const home = () => app.page('../app/(tabs)/index.tsx');
     const button = label => node => node.props?.label === label;
-    assert.equal(lab()(button('发起模拟签到')), undefined);
+    assert.equal(sheet()(button('发起模拟签到')), undefined);
     await app.context.setSettings({ developerModeUnlocked: true, developerMode: true }); app.rerender();
-    lab()(node => node.props?.title === (method === 'qr' ? '二维码' : '雷达')).props.onPress();
-    lab()(node => node.props?.title === { ended: '签到已结束', success: '签到成功', failed: '签到失败' }[receipt]).props.onPress();
-    lab()(button('发起模拟签到')).props.onPress(); app.rerender();
+    lab()(node => node.props?.title === '发起模拟签到').props.onPress();
+    assert.equal(app.navigationLog.at(-1), '/simulation-settings');
+    sheet()(node => node.props?.title === (method === 'qr' ? '二维码' : '雷达')).props.onPress();
+    assert.equal(sheet()(node => node.props?.accessibilityLabel === '模拟签到码'), undefined);
+    sheet()(node => node.props?.title === { ended: '签到已结束', success: '签到成功', failed: '签到失败' }[receipt]).props.onPress();
+    sheet()(button('发起模拟签到')).props.onPress(); app.rerender();
     const card = button('模拟签到，' + data.methodLabel[method] + '，去签到');
     home()(card).props.onPress(); app.rerender();
     app.find(button('暂不允许')).props.onPress(); app.rerender();
@@ -314,7 +319,7 @@ test('debug QR and location simulate permission, receipt and ending on the curre
     assert.equal(home()(card), undefined);
     assert.equal(app.state.history.length, 0); assert.equal(app.state.rollcalls.length, 2);
     assert.deepEqual(answers, []); assert.deepEqual(app.queries, []);
-    lab()(button('发起模拟签到')).props.onPress(); app.rerender();
+    sheet()(button('发起模拟签到')).props.onPress(); app.rerender();
     await app.context.setSettings({ developerMode: false }); app.rerender();
     assert.equal(home()(card), undefined);
     await app.context.setSettings({ developerMode: true }); app.rerender();
@@ -440,7 +445,7 @@ test('dismissing a school notification over a simulation settles only the school
   const dismissed = learning.attendanceDismissed;
   learning.attendanceDismissed = event => { openIds.push(Array.from(event.openIds)); dismissed(event); };
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true }); app.rerender();
-  app.page('../app/lab.tsx')(node => node.props?.label === '发起模拟签到').props.onPress(); app.rerender();
+  app.page('../app/simulation-settings.tsx')(node => node.props?.label === '发起模拟签到').props.onPress(); app.rerender();
   app.page('../app/(tabs)/index.tsx')(node => node.props?.label === '模拟签到，数字签到，去签到').props.onPress(); app.rerender();
   const simulation = app.context.simulation;
   app.enter('02');
@@ -919,7 +924,7 @@ test('T39 demo blocks direct access to private and writable routes and preserves
     app.rerender();
   };
   toggle(true);
-  for (const route of ['settings', 'accounts', 'login', 'runtime-logs', 'homework-limit', 'exam-reminder-settings', 'version-update', ...Object.keys(styleOptions.styleSheets)]) {
+  for (const route of ['settings', 'accounts', 'login', 'runtime-logs', 'homework-limit', 'simulation-settings', 'exam-reminder-settings', 'version-update', ...Object.keys(styleOptions.styleSheets)]) {
     assert.ok(app.blocked(route), route);
   }
   for (const route of ['attendance', 'about', 'lab', 'history', 'exams', 'todo']) assert.ok(!app.blocked(route), route);
