@@ -5,12 +5,13 @@ import { useLearning } from '@/learning-context';
 import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
 import { showSystemToast } from '@/system-toast';
 import { withLightFeedback } from '@/haptics';
-import { homeworkLimitLabel } from '@/homework-limit';
+import { homeworkLimitLabel, usePendingHomeworkLimit } from '@/homework-limit';
 import { ClassReminderSettingsRows } from '@/class-reminder-settings';
 import { isBatteryOptimizationExempt } from '@/school-reminder-device';
 
 export default function Settings() {
   const { setSettings, data, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders } = useLearning();
+  const homeworkLimit = usePendingHomeworkLimit() ?? data.homeworkLimit;
   const [batteryExempt, setBatteryExempt] = useState(() => isBatteryOptimizationExempt());
   useFocusEffect(useCallback(() => {
     const check = () => setBatteryExempt(isBatteryOptimizationExempt());
@@ -52,7 +53,7 @@ export default function Settings() {
     <RowGroup>
       <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={data.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => void setSettings({ refreshSchedule: enabled }))} {...settingSwitchColors} />} />
       <SettingRow icon="calendar-outline" title="课表显示周末" trailing={<Switch accessibilityLabel="课表显示周末" value={data.showWeekends} onValueChange={withLightFeedback((enabled: boolean) => void setSettings({ showWeekends: enabled }))} {...settingSwitchColors} />} />
-      <SettingRow haptic icon="document-text-outline" title="作业显示数量" value={homeworkLimitLabel(data.homeworkLimit)} last onPress={() => router.push('/homework-limit')} />
+      <SettingRow haptic icon="document-text-outline" title="作业显示数量" value={homeworkLimitLabel(homeworkLimit)} last onPress={() => router.push('/homework-limit')} />
     </RowGroup>
   </DetailScreen>;
 }

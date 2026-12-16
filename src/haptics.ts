@@ -1,10 +1,17 @@
-import { AndroidHaptics, ImpactFeedbackStyle, impactAsync, performAndroidHapticsAsync } from 'expo-haptics';
+import { AndroidHaptics, ImpactFeedbackStyle, impactAsync, performAndroidHapticsAsync, selectionAsync } from 'expo-haptics';
 import { Platform } from 'react-native';
 
 export function lightFeedback() {
   const feedback = Platform.OS === 'android'
     ? performAndroidHapticsAsync(AndroidHaptics.Virtual_Key)
     : impactAsync(ImpactFeedbackStyle.Light);
+  void feedback.catch(() => {});
+}
+
+export function segmentFeedback() {
+  const feedback = Platform.OS === 'android'
+    ? performAndroidHapticsAsync(Platform.Version >= 34 ? AndroidHaptics.Segment_Tick : AndroidHaptics.Clock_Tick)
+    : selectionAsync();
   void feedback.catch(() => {});
 }
 

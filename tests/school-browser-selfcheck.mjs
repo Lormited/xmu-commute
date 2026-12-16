@@ -1823,7 +1823,7 @@ test('interrupted local cleanup removes account data on reopen', async () => {
 // Execute the Provider and page callbacks with native rendering/effects replaced.
 function pages(f, { development = true, reminders = null } = {}) {
   const loadPage = (path, mocks, globals) => loadModule(path, mocks, { __DEV__: development, ...globals });
-  let context, cursor = 0, pulses = 0, stateUpdates = 0;
+  let context, cursor = 0, pulses = 0, sliderTicks = 0, stateUpdates = 0;
   let effectIndex = 0;
   const providerEffects = [];
 
@@ -1907,8 +1907,11 @@ function pages(f, { development = true, reminders = null } = {}) {
     if (name === 'navigate' && value?.pathname === '/learning') learningParams = value.params;
   }]));
   const haptics = loadPage('../src/haptics.ts', { 'react-native': native, 'expo-haptics': {
-    AndroidHaptics: { Virtual_Key: 'virtual-key' },
-    performAndroidHapticsAsync: async type => { assert.equal(type, 'virtual-key'); pulses++; },
+    AndroidHaptics: { Virtual_Key: 'virtual-key', Segment_Tick: 'segment-tick', Clock_Tick: 'clock-tick' },
+    performAndroidHapticsAsync: async type => {
+      if (type === 'segment-tick' || type === 'clock-tick') sliderTicks++;
+      else { assert.equal(type, 'virtual-key'); pulses++; }
+    },
     ImpactFeedbackStyle: { Light: 'light' }, impactAsync: async () => assert.fail('Android must use the system virtual-key pulse'),
   } });
   const pressGuard = loadPage('../src/press-guard.ts', { react, './gestures': gestures, './haptics': haptics });
@@ -1955,7 +1958,12 @@ function pages(f, { development = true, reminders = null } = {}) {
   const accountsPage = loadPage('../app/accounts.tsx', { ...pageMocks, 'expo-router': { router, useNavigation: () => ({ isFocused: () => accountsFocused }), useLocalSearchParams: () => ({ mode: accountsMode }) } });
   const classSettings = loadPage('../src/class-reminder-settings.tsx', { react, 'react-native': native,
     './learning-context': learningContext, './haptics': haptics, './school-reminder-device': { syncClassReminders: async () => true }, './ui': ui });
-  const homeworkLimit = loadPage('../src/homework-limit.tsx', pageMocks);
+  const homeworkLimit = loadPage('../src/homework-limit.tsx', {
+    ...pageMocks, '@/haptics': haptics,
+    'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView' },
+      useDerivedValue: factory => ({ get: factory }), useAnimatedStyle: factory => factory(),
+      withTiming: value => value, Easing: { bezier: () => value => value } },
+  });
   const settingsPage = loadPage('../app/settings.tsx', { ...pageMocks, '@/homework-limit': homeworkLimit,
     'expo-router': { router, useFocusEffect: callback => settingsFocusEffects.push(callback) },
     '@/haptics': haptics, '@/class-reminder-settings': classSettings,
@@ -1997,6 +2005,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   return {
     navigations, toasts, find, expand, todoClock, derivations,
     get pulses() { return pulses; },
+    get sliderTicks() { return sliderTicks; },
     get stateUpdates() { return stateUpdates; },
     focusToday() { const cleanups = todayFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
     historyPage() { cursor = 30; return historyPage.default(); },
@@ -2018,8 +2027,8 @@ function pages(f, { development = true, reminders = null } = {}) {
     runStartupEffects: () => effects.splice(0).map(effect => effect()),
     pullToRefresh(page, distance, canceled) { return this.pull(find(screen(page), props => props?.value?.pull && props.value.rotation).props.value, distance, canceled); },
     learningPage: renderLearning,
-    homeworkSheet() {
-      cursor = 110;
+    homeworkSheet({ reopened = false } = {}) {
+      cursor = reopened ? 240 : 110;
       return expand(loadPage('../app/homework-limit.tsx', { ...pageMocks, '@/homework-limit': homeworkLimit }).default());
     },
     settings() { cursor = 100; settingsFocusEffects.length = 0; return settingsPage.default(); },
@@ -2934,18 +2943,29 @@ test('the homework sheet previews discrete limits while dragging and saves on re
   const sheet = () => app.homeworkSheet();
   const slider = () => app.find(sheet(), p => p?.accessibilityRole === 'adjustable' && p.accessibilityLabel === '作业显示数量');
   assert.equal(slider()?.props.accessibilityValue.text, '3 条');
+  slider().props.onLayout({ nativeEvent: { layout: { width: 324 } } });
   const track = slider().props;
-  track.onLayout({ nativeEvent: { layout: { width: 324 } } });
   assert.equal(track.onStartShouldSetResponder(), true);
   track.onResponderGrant({ nativeEvent: { locationX: 72 } });
   for (const [x, label] of [[0, '1 条'], [162, '6 条'], [324, '全部'], [282, '10 条']]) {
+    track.onResponderMove({ nativeEvent: { locationX: x } });
     track.onResponderMove({ nativeEvent: { locationX: x } });
     assert.equal(slider().props.accessibilityValue.text, label);
     assert.ok(app.find(sheet(), p => p?.children === label));
     await tick();
     assert.equal(app.render().data.homeworkLimit, 3);
   }
+  assert.equal(app.sliderTicks, 4, 'one tick per new detent, including a reversal');
+  const saving = f.moveGate = deferred();
   track.onResponderRelease({ nativeEvent: { locationX: 282 } });
+  await tick();
+  assert.equal(app.render().data.homeworkLimit, 3, 'the save is still waiting on disk');
+  assert.equal(slider().props.accessibilityValue.text, '10 条', 'the thumb keeps its released detent');
+  const reopened = app.homeworkSheet({ reopened: true });
+  assert.equal(app.find(reopened, p => p?.accessibilityRole === 'adjustable').props.accessibilityValue.text, '10 条');
+  assert.equal(app.find(app.settings(), p => p?.title === '作业显示数量').props.value, '10 条');
+  assert.equal(app.sliderTicks, 4, 'release at the same detent stays quiet');
+  saving.resolve(); f.moveGate = null;
   await tick();
   assert.equal(app.render().data.homeworkLimit, 10);
   assert.equal(slider().props.accessibilityValue.text, '10 条');
@@ -2966,9 +2986,10 @@ test('one homework settings row opens the saved value and updates after release 
   assert.equal(app.find(app.expand(app.settings()), p => p?.accessibilityRole === 'adjustable'), undefined);
   const sheet = () => app.homeworkSheet();
   assert.equal(sheet().props.title, '作业显示数量');
-  const track = app.find(sheet(), p => p?.accessibilityRole === 'adjustable').props;
-  assert.equal(track.accessibilityValue.text, '10 条');
-  track.onLayout({ nativeEvent: { layout: { width: 324 } } });
+  const slider = () => app.find(sheet(), p => p?.accessibilityRole === 'adjustable').props;
+  assert.equal(slider().accessibilityValue.text, '10 条');
+  slider().onLayout({ nativeEvent: { layout: { width: 324 } } });
+  const track = slider();
   track.onResponderGrant({ nativeEvent: { locationX: 282 } });
   track.onResponderMove({ nativeEvent: { locationX: 324 } });
   assert.ok(app.find(sheet(), p => p?.children === '全部'));
@@ -2988,10 +3009,10 @@ test('the homework sheet reports a failed save and can retry', async () => {
   app.runStartupEffects();
   await tick();
   const slider = () => app.find(app.homeworkSheet(), props => props?.accessibilityRole === 'adjustable').props;
+  slider().onLayout({ nativeEvent: { layout: { width: 324 } } });
   function dragToAll() {
     const track = slider();
     const event = { nativeEvent: { locationX: 324 } };
-    track.onLayout({ nativeEvent: { layout: { width: 324 } } });
     track.onResponderGrant(event);
     track.onResponderRelease(event);
   }
@@ -3816,8 +3837,8 @@ test('T38/T39 demo applies the saved Today homework limit and keeps the full Lea
   const homework = page => app.find(page, props => props?.children?.[0]?.props?.todo).props.children.map(row => row.props.todo);
 
   for (const [limit, label, locationX, count] of [[10, '10 条', 282, 10], ['all', '全部', 312, 12]]) {
+    slider().onLayout({ nativeEvent: { layout: { width: 324 } } });
     const track = slider();
-    track.onLayout({ nativeEvent: { layout: { width: 324 } } });
     track.onResponderGrant({ nativeEvent: { locationX } });
     track.onResponderRelease({ nativeEvent: { locationX } });
     await tick();

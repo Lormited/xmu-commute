@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { loadInCurrentRealm } from './test-module.mjs';
 
 const feedback = [];
-const platform = { OS: 'android' };
+const platform = { OS: 'android', Version: 34 };
 const haptics = {
-  AndroidHaptics: { Virtual_Key: 'virtual-key' },
+  AndroidHaptics: { Virtual_Key: 'virtual-key', Segment_Tick: 'segment-tick', Clock_Tick: 'clock-tick' },
+  selectionAsync: async () => { feedback.push('selection'); },
   ImpactFeedbackStyle: { Light: 'light' },
   performAndroidHapticsAsync: async type => { feedback.push(type); },
   impactAsync: async style => { feedback.push(style); },
@@ -16,7 +17,7 @@ function load(path, dependencies) {
   });
 }
 
-const { lightFeedback, withLightFeedback } = load('../src/haptics.ts', { 'expo-haptics': haptics, 'react-native': { Platform: platform } });
+const { lightFeedback, withLightFeedback, segmentFeedback } = load('../src/haptics.ts', { 'expo-haptics': haptics, 'react-native': { Platform: platform } });
 const actions = [];
 const toggle = withLightFeedback(value => actions.push(value));
 assert.equal(toggle(true), 1);
@@ -49,5 +50,13 @@ const ordinary = usePressGuard(() => presses++);
 ordinary.onPress();
 assert.equal(presses, 2);
 assert.equal(feedback.length, 4, 'ordinary taps keep their original feedback');
+
+feedback.length = 0;
+segmentFeedback();
+platform.Version = 33;
+segmentFeedback();
+platform.OS = 'ios';
+segmentFeedback();
+assert.deepEqual(feedback, ['segment-tick', 'clock-tick', 'selection']);
 
 console.log('haptics selfcheck passed');
