@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router';
-import * as Location from 'expo-location';
+import { Location, LocationProfile, LocationProvider } from 'expo-location/next';
 import { useLearning } from '@/learning-context';
 import { cleanCode, type AttendanceResult, type Method } from '@/learning-model';
 import { attendanceCodeQueryErrorText, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
@@ -13,6 +13,7 @@ import { QrAttendance } from '@/qr-attendance';
 import { lightFeedback } from '@/haptics';
 
 type Phase = 'input' | 'locating' | 'submitting' | AttendanceResult;
+const maxLocationAgeSeconds = 3;
 export default function Attendance() {
   const { demo, simulation, endSimulation, data, timetable, submitNumber, submitQr, submitLocation } = useLearning();
   const { id, simulationId } = useLocalSearchParams<{ id?: string; simulationId?: string }>();
@@ -101,18 +102,29 @@ export default function Attendance() {
     busyRef.current = true;
     setPhase('locating'); setMessage('');
     try {
-      const permission = await Location.requestForegroundPermissionsAsync();
+      const permission = await Location.requestForegroundPermissions();
       if (!mounted.current || closing.current || request.cancelled) return;
       if (!permission.granted) {
         setPhase('input');
         showSystemToast('定位权限未允许');
         return;
       }
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      if (Platform.OS === 'android') Location.setLocationProvider(LocationProvider.Android());
+      const position = await Location.getPosition({
+        profile: LocationProfile.OTHER_NAVIGATION, timeout: 15, maxCachedAge: maxLocationAgeSeconds,
+      });
       if (!mounted.current || closing.current || request.cancelled) return;
+      // The native timeout can return an older cached fix.
+      const now = Date.now();
+      if (!position || !(position.timestamp >= now - maxLocationAgeSeconds * 1000 && position.timestamp <= now)) {
+        throw new Error('No recent location available');
+      }
+      const { coordinates, horizontalAccuracy, altitude, verticalAccuracy, heading, speed } = position;
       locationRequest.current = null;
       setPhase('submitting');
-      const receipt = await submitLocation(rollcallId, position.coords);
+      const receipt = await submitLocation(rollcallId, {
+        ...coordinates, accuracy: horizontalAccuracy, altitude, altitudeAccuracy: verticalAccuracy, heading, speed,
+      });
       finishSchoolReceipt(receipt);
     } catch {
       if (mounted.current && !closing.current && !request.cancelled) {

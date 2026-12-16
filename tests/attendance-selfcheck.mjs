@@ -18,6 +18,7 @@ const require = createRequire(import.meta.url);
 const source = transpileSource('../app/attendance.tsx', ES2022);
 const layoutSource = transpileSource('../app/_layout.tsx', ES2022);
 
+const locationEpoch = Date.UTC(2026, 11, 17);
 const providerSource = transpileSource('../src/learning-context.tsx', ES2022);
 const bridgeSource = transpileSource('../src/notification-bridge.tsx', ES2022);
 
@@ -108,11 +109,16 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
   runInNewContext(source, {
     exports,
     ...clock,
+    Date: class extends Date { static now() { return locationEpoch + now; } },
     require(name) {
       if (name === 'react') return react;
       if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: 'android' }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
       if (name === 'expo-router') return { useLocalSearchParams: () => route.params, useNavigation: () => navigation, useIsFocused: () => focused };
-      if (name === 'expo-location') return { Accuracy: { High: 4 }, ...location };
+      if (name === 'expo-location/next') return {
+        Location: { setLocationProvider() {}, ...location },
+        LocationProfile: { OTHER_NAVIGATION: 'otherNavigation' },
+        LocationProvider: { Android: () => 'Android' },
+      };
       if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ bottom: 0 }) };
       if (name === '@/learning-context') return { useLearning: () => context };
       if (name === '@/learning-model') return data;
@@ -400,7 +406,7 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
       jwSchedule: { success: true, pkjgList: [] },
     })[action],
     answerNumber: async (id, code) => { answers.push({ id, code }); return reply(); },
-    submitLocation: async (id, position) => { answers.push({ id, position }); return reply(); },
+    submitLocation: async (id, position) => { answers.push({ id, position: { ...position } }); return reply(); },
     submitQr: async (id, data) => { answers.push({ id, data }); return reply(); },
   };
   const learning = createLearning(device);
@@ -678,19 +684,34 @@ test('invalid activity routes cannot run the demo submit path', async () => {
   assert.equal(answers.length, 0);
 });
 
-test('real location obtains foreground permission and current coordinates before showing the school receipt', async () => {
+function locationFix(position, timestamp = locationEpoch) {
+  const { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed } = position;
+  return {
+    coordinates: { latitude, longitude }, horizontalAccuracy: accuracy, altitude,
+    verticalAccuracy: altitudeAccuracy, heading, speed, timestamp,
+    mslAltitude: null, mocked: false, headingAccuracy: null, speedAccuracy: null,
+  };
+}
+
+test('location attendance requests one high-accuracy Android system fix on tap and shows the school receipt', async () => {
   const calls = [];
-  const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: null, heading: 0, speed: 0 };
   const { app, answers } = await realScreen(undefined, 'radar', '81', {
-    requestForegroundPermissionsAsync: async () => { calls.push('permission'); return { granted: true }; },
-    getCurrentPositionAsync: async options => { calls.push(options.accuracy); return { coords: position, timestamp: 123 }; },
+    requestForegroundPermissions: async () => { calls.push('permission'); return { granted: true }; },
+    setLocationProvider: provider => calls.push(provider),
+    getPosition: async options => {
+      calls.push({ ...options });
+      return locationFix({ latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: 3, heading: 0, speed: 0 });
+    },
   });
+  assert.deepEqual(calls, []);
   const button = app.find(node => node.props?.label === '获取位置并签到');
   button.props.onPress(); button.props.onPress(); app.rerender();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '正在获取位置'));
   await app.flush();
-  assert.deepEqual(calls, ['permission', 4]);
-  assert.deepEqual(answers, [{ id: '81', position }]);
+  assert.deepEqual(calls, ['permission', 'Android', { profile: 'otherNavigation', timeout: 15, maxCachedAge: 3 }]);
+  assert.deepEqual(answers, [{ id: '81', position: {
+    latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: 3, heading: 0, speed: 0,
+  } }]);
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
   assert.equal(app.state.rollcalls.length, 2);
   app.advance(1000); assert.equal(app.backRequests, 1);
@@ -698,11 +719,45 @@ test('real location obtains foreground permission and current coordinates before
   assert.deepEqual(app.state.rollcalls.map(item => item.id), ['82']);
 });
 
+test('location attendance rejects stale fixes, including a cached fix returned at timeout, and accepts a 3-second-old fix on retry', async () => {
+  const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
+  let complete, reads = 0;
+  const timed = new Promise(resolve => { complete = resolve; });
+  const { app, answers } = await realScreen(undefined, 'radar', '81', {
+    requestForegroundPermissions: async () => ({ granted: true }),
+    getPosition: async () => {
+      reads++;
+      if (reads === 1) return locationFix(position, locationEpoch - 3001);
+      if (reads === 2) return timed;
+      return locationFix(position, locationEpoch + 12000);
+    },
+  });
+  const tap = () => app.find(node => node.props?.label === '获取位置并签到').props.onPress();
+  tap(); await app.flush();
+  assert.deepEqual(answers, []);
+  assert.equal(app.toasts.at(-1), '无法获取当前位置');
+  tap(); await app.flush();
+  app.advance(14999);
+  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '正在获取位置'));
+  app.advance(1);
+  complete(locationFix(position));
+  await app.flush();
+  assert.deepEqual(answers, []);
+  assert.deepEqual(app.toasts, ['无法获取当前位置', '无法获取当前位置']);
+  tap(); await app.flush();
+  assert.equal(reads, 3);
+  assert.deepEqual(answers, [{ id: '81', position }]);
+  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
+});
+
 test('denied location permission and a failed location fix leave a retryable sheet without school writes', async () => {
   let granted = false, reads = 0;
   const { app, answers } = await realScreen(undefined, 'radar', '81', {
-    requestForegroundPermissionsAsync: async () => ({ granted }),
-    getCurrentPositionAsync: async () => { reads++; throw Error('private native location'); },
+    requestForegroundPermissions: async () => ({ granted }),
+    getPosition: async () => {
+      if (++reads === 1) return null;
+      throw Error('private native location');
+    },
   });
   app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
   assert.equal(app.toasts.at(-1), '定位权限未允许');
@@ -711,23 +766,30 @@ test('denied location permission and a failed location fix leave a retryable she
   app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
   assert.equal(app.toasts.at(-1), '无法获取当前位置');
   assert.equal(reads, 1); assert.equal(answers.length, 0);
+  app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
+  assert.deepEqual(app.toasts, ['定位权限未允许', '无法获取当前位置', '无法获取当前位置']);
+  assert.equal(reads, 2); assert.equal(answers.length, 0);
   assert.equal(app.state.rollcalls.length, 2);
 });
 
 test('leaving during permission or location lookup prevents a late location from submitting', async () => {
-  for (const stage of ['permission', 'location']) for (const leave of ['close', 'blur', 'dismiss']) {
+  const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: null, heading: 0, speed: 0 };
+  for (const stage of ['permission', 'location']) for (const leave of ['close', 'blur', 'system-back', 'gesture']) {
     let resolve, reads = 0;
     const pending = new Promise(done => { resolve = done; });
     const { app, answers } = await realScreen(undefined, 'radar', '81', {
-      requestForegroundPermissionsAsync: async () => stage === 'permission' ? pending : { granted: true },
-      getCurrentPositionAsync: async () => { reads++; return pending; },
+      requestForegroundPermissions: async () => stage === 'permission' ? pending : { granted: true },
+      getPosition: async () => { reads++; return pending; },
     });
     app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
-    app[leave]();
-    resolve(stage === 'permission' ? { granted: true } : { coords: { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: null, heading: 0, speed: 0 } });
+    if (leave === 'close') app.close();
+    else if (leave === 'blur') app.blur();
+    else app.nativeDismiss(leave === 'gesture');
+    resolve(stage === 'permission' ? { granted: true } : locationFix(position));
     await app.flush();
     assert.equal(answers.length, 0, stage + ' ' + leave);
     assert.equal(reads, stage === 'permission' ? 0 : 1);
+    assert.deepEqual(app.toasts, []);
     assert.equal(app.state.rollcalls.length, 2);
   }
 });
@@ -800,12 +862,12 @@ test('focus restores location input without reviving old permission or location 
     const old = new Promise(done => { resolveOld = done; });
     const fresh = new Promise(done => { resolveFresh = done; });
     const { app, answers } = await realScreen(undefined, 'radar', '81', {
-      requestForegroundPermissionsAsync: async () => ++permissions === 1 && stage === 'permission' ? old : { granted: true },
-      getCurrentPositionAsync: async () => ++reads === 1 && stage === 'location' ? old : fresh,
+      requestForegroundPermissions: async () => ++permissions === 1 && stage === 'permission' ? old : { granted: true },
+      getPosition: async () => ++reads === 1 && stage === 'location' ? old : fresh,
     });
     app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
     app.blur();
-    const oldValue = stage === 'permission' ? { granted: true } : { coords: position };
+    const oldValue = stage === 'permission' ? { granted: true } : locationFix(position);
     if (returned === 'before-focus') { resolveOld(oldValue); await app.flush(); }
     app.focus();
     const retry = app.find(node => node.props?.label === '获取位置并签到');
@@ -816,7 +878,7 @@ test('focus restores location input without reviving old permission or location 
     assert.ok(app.find(node => node.type === 'Text' && node.props.children === '正在获取位置'));
     retry.props.onPress(); await app.flush();
     assert.equal(permissions, 2, 'an old finally cannot unlock the current location request');
-    resolveFresh({ coords: position }); await app.flush();
+    resolveFresh(locationFix(position)); await app.flush();
     assert.deepEqual(answers, [{ id: '81', position }]);
     assert.equal(reads, stage === 'permission' ? 1 : 2);
     assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
@@ -829,8 +891,8 @@ test('submitted receipts remain visible after another sheet covers and uncovers 
     const receipt = new Promise(done => { resolve = done; });
     const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
     const { app, answers, learning } = await realScreen(() => receipt, method, '81', {
-      requestForegroundPermissionsAsync: async () => ({ granted: true }),
-      getCurrentPositionAsync: async () => ({ coords: position }),
+      requestForegroundPermissions: async () => ({ granted: true }),
+      getPosition: async () => locationFix(position),
     });
     if (method === 'number') app.enter('0206');
     else if (method === 'qr') app.find(node => node.type === 'QrAttendance').props.onScan('{"rollcallId":81,"data":"valid"}');
@@ -866,7 +928,7 @@ test('a result timer pauses while covered and manual closing cannot navigate a s
 
 test('installed native-stack dismissal consumes school receipts for each method and close action', async () => {
   const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
-  const location = { requestForegroundPermissionsAsync: async () => ({ granted: true }), getCurrentPositionAsync: async () => ({ coords: position }) };
+  const location = { requestForegroundPermissions: async () => ({ granted: true }), getPosition: async () => locationFix(position) };
   for (const method of ['number', 'qr', 'radar']) for (const close of ['auto', 'manual', 'gesture', 'system-back']) {
     const id = '81';
     const { app } = await realScreen(undefined, method, id, location);
