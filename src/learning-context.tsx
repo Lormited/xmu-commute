@@ -3,7 +3,7 @@ import { AccessibilityInfo, AppState } from 'react-native';
 import { historyDate, type AttendanceResult, type Method } from './learning-model';
 import { todoView, type Credentials, type GlobalSettings } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
-import { demoSnapshot } from './demo';
+import { demoSnapshot, type DemoMode } from './demo';
 import { schoolScheduleView } from './schedule';
 import { showSystemToast } from './system-toast';
 
@@ -76,9 +76,10 @@ function useSchoolData(demo: boolean) {
 
 function useLearningValue() {
   const learning = schoolLearning;
-  const [demo, setDemo] = useState(false);
+  const [demoMode, setDemoMode] = useState<DemoMode>(null);
+  const demo = demoMode !== null;
   const real = useSchoolData(demo);
-  const data = useMemo(() => demo ? demoSnapshot(real) : real, [demo, real]);
+  const data = useMemo(() => demoMode ? demoSnapshot(real, demoMode) : real, [demoMode, real]);
   const now = useMemo(() => data.homeRefreshAt ?? new Date(), [data.homeRefreshAt]);
   async function changeSchoolReminders(enabled: boolean) {
     const previousMessage = learning.getSnapshot().message;
@@ -177,9 +178,9 @@ function useLearningValue() {
   }
 
   const todos = useMemo(() => data.todos.map(item => todoView(item, now)), [data.todos, now]);
-  function switchDemo(enabled: boolean) {
+  function setDemo(mode: DemoMode) {
     setSelectedWeek(null);
-    setDemo(enabled);
+    setDemoMode(mode);
   }
   const actions = demo ? {
     demo: true as const, submitNumber: null, submitQr: null, submitLocation: null, attendanceDismissed: readOnly,
@@ -194,7 +195,7 @@ function useLearningValue() {
     refreshing: syncFeedback.refreshing, syncResult: data.message ? 'error' as const : syncFeedback.result,
     historyRefreshing: data.historyRefreshing || historyFeedback.refreshing, historySyncResult: historyFeedback.result,
   };
-  return { data, setDemo: switchDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,
+  return { data, demoMode, setDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,
     schoolRemindersAvailable,
     simulation: activeSimulation, startSimulation, endSimulation };
 }

@@ -150,7 +150,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       'react-native': { Text: 'Text', View: 'View', Switch: 'Switch', TextInput: 'TextInput', useWindowDimensions: () => ({ width: 400 }) },
       '@/learning-context': { useLearning: () => context }, '@/learning-model': data, '@/learning': { todayAttendanceStatuses },
       '@/style-options': styleOptions, '@/schedule': schedule,
-      '@/haptics': { withLightFeedback: action => action }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' },
+      '@/haptics': { lightFeedback: () => pulses++, withLightFeedback: action => action }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' },
       '@/test-reminders': {}, '@/system-toast': systemToast, '@/today-course-card': { TodayCourseCard: 'TodayCourseCard' },
       '@/ui': new Proxy({ s: {}, c: {}, settingSwitchColors: {} }, { get: (target, key) => target[key] ?? key }),
     };
@@ -888,13 +888,18 @@ test('installed native-stack dismissal consumes school receipts for each method 
   }
 });
 
+function switchDemo(app, label) {
+  const { labels, onChange } = app.page('../app/lab.tsx')(node => node.props?.labels?.includes('空数据')).props;
+  onChange(labels.indexOf(label));
+  app.rerender();
+}
+
 test('T39 demo number sheet accepts input without queries, submissions or receipts, then reopens unchanged', async () => {
   const { app, answers, learning } = await realScreen();
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true, attendanceCodeQuery: true });
   app.rerender();
   const before = learning.getSnapshot();
-  app.page('../app/lab.tsx')(node => node.props?.title === '演示数据').props.trailing.props.onValueChange(true);
-  app.rerender();
+  switchDemo(app, '示例数据');
   const open = () => {
     app.page('../app/(tabs)/index.tsx')(node => node.props?.label === '计算机网络，数字签到，去签到').props.onPress();
     app.rerender();
@@ -919,16 +924,12 @@ test('T39 demo blocks direct access to private and writable routes and preserves
   const { app } = await realScreen();
   await app.context.setSettings({ developerModeUnlocked: true, developerMode: true });
   app.rerender();
-  const toggle = enabled => {
-    app.page('../app/lab.tsx')(node => node.props?.title === '演示数据').props.trailing.props.onValueChange(enabled);
-    app.rerender();
-  };
-  toggle(true);
+  switchDemo(app, '示例数据');
   for (const route of ['settings', 'accounts', 'login', 'runtime-logs', 'homework-limit', 'simulation-settings', 'exam-reminder-settings', 'version-update', ...Object.keys(styleOptions.styleSheets)]) {
     assert.ok(app.blocked(route), route);
   }
   for (const route of ['attendance', 'about', 'lab', 'history', 'exams', 'todo']) assert.ok(!app.blocked(route), route);
-  toggle(false);
+  switchDemo(app, '关闭');
   assert.ok(!app.blocked('settings'));
   assert.ok(!app.blocked('login'));
 });

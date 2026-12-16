@@ -57,15 +57,22 @@ const exams = { term: '2026-2027-1', rows: courses.slice(0, 2).map(({ id, name }
   return { id: String(id), course: name, date, time: '09:00-11:00', room: rows[index].JASMC, startAt: Date.parse(date + 'T09:00:00+08:00') };
 }) };
 
-export function demoSnapshot(real: LearningSnapshot): LearningSnapshot {
+export type DemoMode = 'sample' | 'empty' | null;
+
+const samples = {
+  sample: { courses, schedule, todos, exams, history,
+    rollcalls: [{ id: 'demo-number', courseId: String(courses[1].id), method: 'number', time: now.toISOString() }] },
+  empty: { courses: [], schedule: { ...schedule, rows: [] }, todos: [], exams: { ...exams, rows: [] }, history: [], rollcalls: [] },
+} satisfies Record<NonNullable<DemoMode>, Pick<LearningSnapshot, 'courses' | 'schedule' | 'todos' | 'exams' | 'history' | 'rollcalls'>>;
+
+export function demoSnapshot(real: LearningSnapshot, mode: NonNullable<DemoMode>): LearningSnapshot {
   return {
     ...settingsFrom(real), account, accounts: [account], ready: true, authenticated: true,
     loggingIn: false, loginProgress: null, metadataRestoreFailed: false, reminderCleanupFailed: false,
     refreshing: false, message: null, homeRefreshAt: now,
-    examRefreshing: false, examMessage: null, exams,
-    historyRefreshing: false, historyMessage: null, history, historyAt: at,
-    term, courses, coursesAt: at, schedule, scheduleAt: at,
-    todos, todosAt: at, rollcalls: [{ id: 'demo-number', courseId: String(courses[1].id), method: 'number', time: now.toISOString() }],
-    rollcallsAt: at, attendance: {}, pendingAttendance: {},
+    ...samples[mode], examRefreshing: false, examMessage: null,
+    historyRefreshing: false, historyMessage: null, historyAt: at,
+    term, coursesAt: at, scheduleAt: at, todosAt: at, rollcallsAt: at,
+    attendance: {}, pendingAttendance: {},
   };
 }

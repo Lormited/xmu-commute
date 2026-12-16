@@ -1419,7 +1419,7 @@ test('T39 foreground after permission recovery schedules the real exam and class
   f.api.getPermissionsAsync = async () => ({ granted });
   assert.equal(await f.context.setSettings({ examReminders: true, examOffsets: [60] }), false);
   assert.equal(await f.context.setSettings({ classReminders: true, classReminderMinutes: 10 }), false);
-  f.context.setDemo(true);
+  f.context.setDemo('sample');
   const context = f.render();
   await flush();
   assert.equal(context.demo, true);

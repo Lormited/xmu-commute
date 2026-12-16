@@ -3231,7 +3231,7 @@ test('release debug settings expose appearance, reminder tests and local attenda
   const lab = app.lab();
   const labRows = React.Children.toArray(lab.props.children);
   assert.equal(labRows[0].props.children, '外观');
-  assert.equal(labRows[2].props.children, '诊断');
+  assert.ok(labRows.some(node => node.props.children === '诊断'));
   for (const title of ['账号卡片', '课程样式', '作业样式', '冲突课程样式', '签到码查询']) assert.ok(app.find(lab, props => props?.title === title));
   for (const [title, kind] of [['发起签到提醒', 'attendance'], ['发起考试提醒', 'exam'], ['发起课前提醒', 'class']]) {
     const action = app.find(app.lab(), props => props?.title === title);
@@ -3242,7 +3242,7 @@ test('release debug settings expose appearance, reminder tests and local attenda
   }
   assert.deepEqual(sent, ['attendance', 'exam', 'class']);
   assert.equal(app.learningPage().props.headerAction, undefined);
-  assert.ok(app.find(labRows[3], (_props, node) => node.type === 'VersionUpdateDebugRow'));
+  assert.ok(app.find(lab, (_props, node) => node.type === 'VersionUpdateDebugRow'));
   assert.equal(app.find(lab, props => props?.accessibilityLabel === '模拟签到码'), undefined);
   const simulation = app.find(lab, props => props?.title === '发起模拟签到');
   simulation.props.onPress();
@@ -3818,11 +3818,12 @@ test('real reminder settings report failed scheduling and retry the saved prefer
   assert.equal(f.learning.getSnapshot().classReminderMinutes, 25);
 });
 
-function switchDemo(app, enabled) {
-  const toggle = app.find(app.lab(), props => props?.title === '演示数据')?.props.trailing;
-  assert.ok(toggle, '调试设置提供演示数据开关');
-  assert.equal(toggle.props.value, !enabled);
-  toggle.props.onValueChange(enabled);
+function switchDemo(app, label) {
+  const picker = app.find(app.lab(), props => props?.labels?.includes('空数据'));
+  assert.deepEqual(Array.from(picker.props.labels), ['关闭', '示例数据', '空数据']);
+  const index = picker.props.labels.indexOf(label);
+  assert.notEqual(picker.props.index, index);
+  picker.props.onChange(index);
   assert.deepEqual(app.navigations.at(-1), ['dismissTo', '/']);
   return app.render();
 }
@@ -3847,7 +3848,7 @@ test('T38/T39 demo applies the saved Today homework limit and keeps the full Lea
     assert.equal(envelope(f).settings.homeworkLimit, limit);
     const saved = new Map(f.files);
 
-    switchDemo(app, true);
+    switchDemo(app, '示例数据');
     const today = app.today();
     const preview = homework(today);
     assert.equal(preview.length, count, label);
@@ -3866,7 +3867,7 @@ test('T38/T39 demo applies the saved Today homework limit and keeps the full Lea
       assert.deepEqual(preview, fullList.slice(0, count));
     }
 
-    switchDemo(app, false);
+    switchDemo(app, '关闭');
     assert.deepEqual(homework(app.today()).map(item => item.title), [todo.title]);
     assert.equal(slider().accessibilityValue.text, label);
     assert.deepEqual(f.files, saved);
@@ -3880,7 +3881,7 @@ test('T39 logged-out demo opens Today, uses saved appearance and closes without 
   const app = pages(f);
   app.render();
   const todayLogin = () => app.find(app.today(), props => props?.action === '学校统一登录');
-  const demo = switchDemo(app, true);
+  const demo = switchDemo(app, '示例数据');
   assert.equal(todayLogin(), undefined);
   assert.equal(await demo.login(credentials), false);
   assert.ok(app.find(app.profile(), props => props?.children === '林知夏'));
@@ -3888,7 +3889,7 @@ test('T39 logged-out demo opens Today, uses saved appearance and closes without 
   assert.equal(demo.data.accountCardStyle, 'original');
   assert.equal(demo.data.showWeekends, true);
   assert.equal(pages(f).render().data.account, null);
-  assert.equal(switchDemo(app, false).data.account, null);
+  assert.equal(switchDemo(app, '关闭').data.account, null);
   todayLogin().props.onPress();
   assert.deepEqual(app.navigations.at(-1), ['push', '/login']);
   assert.deepEqual(f.calls, []);
@@ -3899,9 +3900,47 @@ async function openDemo(f = fixture()) {
   await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true });
   const app = pages(f);
   app.render();
-  switchDemo(app, true);
+  switchDemo(app, '示例数据');
   return app;
 }
+
+test('empty demo shows loaded empty pages, switches to sample data, and restores the real account', async () => {
+  const f = await boundFixture();
+  const app = await openDemo(f);
+  const saved = new Map(f.files);
+  const sample = app.render();
+  const empty = switchDemo(app, '空数据');
+  assert.equal(empty.data.account.lntId, sample.data.account.lntId);
+  assert.equal(empty.todayDate, sample.todayDate);
+  assert.equal(app.schedulePage().props.title, '第 15 周');
+  assert.ok(sample.timetable.sessionsForWeek(sample.week).length > 0);
+  assert.deepEqual(Array.from(empty.timetable.sessionsForWeek(empty.week)), []);
+  const emptyTitle = (tree, title) => app.find(tree, props => props?.title === title);
+  const resource = (tree, name) => app.find(tree, props => props?.resource === name && props?.emptyTitle);
+  const today = app.today();
+  assert.ok(emptyTitle(today, '今天没有课程'));
+  assert.equal(app.attendanceEntry('计算机网络'), undefined);
+  const todayTodos = resource(today, 'lnt');
+  assert.equal(todayTodos.type(todayTodos.props).props.title, '暂无作业');
+  const pager = app.find(app.learningPage(), props => props?.max === 1);
+  for (const [index, title] of [[0, '暂无作业'], [1, '暂无课程']]) {
+    const page = pager.props.children(index);
+    assert.equal(page.type(page.props).props.title, title);
+  }
+  assert.ok(emptyTitle(app.historyContents(0), '暂无签到记录'));
+  assert.ok(emptyTitle(app.examsPage(), '暂无已排考试'));
+  app.refreshButton().props.onPress();
+  app.historyPage();
+  app.focusHistory();
+  await app.find(app.examsPage(), props => props?.label === '刷新考试安排').props.onPress();
+  assert.equal(await empty.setSettings({ homeworkLimit: 'all' }), false);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.files, saved);
+  assert.equal(switchDemo(app, '示例数据').todos.length, 12);
+  const real = switchDemo(app, '关闭');
+  assert.equal(real.data.account.lntId, recoveryAccount.lntId);
+  assert.equal(real.todos[0].title, todo.title);
+});
 
 test('T39 fixed school day agrees across Today, schedule, courses, history and exams', async () => {
   const app = await openDemo();
@@ -3950,7 +3989,7 @@ test('T39 demo refreshes and history focus leave the original session and cache 
   await tick();
   assert.equal(f.calls.length, 0);
   assert.deepEqual(f.files, saved);
-  const real = switchDemo(app, false);
+  const real = switchDemo(app, '关闭');
   assert.equal(real.data.account.studentNumber, recoveryAccount.studentNumber);
   assert.equal(real.data.authenticated, true);
   assert.equal(real.todos[0].title, todo.title);
@@ -3977,7 +4016,7 @@ test('T39 profile prevents changes and private log access while keeping the exit
   assert.equal(await demo.setSettings({ showWeekends: true }), false);
   assert.equal(await demo.logout([recoveryAccount.lntId]), false);
   assert.deepEqual(f.files, saved);
-  assert.equal(switchDemo(app, false).data.account.lntId, recoveryAccount.lntId);
+  assert.equal(switchDemo(app, '关闭').data.account.lntId, recoveryAccount.lntId);
 });
 
 test('T39 foreground keeps demo day and replans local reminders without checking school attendance', async () => {
@@ -3992,7 +4031,7 @@ test('T39 foreground keeps demo day and replans local reminders without checking
   app.render(); app.runStartupEffects(); await tick();
   const before = syncs;
   const calls = f.calls.length;
-  switchDemo(app, true);
+  switchDemo(app, '示例数据');
   app.runStartupEffects();
   assert.equal(app.todoClock.listeners.size, 1);
   app.schedulePage();
@@ -4007,7 +4046,7 @@ test('T39 foreground keeps demo day and replans local reminders without checking
   assert.equal(f.calls.length, calls);
   assert.equal(app.schedulePage().props.title, '第 15 周');
   assert.ok(app.find(app.today(), props => props?.todo?.deadline === '今天 23:59'));
-  switchDemo(app, false);
+  switchDemo(app, '关闭');
   app.runStartupEffects();
   app.todoClock.emit('active');
   assert.equal(reads, 1);

@@ -2,15 +2,22 @@ import { useState } from 'react';
 import { Switch, Text } from 'react-native';
 import { router } from 'expo-router';
 import { useLearning } from '@/learning-context';
-import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
-import { withLightFeedback } from '@/haptics';
+import { Button, DetailScreen, Note, RowGroup, Segments, SettingRow, settingSwitchColors, s } from '@/ui';
+import { lightFeedback, withLightFeedback } from '@/haptics';
 import { styleSheets } from '@/style-options';
 import { sendTestReminder, type TestReminder } from '@/test-reminders';
 import { VersionUpdateDebugRow } from '@/version-update-view';
 import { showSystemToast } from '@/system-toast';
 
+const demoOptions = [
+  { label: '关闭', mode: null },
+  { label: '示例数据', mode: 'sample' },
+  { label: '空数据', mode: 'empty' },
+] as const;
+const demoLabels = demoOptions.map(option => option.label);
+
 export default function Lab() {
-  const { data, demo, setDemo, simulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
+  const { data, demo, demoMode, setDemo, simulation, endSimulation, setSettings, schoolRemindersAvailable } = useLearning();
   const [testing, setTesting] = useState(false);
   async function testReminder(kind: TestReminder) {
     if (testing || !schoolRemindersAvailable) return;
@@ -24,9 +31,18 @@ export default function Lab() {
     }
   }
   if (!data.developerMode) return <DetailScreen title="调试设置"><Note>请先在关于页开启开发者模式。</Note></DetailScreen>;
-  const demoRow = <SettingRow icon="images-outline" title="演示数据" trailing={<Switch accessibilityLabel="演示数据" value={demo}
-    onValueChange={withLightFeedback((enabled: boolean) => { setDemo(enabled); router.dismissTo('/'); })} {...settingSwitchColors} />} />;
-  if (demo) return <DetailScreen title="调试设置"><RowGroup>{demoRow}</RowGroup></DetailScreen>;
+  const demoSettings = <>
+    <Text accessibilityRole="header" style={s.sectionTitle}>演示数据</Text>
+    <Segments labels={demoLabels} index={demoOptions.findIndex(option => option.mode === demoMode)}
+      onChange={index => {
+        const { mode } = demoOptions[index];
+        if (mode === demoMode) return;
+        lightFeedback();
+        setDemo(mode);
+        router.dismissTo('/');
+      }} />
+  </>;
+  if (demo) return <DetailScreen title="调试设置">{demoSettings}</DetailScreen>;
   return <DetailScreen title="调试设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>外观</Text>
     <RowGroup>
@@ -34,9 +50,9 @@ export default function Lab() {
         <SettingRow key={route} haptic icon={sheet.icon} title={sheet.title} value={sheet.currentLabel(data)}
           last={index === sheets.length - 1} onPress={() => router.push(`/${route}`)} />)}
     </RowGroup>
+    {demoSettings}
     <Text accessibilityRole="header" style={s.sectionTitle}>诊断</Text>
     <RowGroup>
-      {demoRow}
       <SettingRow icon="search-outline" title="签到码查询" trailing={<Switch accessibilityLabel="签到码查询" value={data.attendanceCodeQuery}
         onValueChange={withLightFeedback((enabled: boolean) => { void setSettings({ attendanceCodeQuery: enabled }); })} {...settingSwitchColors} />} />
       <VersionUpdateDebugRow />
