@@ -180,7 +180,6 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       if (name === 'expo-router') return { Stack, useNavigationContainerRef: () => ({ getRootState: () => stackState }) };
       if (name === '@/learning-context') return { useLearning: () => context ?? { reducedMotion: false } };
       if (name === '@/style-options') return styleOptions;
-      if (name === '@/school-browser-view') return { SchoolBrowserHost: () => null };
       if (name === '@/notification-bridge') return { NotificationBridge: () => null };
       if (name === '@/version-update-view') return { VersionUpdateProvider: ({ children }) => children };
       if (name === 'expo-font' || name === 'expo-status-bar' || name === '@expo/vector-icons' || name === 'react-native-safe-area-context' || name === 'react-native-gesture-handler') return {};
@@ -368,15 +367,27 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
     { rollcall_id: 81, course_id: 301, course_title: '学校返回的活动名称', rollcall_time: '2026-12-09T08:30:00+08:00', is_number: method === 'number', is_radar: method === 'radar' },
     { rollcall_id: 82, course_id: 301, course_title: '同课另一个活动', is_number: true },
   ];
-  let settings = defaultSettings();
+  const account = { lntId: 42, studentNumber: '001234', name: '' };
+  const credentials = { username: account.studentNumber, password: 'fixture' };
+  const sessions = { lnt: { system: 'lnt' }, jw: { system: 'jw' } };
+  let settings = defaultSettings(), saved = null;
+  const load = async () => ({ learning: saved, account: saved?.account ?? null, accounts: saved ? [account] : [], selected: saved?.account ?? null, settings });
   const device = {
-    load: async () => ({ learning: null, account: null, accounts: [], selected: null, settings }), save: async () => {}, clear: async () => {},
+    load, discardLogin: load, save: async value => { saved = value; }, clear: async () => { saved = null; },
+    openSession: async (system, input) => {
+      assert.deepEqual(input, credentials);
+      return sessions[system];
+    },
+    bindSessions: async (input, opened) => {
+      assert.deepEqual(input, credentials);
+      assert.deepEqual(opened, sessions);
+      return { learning: null, account, accounts: [], settings };
+    },
     saveSettings: async patch => settings = { ...settings, ...patch },
-    authenticate: async () => ({ learning: null, account: { lntId: 42, studentNumber: '001234', name: '' }, accounts: [], settings: defaultSettings() }),
     read: async action => ({
       todos: { todo_list: [] }, rollcalls: { rollcalls: activities },
       lntTerms: { semesters: [{ id: 9, name: 'LNT 当前学期', is_active: true }] },
-      jwTerms: { datas: { kfdxnxqcx: { rows: [{ DM: '20261', MC: '当前学期' }] } } },
+      jwTerms: { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '当前学期' }] } } },
       jwWeek: { success: true, currentZc: '8', zcList: [{ ZC: '8' }] }, courses: { courses: [] },
       jwSchedule: { success: true, pkjgList: [] },
     })[action],
@@ -385,7 +396,8 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
     submitQr: async (id, data) => { answers.push({ id, data }); return reply(); },
   };
   const learning = createLearning(device);
-  assert.equal(await learning.login(), true);
+  assert.equal(await learning.login(credentials), true);
+  assert.equal(saved?.account.lntId, account.lntId);
   const app = screen(learning, { id: selectedId, ...(demoMode ? { demo: '1' } : {}) }, { location });
   await app.flush();
   return { app, learning, answers, device };
@@ -595,14 +607,19 @@ test('closing an unavailable activity preserves an underlying school receipt', a
 
 test('real network errors show an uncertain result; explicit re-entry and manual success closing share native dismissal', async () => {
   let attempt = 0;
-  const { app, answers } = await realScreen(async () => {
-    if (++attempt === 1) throw Error('NETWORK');
+  const { app, answers, learning } = await realScreen(async () => {
+    if (++attempt === 1) throw Object.assign(Error('private transport error'), { code: 'NETWORK', system: 'lnt' });
     return { result: 'success', message: '学校确认签到成功' };
   });
   app.enter('0206'); await app.flush();
-  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '未收到有效回执，提交结果未知，请核实本人记录'));
+  const feedback = app.find(node => node.type === 'Text' && node.props.accessibilityRole === 'alert');
+  assert.match(feedback?.props.children, /网络连接失败/);
+  assert.match(feedback.props.children, /提交结果未知，请核实本人记录/);
+  app.advance(1000); await app.flush();
+  assert.equal(app.backRequests, 0);
   assert.equal(answers.length, 1, 'an uncertain write is not retried automatically');
-  assert.equal(app.state.rollcalls.length, 2);
+  assert.deepEqual(learning.getSnapshot().pendingAttendance, {});
+  assert.deepEqual(app.state.rollcalls.map(item => item.id), ['81', '82']);
   app.find(node => node.props?.label === '重新签到').props.onPress(); app.rerender();
   assert.equal(app.find(node => node.type === 'TextInput').props.value, '');
   app.enter('0000'); await app.flush();
@@ -631,11 +648,20 @@ test('real ended and expired-session feedback use the same sheet without pretend
   assert.ok(ended.app.find(node => node.type === 'Text' && node.props.children === '学校提示：活动已结束'));
   ended.app.advance(1000); ended.app.dismiss(); ended.app.transitionEnd(true);
   assert.deepEqual(ended.app.state.rollcalls.map(item => item.id), ['82']);
-  const expired = await realScreen(async () => { throw Object.assign(Error('private'), { code: 'AUTH_REQUIRED' }); });
+  const expired = await realScreen(async () => { throw Object.assign(Error('private'), { code: 'AUTH_REQUIRED', system: 'lnt' }); });
+  const account = expired.learning.getSnapshot().account;
   expired.app.enter('0206'); await expired.app.flush();
-  assert.ok(expired.app.find(node => node.type === 'SchoolLoginNotice'));
-  assert.equal(expired.app.find(node => node.props?.label === '重新签到'), undefined);
-  assert.ok(expired.app.find(node => node.props?.label === '返回'));
+  const feedback = expired.app.find(node => node.type === 'Text' && node.props.accessibilityRole === 'alert');
+  assert.match(feedback?.props.children, /畅课登录失效/);
+  assert.ok(expired.app.find(node => node.props?.label === '重新签到'));
+  expired.app.advance(1000); await expired.app.flush();
+  assert.equal(expired.app.backRequests, 0);
+  assert.deepEqual(expired.answers, [{ id: '81', code: '0206' }]);
+  const snapshot = expired.learning.getSnapshot();
+  assert.equal(snapshot.authenticated, true);
+  assert.strictEqual(snapshot.account, account);
+  assert.deepEqual(snapshot.pendingAttendance, {});
+  assert.deepEqual(snapshot.rollcalls.map(item => item.id), ['81', '82']);
 });
 
 test('invalid activity routes cannot run the demo submit path', async () => {

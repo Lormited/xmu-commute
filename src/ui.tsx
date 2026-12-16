@@ -33,8 +33,8 @@ export function Glass({ children, style }: { children: ReactNode; style?: StyleP
 export function Background() {
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#fff', overflow: 'hidden' }]}><LinearGradient colors={['#dfd5e9', '#ecd8e3', '#f8f1f4', '#fff']} locations={[0, 0.35, 0.72, 1]} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 660 }} /></View>;
 }
-export function Screen({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24, allowRefresh = true }: {
-  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number; allowRefresh?: boolean;
+export function Screen({ children, tab = false, resource, title, back = false, headerAction, titleProps, scroll = true, headerGap = 24, allowRefresh = true, showStatus = true }: {
+  children: ReactNode; tab?: boolean; resource?: Resource; title: string; back?: boolean; headerAction?: ReactNode; titleProps?: TextProps; scroll?: boolean; headerGap?: number; allowRefresh?: boolean; showStatus?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const learning = useLearning();
@@ -43,7 +43,7 @@ export function Screen({ children, tab = false, resource, title, back = false, h
   const refresh = history ? learning.refreshHistory : learning.refresh;
   const refreshing = history ? learning.historyRefreshing : learning.refreshing;
   const message = history ? data.historyMessage : data.message;
-  const syncResult = history ? (message ? 'offline' : learning.historySyncResult) : learning.syncResult;
+  const syncResult = history ? (message ? 'error' : learning.historySyncResult) : learning.syncResult;
   const enabled = allowRefresh && Boolean(tab || resource) && !!data.account;
   const signingIn = data.loggingIn;
   const loginRequired = !!data.account && !data.authenticated && !signingIn;
@@ -73,13 +73,13 @@ export function Screen({ children, tab = false, resource, title, back = false, h
     <View style={[s.between, { marginHorizontal: back ? 18 : 24, marginTop: Math.max(insets.top, 12), marginBottom: headerGap, minHeight: 48, gap: 8 }]}>
       <View style={[s.inline, { flex: 1, gap: 8 }]}>{back && <Tap label="返回" onPress={goBack} style={s.iconButton}><Icon name="chevron-back" size={22} /></Tap>}<Text accessibilityRole="header" {...titleProps} style={[s.headerTitle, { flexShrink: 1 }]}>{title}</Text></View>
       {headerAction}
-      {enabled && !loginRequired && <Tap label={history ? (refreshing ? '正在刷新历史签到' : '刷新历史签到') : refreshing ? '正在同步所有学习数据' : syncResult === 'success' ? '同步成功，再次同步' : syncResult === 'offline' ? '无网络，保留现有数据，重新同步' : '同步所有学习数据'} accessibilityState={{ busy: refreshing }} disabled={signingIn} onPress={refresh} style={[s.iconButton, { backgroundColor: 'transparent' }]}>
+      {enabled && !loginRequired && <Tap label={history ? (refreshing ? '正在刷新历史签到' : '刷新历史签到') : refreshing ? '正在同步所有学习数据' : syncResult === 'success' ? '同步成功，再次同步' : syncResult === 'error' ? '同步失败，重新同步' : '同步所有学习数据'} accessibilityState={{ busy: refreshing }} disabled={signingIn} onPress={refresh} style={[s.iconButton, { backgroundColor: 'transparent' }]}>
         <Animated.View style={iconStyle}><Icon name="sync-outline" size={23} /></Animated.View>
-        <Animated.View style={resultStyle}>{displayResult === 'offline' ? <Icon name="cloud-offline-outline" size={23} color={c.amber} /> : <DrawnCheck active={displayResult === 'success'} size={25} />}</Animated.View>
+        <Animated.View style={resultStyle}>{displayResult === 'error' ? <Icon name="alert-circle-outline" size={23} color={c.amber} /> : <DrawnCheck active={displayResult === 'success'} size={25} />}</Animated.View>
       </Tap>}
     </View>
-    {loginRequired ? <View style={{ marginHorizontal: 24, marginBottom: 12 }}><SchoolLoginNotice /></View>
-      : <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || message ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'offline' ? '无网络，保留现有数据' : ''}</Text>}
+    {showStatus && (loginRequired ? <View style={{ marginHorizontal: 24, marginBottom: 12 }}><SchoolLoginNotice /></View>
+      : <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || message ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'error' ? '同步失败，已保留现有数据' : ''}</Text>)}
     <PageScrollContext.Provider value={{ tab, enabled: enabled && data.authenticated && !signingIn, pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
@@ -118,20 +118,20 @@ export function Note({ children, tone = 'neutral', action, onPress }: { children
   return <View style={[s.note, { backgroundColor: tone === 'warning' ? '#faf3e8' : tone === 'success' ? '#edf4ef' : '#f5eff8' }]}><View style={[s.inline, { alignItems: 'flex-start', gap: 9 }]}><Icon name={tone === 'success' ? 'checkmark-circle-outline' : 'information-circle-outline'} color={color} size={18} /><Text selectable style={{ flex: 1, fontSize: 13, lineHeight: 21, color: c.secondary }}>{children}</Text></View>{action && onPress && <Tap onPress={onPress} label={action} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 27 }}><Text style={s.actionText}>{action} →</Text></Tap>}</View>;
 }
 export function SchoolLoginNotice() {
-  const { data, login } = useLearning();
-  const message = '学校登录失效，请重新登录';
+  const { data } = useLearning();
+  const message = data.message ?? '学校登录失效，请退出账号后新增账号';
   const cached = [data.todosAt, data.coursesAt, data.scheduleAt, data.historyAt, data.rollcallsAt, data.exams].some(value => value !== null);
-  return <Note tone="warning" action="学校统一登录" onPress={login}>{message}。{cached ? '已保留本机缓存' : '暂无本机缓存'}{data.message && data.message !== message ? `。${data.message}` : ''}</Note>;
+  return <Note tone="warning" action="退出账号" onPress={() => router.push({ pathname: '/accounts', params: { mode: 'logout' } })}>{message}。{cached ? '已保留本机缓存' : '暂无本机缓存'}</Note>;
 }
 export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
-  const { data, login } = useLearning();
-  if (!data.account) return <StateCard icon="lock-closed-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={async () => { const ok = await login(); if (ok) router.dismissTo('/'); return ok; }} />;
+  const { data } = useLearning();
+  if (!data.account) return <StateCard icon="lock-closed-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={() => router.push('/login')} />;
   const [count, fetchedAt] = resource === 'jw' ? [data.schedule?.rows.length, data.scheduleAt]
     : resource === 'courses' ? [data.courses.length, data.coursesAt]
     : resource === 'history' ? [data.history.length, data.historyAt]
     : [data.todos.length, data.todosAt];
   if (!count && resource === 'history' && data.historyRefreshing) return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 18 }}><View style={s.inline}><ActivityIndicator color={c.accent} /><Text accessibilityLiveRegion="polite" style={s.body}>正在加载</Text></View>{[1, 0.75, 0.45].map((size, i) => <View key={i} style={{ height: 14, width: (size * 100 + '%') as '100%', borderRadius: 7, backgroundColor: '#e9e1ed' }} />)}</Glass>;
-  if (fetchedAt === null) return <StateCard icon="file-tray-outline" title="尚未获取数据" description="请刷新或重新登录后查看。" />;
+  if (fetchedAt === null) return <StateCard icon="file-tray-outline" title="尚未获取数据" description="请刷新后查看。" />;
   if (!count && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
   return <>{children}</>;
 }

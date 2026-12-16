@@ -77,12 +77,12 @@ test('daily schedule requests reuse the calendar anchor until the calculated wee
   const account = { lntId: 42, studentNumber: '001234', name: '测试同学' };
   const calls = [], device = { read: async (action, params, owner) => {
     calls.push([action, params, owner]);
-    return action === 'jwTerms' ? { datas: { kfdxnxqcx: { rows: [{ DM: '20261', MC: term.name }] } } }
+    return action === 'jwTerms' ? { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: term.name, XNXQYWMC: 'Fall' }] } } }
       : action === 'jwWeek' ? { success: true, currentZc: 8, zcList: term.weeks.map(ZC => ({ ZC })) }
       : { success: true, pkjgList: [] };
   } };
   const cached = { ...term, weekAt: at, rows: [] };
-  const next = await scheduleModule.readSchedule(device, account, () => at + 604800000, cached);
+  const next = await scheduleModule.readSchedule(device, account, await scheduleModule.readAcademicCalendar(device, account, () => at + 604800000, cached));
   assert.deepEqual(calls, [['jwSchedule', { jwTermCode: '20261' }, account]]);
   assert.equal(next.weekAt, at);
   assert.equal(next.currentWeek, 8);
@@ -90,7 +90,7 @@ test('daily schedule requests reuse the calendar anchor until the calculated wee
   assert.deepEqual(next.weeks, term.weeks, 'empty arrangements retain teaching weeks without lessons');
   for (const calendar of [null, { ...cached, weekAt: at - 20 * 604800000 }]) {
     calls.length = 0;
-    const refreshed = await scheduleModule.readSchedule(device, account, () => at, calendar);
+    const refreshed = await scheduleModule.readSchedule(device, account, await scheduleModule.readAcademicCalendar(device, account, () => at, calendar));
     assert.deepEqual(calls, [['jwTerms', undefined, account], ['jwWeek', { jwTermCode: '20261' }, account], ['jwSchedule', { jwTermCode: '20261' }, account]]);
     assert.equal(refreshed.weekAt, at);
   }

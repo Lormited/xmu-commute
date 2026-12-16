@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AccessibilityInfo, AppState } from 'react-native';
 import { historyDate, type AttendanceResult, type Method } from './learning-model';
-import { todoView, type GlobalSettings } from './learning';
+import { todoView, type Credentials, type GlobalSettings } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
 import { demoSnapshot } from './demo';
 import { schoolScheduleView } from './schedule';
@@ -9,7 +9,7 @@ import { schoolScheduleView } from './schedule';
 type SimulationOptions = { method: Method; outcome: AttendanceResult; code: string };
 type Simulation = SimulationOptions & { id: string; owner: number | null };
 const Context = createContext<ReturnType<typeof useLearningValue> | null>(null);
-type SyncFeedback = { refreshing: boolean; result: 'success' | 'offline' | null };
+type SyncFeedback = { refreshing: boolean; result: 'success' | 'error' | null };
 const idleFeedback: SyncFeedback = { refreshing: false, result: null };
 const readOnly = async () => false;
 const pendingFeedback: SyncFeedback = { refreshing: true, result: null };
@@ -18,7 +18,7 @@ function useSyncFeedback(refreshing?: boolean, message?: string | null) {
   const [previous, setFeedback] = useState(idleFeedback);
   let feedback = previous;
   if (refreshing !== undefined && refreshing !== previous.refreshing) {
-    feedback = refreshing ? pendingFeedback : { refreshing: false, result: message ? 'offline' : 'success' };
+    feedback = refreshing ? pendingFeedback : { refreshing: false, result: message ? 'error' : 'success' };
     setFeedback(feedback);
   }
   useEffect(() => {
@@ -136,9 +136,9 @@ function useLearningValue() {
     });
   }, [learning, setHistoryFeedback]);
 
-  function login() {
+  function login(credentials: Credentials) {
     clearHistoryResult();
-    return learning.login();
+    return learning.login(credentials);
   }
   function logout(ids?: number[]) {
     setSyncFeedback(idleFeedback);
@@ -167,7 +167,7 @@ function useLearningValue() {
     demo: false as const, submitNumber: learning.submitNumber, submitQr: learning.submitQr, submitLocation: learning.submitLocation, attendanceDismissed: learning.attendanceDismissed,
     login, logout, selectAccount, changeSchoolReminders, changeExamReminders, setSettings,
     refresh: learning.refresh, refreshHistory, refreshExams: learning.refreshExams,
-    refreshing: syncFeedback.refreshing, syncResult: data.message ? 'offline' as const : syncFeedback.result,
+    refreshing: syncFeedback.refreshing, syncResult: data.message ? 'error' as const : syncFeedback.result,
     historyRefreshing: data.historyRefreshing || historyFeedback.refreshing, historySyncResult: historyFeedback.result,
   };
   return { data, setDemo: switchDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,

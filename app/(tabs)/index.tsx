@@ -9,7 +9,7 @@ import { TodayCourseCard, todayCardHeight } from '@/today-course-card';
 import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
 
 export default function Today() {
-  const { data, simulation, todayDate, todos: list, login, timetable } = useLearning();
+  const { data, simulation, todayDate, todos: list, timetable } = useLearning();
   const { width } = useWindowDimensions();
   const [carouselWidth, setCarouselWidth] = useState(width);
   const carousel = useRef<ScrollViewInstance>(null);
@@ -47,7 +47,7 @@ export default function Today() {
   </View>;
   if (!data.account) return <Screen tab title={title}>
     {attendanceCards}
-    <StateCard icon="school-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={login} />
+    <StateCard icon="school-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={() => router.push('/login')} />
   </Screen>;
   const preview = data.homeworkLimit === 'all' ? list : list.slice(0, data.homeworkLimit);
   return <Screen tab resource="jw" title={title}>

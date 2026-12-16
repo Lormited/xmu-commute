@@ -265,6 +265,8 @@ export function runSchoolReminderJob(token: string): Promise<void> {
           }
         } catch (error) {
           void logRuntime('background-job-work', 'failed', error);
+          const code = (error as { code?: string })?.code;
+          if (code === 'AUTH_REQUIRED' || code === 'AUTH_FAILED') return null;
           delay *= 2;
         }
         if (valid()) await wait(Math.min(delay, window.end - Date.now()), signal);

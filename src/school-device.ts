@@ -3,10 +3,10 @@ import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
-import { CALLBACK, CAS_LOGIN, IDENTITY, LNT_HOME, createSchoolBrowser } from './school-browser';
-import { defaultSettings, settingsFrom, lntTermFrom, type GlobalSettings, type Account, type SchoolDevice } from './learning';
-import { captureSchoolCookies, schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
-import type { CookieJar } from 'tough-cookie';
+import { defaultSettings, settingsFrom, type GlobalSettings, type Account, type SchoolDevice, type Credentials, type SchoolSessions, type SchoolReadOperation } from './learning';
+import { schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
+import { extractSchoolLoginForm, encryptSchoolPassword, hasSchoolCredentialRejection } from './school-auth.ts';
+import { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
 import { isPosition, wgs84ToGcj02 } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
@@ -41,7 +41,9 @@ async function clearUnownedReminderData(accounts: Account[] = []) {
   if (failed) throw fail('CLEANUP_FAILED');
 }
 const requestTimeout = 30000;
-const academicProfileUrl = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/initXsxx.do?XH=';
+const CAS_LOGIN = 'https://ids.xmu.edu.cn/authserver/login';
+const JW_APP = 'https://jw.xmu.edu.cn/appShow?appId=4979568947762216';
+const LNT_HOME = 'https://lnt.xmu.edu.cn/';
 const endpoints = {
   profile: 'https://lnt.xmu.edu.cn/api/profile',
   todos: 'https://lnt.xmu.edu.cn/api/todos?no-intercept=true',
@@ -51,28 +53,32 @@ const endpoints = {
   jwTerms: 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do',
 };
 let generation = 0;
-let authenticating: ReturnType<SchoolDevice['authenticate']> | null = null;
 let clearing: Promise<void> | null = null;
 let mustClear = false;
-type BoundSession = { account: Account; jar: CookieJar; recovery?: Promise<void> };
+type System = keyof SchoolSessions;
+function systemError(system: System, error: unknown) {
+  const failure = error as { code?: string; message?: string; httpStatus?: number };
+  const code = failure?.code ?? (['INVALID_EXAM_TERM', 'INVALID_EXAMS', 'INVALID_LNT_TERM', 'UNTRUSTED_LINK'].includes(failure?.message ?? '')
+    ? failure.message! : 'INVALID_RESPONSE');
+  return Object.assign(fail(code, failure?.httpStatus), { system });
+}
+type BoundSession = SchoolSessions & { staged?: boolean; account: Account; credentials?: Credentials };
 type CachedLearning = { version: 1; account: Account };
-type CachedSession = { account: Account; cookies: unknown };
+type CachedSession = { account: Account; credentials?: Credentials; lnt?: unknown; jw?: unknown };
 type SchoolResponse = { url: string; httpStatus: number; contentType: string; text: string; bytes?: Uint8Array; location: string | null; headers: readonly (readonly [string, string])[] };
 const lntOrigin = new URL(LNT_HOME).origin;
-const renewalHosts = new Set(['lnt.xmu.edu.cn', 'ids.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'c-mobile.xmu.edu.cn']);
+const lntLogin = 'https://c-identity.xmu.edu.cn/auth/realms/xmu/protocol/cas/login';
+const renewalHosts = new Set(['lnt.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'ids.xmu.edu.cn']);
+const academicHosts = new Set(['ids.xmu.edu.cn', 'jw.xmu.edu.cn']);
 const redirects = new Set([301, 302, 303, 307, 308]);
 let active: BoundSession | null = null;
 let restored = false;
 let sessionFailure = 'AUTH_REQUIRED';
 let persistence = Promise.resolve();
-type Recovery = { abort(): void; signal: AbortSignal; drain: Promise<void>; result: Promise<void>; waiters: number; abandoned: boolean; committing: boolean };
-let recovering: Recovery | null = null;
+type Recovery = { abort(): void; signal: AbortSignal; drain: Promise<void>; result: Promise<void>; waiters: number; foreground: boolean; committing: boolean; settled: boolean; backgroundCancelled: boolean };
+const recovering = new Map<System, Recovery>();
 const requests = new Map<AbortController, Promise<unknown>>();
 const writes = new Set<Promise<unknown>>();
-export const schoolBrowser = createSchoolBrowser(() => {
-  generation++;
-  for (const controller of requests.keys()) controller.abort();
-});
 function check(version: number, signal?: AbortSignal) {
   if (generation !== version || mustClear || signal?.aborted) throw fail('CANCELLED');
 }
@@ -81,7 +87,7 @@ function assertLntAccount(expected: Account, actual: Account) {
 }
 function boundSession(version: number, account: Account) {
   check(version);
-  if (!active || authenticating) throw Object.assign(fail(sessionFailure), { needsLogin: true });
+  if (!active) throw fail(sessionFailure);
   if (!account) throw fail('AUTH_REQUIRED');
   assertLntAccount(account, active.account);
   return active;
@@ -135,40 +141,42 @@ function request(url: string, version: number, init: RequestInit, { jar, signal,
     error => logRuntime('school-request', error?.code === 'CANCELLED' ? 'cancelled' : 'failed', error, Date.now() - started));
   return task;
 }
-function isLoginRedirect(url: string, response: SchoolResponse) {
+function sessionExpired(response: SchoolResponse) {
+  if (response.httpStatus === 401) return true;
   if (!redirects.has(response.httpStatus) || !response.location) return false;
   try {
-    const target = schoolHttpUrl(new URL(response.location, url).href);
+    const target = schoolHttpUrl(new URL(response.location, response.url).href);
     const page = target.origin + target.pathname;
-    return page === CAS_LOGIN || page === IDENTITY + '/auth'
-      || target.origin === lntOrigin && (target.pathname === '/' || target.pathname === '/user/index');
+    return page === CAS_LOGIN || (new URL(response.url).origin === lntOrigin && page === lntLogin);
   } catch { return false; }
 }
-function schoolResult(url: string, response: SchoolResponse, write = false) {
+function schoolResult(response: SchoolResponse, write = false) {
   const { httpStatus } = response;
-  if (httpStatus === 401 || isLoginRedirect(url, response)) throw fail('AUTH_REQUIRED', httpStatus);
+  if (sessionExpired(response)) throw fail('AUTH_REQUIRED', httpStatus);
   if (httpStatus !== 200 && (!write || redirects.has(httpStatus))) throw fail('HTTP_ERROR', httpStatus);
   return response;
 }
+function cachedSession({ account, credentials, lnt, jw }: BoundSession): CachedSession {
+  return { account, credentials, lnt: lnt?.serializeSync(), jw: jw?.serializeSync() };
+}
 async function persistSession(session: BoundSession, version: number,
-  { signal, beforeCommit, login = false }: { signal?: AbortSignal; beforeCommit?: () => void; login?: boolean } = {}) {
+  { signal, beforeCommit, rotation }: {
+    signal?: AbortSignal; beforeCommit?: () => void; rotation: { system: System; jar: CookieJar };
+  }) {
+  if (session.staged) return;
   try {
     return await persistCache(cache => {
-      const { account, jar } = session;
-      const previous = cache.accounts.find(entry => entry.account.lntId === account.lntId);
-      const pending = !previous && cache.pending?.account.lntId === account.lntId ? cache.pending : undefined;
-      if (!login && !pending && (!previous || cache.selectedId !== account.lntId)) throw fail('AUTH_REQUIRED');
-      if (previous || pending) assertLntAccount((previous ?? pending)!.account, account);
-      else if (login) clearAccountReminderFiles(account.lntId);
-      const entry = { account, exams: previous?.exams, learning: previous?.learning ? { ...previous.learning, account } : null, session: { account, cookies: jar.serializeSync() } };
-      if (!previous) return { ...cache, pending: entry };
-      return { ...cache, pending: undefined, selectedId: account.lntId, accounts: [...cache.accounts.filter(item => item.account.lntId !== account.lntId), entry] };
+      const { account } = session;
+      const entry = selectedEntry(cache);
+      if (!entry?.session || cache.selectedId !== account.lntId) throw fail('AUTH_REQUIRED');
+      assertLntAccount(entry.account, account);
+      entry.session[rotation.system] = rotation.jar.serializeSync();
+      return cache;
     }, version, signal, beforeCommit);
   } catch (error) {
     check(version, signal);
-    if ((error as { code?: string } | null)?.code === 'AUTH_REQUIRED') throw error;
-    if (!login) { active = null; sessionFailure = 'COOKIE_STORAGE'; }
-    throw Object.assign(fail('COOKIE_STORAGE'), { needsLogin: !login });
+    if (['AUTH_REQUIRED', 'TIMEOUT'].includes((error as { code?: string })?.code ?? '')) throw error;
+    throw fail('COOKIE_STORAGE');
   }
 }
 function profileAccount(value: unknown): Account {
@@ -178,128 +186,148 @@ function profileAccount(value: unknown): Account {
 }
 async function verifyProfile(jar: CookieJar, version: number) {
   const url = endpoints.profile;
-  const response = schoolResult(url, await request(url, version, { headers: { Accept: 'application/json' } }, { jar }));
+  const response = schoolResult(await request(url, version, { headers: { Accept: 'application/json' } }, { jar }));
   const account = profileAccount(jsonResponse(response));
   setSchoolCookies(jar, url, response.headers);
   return account;
 }
-function recoverLnt(previous: BoundSession, version: number, expiredUrl: string, expiredResponse: SchoolResponse) {
-  const started = Date.now();
+function recover(system: System, session: BoundSession, version: number, url: string, expired?: SchoolResponse) {
   const controller = new AbortController();
   const { signal } = controller;
   let interrupt!: (error: Error) => void;
   const interrupted = new Promise<never>((_, reject) => { interrupt = reject; });
   const abort = (code = 'CANCELLED') => { interrupt(fail(code)); controller.abort(); };
   const deadline = Date.now() + requestTimeout;
-  const timer = setTimeout(() => abort('AUTH_REQUIRED'), requestTimeout);
+  const timer = setTimeout(() => abort('TIMEOUT'), requestTimeout);
   const drain = (async () => {
-    if (writes.size) await Promise.allSettled(writes);
+    if (system === 'lnt' && writes.size) await Promise.allSettled(writes);
     check(version, signal);
-    const jar = schoolJarFrom(previous.jar.serializeSync());
-    setSchoolCookies(jar, expiredUrl, expiredResponse.headers);
-    let url = LNT_HOME;
-    for (let hop = 0; hop < 10; hop++) {
-      const response = await request(url, version, { headers: { Accept: 'text/html' } }, { jar, signal });
-      setSchoolCookies(jar, url, response.headers);
-      if (!redirects.has(response.httpStatus)) {
-        if (response.httpStatus === 401 || response.httpStatus === 403) throw fail('AUTH_REQUIRED');
-        if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
-        if (new URL(url).origin !== lntOrigin) throw fail('AUTH_REQUIRED');
-        const next = { account: previous.account, jar };
-        await persistSession(next, version, {
-          signal, beforeCommit: () => {
-            if (Date.now() >= deadline) throw fail('AUTH_REQUIRED');
-            recovery.committing = true;
-            clearTimeout(timer);
-          },
-        });
-        check(version);
-        active = next;
-        return;
-      }
-      if (!response.location) throw fail('AUTH_REQUIRED');
-      const next = schoolHttpUrl(new URL(response.location, url).href);
-      if (!renewalHosts.has(next.hostname)) throw fail('UNTRUSTED_LINK');
-      url = next.href;
+    const previous = system === 'lnt' ? schoolJarFrom(session.lnt!.serializeSync()) : undefined;
+    if (previous && expired) setSchoolCookies(previous, url, expired.headers);
+    const exam = url === examQuery;
+    const { jar: renewed } = await openSession(system, () => recovery.foreground && !session.staged ? session.credentials : undefined, signal, previous, exam);
+    let jar = renewed;
+    if (system === 'jw') {
+      const current = session.jw!.serializeSync()!.cookies;
+      const fresh = renewed.serializeSync()!.cookies;
+      // Each application rotates its own path-scoped cookies.
+      const examCookie = ({ path }: { [key: string]: unknown }) => typeof path === 'string' && path.startsWith('/jwapp/');
+      jar = schoolJarFrom({ cookies: exam
+        ? [...current.filter(cookie => !examCookie(cookie)), ...fresh.filter(examCookie)]
+        : [...fresh.filter(cookie => !examCookie(cookie)), ...current.filter(examCookie)] });
     }
-    throw fail('AUTH_REQUIRED');
-  })().finally(() => {
-    if (recovery.abandoned) delete previous.recovery;
-    recovering = null;
-  });
-  const result = Promise.race([drain, interrupted]).catch(error => {
-    if (recovery.abandoned) throw fail('CANCELLED');
-    if (generation === version) active = null;
-    throw Object.assign(error ?? fail('INVALID_RESPONSE'), { needsLogin: true });
-  }).finally(() => clearTimeout(timer));
-  const recovery: Recovery = { abort, signal, drain, result, waiters: 0, abandoned: false, committing: false };
-  recovering = recovery;
-  void result.then(() => logRuntime('renewal', 'success', undefined, Date.now() - started),
-    error => logRuntime('renewal', error?.code === 'CANCELLED' ? 'cancelled' : 'failed', error, Date.now() - started));
-  return result;
+    await persistSession(session, version, {
+      signal, rotation: { system, jar }, beforeCommit: () => {
+        if (Date.now() >= deadline) throw fail('TIMEOUT');
+        recovery.committing = true;
+        clearTimeout(timer);
+      },
+    });
+    check(version);
+    session[system] = jar;
+  })().finally(() => { recovery.settled = true; });
+  const result = trackRuntime('renewal', () => Promise.race([drain, interrupted])).finally(() => clearTimeout(timer));
+  const recovery: Recovery = { abort, signal, drain, result, waiters: 0, foreground: false, committing: false, settled: false, backgroundCancelled: false };
+  recovering.set(system, recovery);
+  return recovery;
 }
-async function waitForRecovery(result: Promise<void>, version: number, signal?: AbortSignal) {
+async function waitForRecovery(recovery: Recovery, version: number, signal?: AbortSignal) {
   check(version, signal);
-  const recovery = recovering?.result === result ? recovering : null;
-  if (recovery?.abandoned) result = recovery.drain.catch(() => {});
-  if (recovery) recovery.waiters++;
+  if (recovery.backgroundCancelled) {
+    await recovery.drain.catch(() => {});
+    check(version, signal);
+    return false;
+  }
+  if (!signal) recovery.foreground = true;
+  recovery.waiters++;
   let abort: (() => void) | undefined;
   try {
-    if (!signal) await result;
-    else await Promise.race([result, new Promise<never>((_, reject) => {
+    if (!signal) await recovery.result;
+    else await Promise.race([recovery.result, new Promise<never>((_, reject) => {
       abort = () => reject(fail('CANCELLED'));
       signal.addEventListener('abort', abort, { once: true });
     })]);
     check(version, signal);
+    return true;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
-    if (recovery && --recovery.waiters === 0 && signal?.aborted && recovering === recovery && !recovery.committing && !recovery.signal.aborted) {
-      recovery.abandoned = true;
+    if (--recovery.waiters === 0 && signal?.aborted && !recovery.committing && !recovery.settled && !recovery.signal.aborted) {
+      recovery.backgroundCancelled = true;
       recovery.abort();
     }
   }
 }
-type QueryContext = { version: number; account: Account; signal?: AbortSignal; binary?: boolean; replayed?: boolean };
-async function query(url: string, context: QueryContext, init: RequestInit = { headers: { Accept: context.binary ? '*/*' : 'application/json' } }): Promise<unknown> {
-  const { version, account, signal, binary } = context;
+function cancelRecoveries() {
+  const drains = Array.from(recovering.values(), recovery => {
+    recovery.abort();
+    return recovery.drain;
+  });
+  recovering.clear();
+  return drains;
+}
+const examOrigin = 'https://jw.xmu.edu.cn';
+const examPath = '/jwapp/sys/studentWdksapApp/*default/index.do';
+const examEntry = examOrigin + examPath;
+const examQuery = examOrigin + '/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
+function hasExamSession(jar: CookieJar) {
+  return jar.getCookiesSync(examQuery).some(cookie => cookie.key === 'GS_SESSIONID' && cookie.path === '/jwapp/' && cookie.value);
+}
+type QueryContext = { version: number; account: Account; signal?: AbortSignal; binary?: boolean; operation: SchoolReadOperation };
+async function query(url: string, context: QueryContext, init: RequestInit = { headers: { Accept: context.binary ? '*/*' : 'application/json' } }, replayed = false): Promise<unknown> {
+  const { version, account, signal, binary, operation } = context;
   check(version, signal);
-  const pending = recovering;
-  if (pending) await waitForRecovery(pending.result, version, signal);
   const session = boundSession(version, account);
-  const response = await request(url, version, init, { jar: session.jar, signal, read: binary ? 'binary' : 'json' });
-  check(version, signal);
-  const lnt = new URL(url).origin === lntOrigin;
-  const expired = response.httpStatus === 401 || isLoginRedirect(url, response);
-  if (lnt && expired) {
-    if (context.replayed || (pending && !pending.abandoned)) {
-      if (active !== session) {
-        boundSession(version, account);
-        throw fail('CANCELLED');
-      }
-      active = null;
-      sessionFailure = 'AUTH_REQUIRED';
-      throw Object.assign(fail('AUTH_REQUIRED', response.httpStatus), { needsLogin: true });
+  const system = new URL(url).origin === lntOrigin ? 'lnt' : 'jw';
+  // 同时发出的请求即使稍后才收到 401，也共享这一轮续登的失败结果。
+  let observed = recovering.get(system);
+  if (observed && !observed.settled && await waitForRecovery(observed, version, signal)) operation.renewed = true;
+  const jar = session[system];
+  if (!jar) throw fail('AUTH_REQUIRED');
+  let entryChanged = false;
+  let authStatus: number | undefined;
+  if (url === examQuery && !hasExamSession(jar)) {
+    try { entryChanged = (await openSession('jw', undefined, signal, jar, true)).changed; }
+    catch (error) {
+      const failure = error as { code?: string; httpStatus?: number };
+      if (failure?.code !== 'AUTH_REQUIRED') throw error;
+      authStatus = failure.httpStatus;
     }
-    if (recovering?.abandoned) await waitForRecovery(recovering.result, version, signal);
-    session.recovery ??= recoverLnt(session, version, url, response);
-    await waitForRecovery(session.recovery, version, signal);
-    return query(url, { ...context, replayed: true }, init);
   }
-  schoolResult(url, response);
+  const response = authStatus === undefined ? await request(url, version, init, { jar, signal, read: binary ? 'binary' : 'json' }) : undefined;
+  check(version, signal);
+  if (!response || sessionExpired(response)) {
+    if (replayed) {
+      if (session[system] !== jar) throw fail('CANCELLED');
+      throw fail('AUTH_REQUIRED', response?.httpStatus ?? authStatus);
+    }
+    while (session[system] === jar) {
+      const latest = recovering.get(system);
+      let recovery = latest && latest !== observed ? latest : undefined;
+      if (!recovery) {
+        if (operation.renewed) throw fail('AUTH_REQUIRED', response?.httpStatus ?? authStatus);
+        operation.renewed = true;
+        recovery = recover(system, session, version, url, response);
+      }
+      if (await waitForRecovery(recovery, version, signal)) break;
+      observed = recovery;
+    }
+    operation.renewed = true;
+    return query(url, context, init, true);
+  }
+  if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
   if (binary && (!response.bytes || response.contentType.includes('json') || response.contentType.includes('html'))) throw fail('INVALID_RESPONSE');
   const data = binary ? response.bytes : jsonResponse(response);
-  if (session.recovery) await waitForRecovery(session.recovery, version, signal);
-  if (active === session && !session.recovery && setSchoolCookies(session.jar, url, response.headers)) {
-    await persistSession(session, version);
+  const latest = recovering.get(system);
+  if (session[system] === jar && (!latest || latest.settled) && (setSchoolCookies(jar, url, response.headers) || entryChanged)) {
+    await persistSession(session, version, { rotation: { system, jar } });
   }
   check(version, signal);
-  boundSession(version, account);
   return data;
 }
-async function read(...[action, params, account, signal]: Parameters<SchoolDevice['read']>): Promise<unknown> {
+async function read(...[action, params, account, signal, operation = {}]: Parameters<SchoolDevice['read']>): Promise<unknown> {
   const version = generation;
   check(version, signal);
-  const context = { version, account, signal };
+  const context = { version, account, signal, operation };
   if (action === 'homework') {
     if (!validId(params?.activityId) || !account) throw fail('INVALID_RESPONSE');
     return query(`${lntOrigin}/api/activities/${params.activityId}`, context);
@@ -334,6 +362,7 @@ async function read(...[action, params, account, signal]: Parameters<SchoolDevic
     const owner = boundSession(version, account).account;
     return query(`${lntOrigin}/api/course/${params.courseId}/student/${owner.lntId}/rollcalls`, context);
   }
+  if (action === 'jwTerms') return query(endpoints.jwTerms, context, { method: 'POST', headers: { Accept: 'application/json' } });
   if (action === 'jwWeek' || action === 'jwSchedule') {
     if (!/^\d{4}[123]$/.test(params?.jwTermCode ?? '')) throw fail('INVALID_TERM');
     const form = new URLSearchParams({ XNXQDM: params.jwTermCode });
@@ -349,84 +378,9 @@ function jsonResponse(response: { contentType: string; text: string }): unknown 
   if (!response.contentType.includes('json')) throw fail('INVALID_RESPONSE');
   try { return JSON.parse(response.text); } catch { throw fail('INVALID_RESPONSE'); }
 }
-async function authenticate(version: number) {
-  check(version);
-  let stage = 'native';
-  try {
-    const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
-    if (!await cookies.clearAllStores()) throw fail('COOKIE_STORAGE');
-    stage = 'pkce';
-    const random = await Crypto.getRandomBytesAsync(48);
-    const state = Array.from(random.slice(0, 16), value => value.toString(16).padStart(2, '0')).join('');
-    const verifier = Array.from(random.slice(16), value => value.toString(16).padStart(2, '0')).join('');
-    const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 });
-    const challenge = digest.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    check(version);
-    const params = new URLSearchParams({ client_id: 'TronClassH5', response_type: 'code', scope: 'openid',
-      redirect_uri: CALLBACK, state, code_challenge: challenge, code_challenge_method: 'S256' });
-    stage = 'authorize';
-    const code = await schoolBrowser.authenticate(`${IDENTITY}/auth?${params}`);
-    check(version);
-    stage = 'token';
-    const tokenUrl = `${IDENTITY}/token`;
-    const tokenResponse = schoolResult(tokenUrl, await request(tokenUrl, version, {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: 'TronClassH5', grant_type: 'authorization_code', code,
-        redirect_uri: CALLBACK, code_verifier: verifier, scope: 'openid' }).toString(),
-    }));
-    let token: unknown;
-    try { token = JSON.parse(tokenResponse.text).access_token; } catch { throw fail('INVALID_TOKEN'); }
-    if (typeof token !== 'string' || !token.trim()) throw fail('INVALID_TOKEN');
-    stage = 'academic';
-    await schoolBrowser.initializeAcademic();
-    check(version);
-    stage = 'flush';
-    let jar: CookieJar;
-    try {
-      jar = await captureSchoolCookies(url => cookies.getAsArray(url));
-    } catch {
-      check(version);
-      throw fail('COOKIE_STORAGE');
-    }
-    check(version);
-    stage = 'lnt';
-    const loginUrl = LNT_HOME + 'api/login?login=access_token';
-    const login = schoolResult(loginUrl, await request(loginUrl, version, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ access_token: token, org_id: 1 }),
-    }, { jar }));
-    setSchoolCookies(jar, loginUrl, login.headers);
-    const account = await verifyProfile(jar, version);
-    stage = 'academic-probe';
-    const identityResponse = schoolResult(academicProfileUrl, await request(academicProfileUrl, version, { headers: { Accept: 'application/json' } }, { jar }));
-    const academicIdentity = jsonResponse(identityResponse) as { success?: boolean; data?: { XH?: unknown }[] } | null;
-    if (academicIdentity?.success === false || !Array.isArray(academicIdentity?.data)
-      || academicIdentity.data[0]?.XH !== account.studentNumber) throw fail('INVALID_ACADEMIC_SESSION');
-    setSchoolCookies(jar, academicProfileUrl, identityResponse.headers);
-    stage = 'flush';
-    const session = { account, jar };
-    const saved = await persistSession(session, version, { login: true, beforeCommit: schoolBrowser.beginCommit });
-    check(version);
-    active = session;
-    restored = true;
-    sessionFailure = 'AUTH_REQUIRED';
-    const entry = saved.pending ?? selectedEntry(saved);
-    return { account, exams: entry?.exams ?? null, learning: entry?.learning ?? null, accounts: saved.accounts.map(entry => entry.account), settings: saved.settings };
-  } catch (cause) {
-    const { code: rawCode, httpStatus, nativeCode } = (cause as { code?: string; httpStatus?: number; nativeCode?: number }) ?? {};
-    // Only known codes and numeric statuses may leave the authentication boundary.
-    const code = rawCode && ['CANCELLED', 'AUTH_REQUIRED', 'HTTP_ERROR', 'NETWORK', 'TIMEOUT', 'INVALID_RESPONSE', 'INVALID_TOKEN',
-      'INVALID_ACADEMIC_SESSION', 'INVALID_CALLBACK', 'AUTH_FAILED', 'BUSY', 'UNTRUSTED_LINK', 'INVALID_AUTHORIZATION',
-      'WEBVIEW_PROCESS_GONE', 'COOKIE_STORAGE'].includes(rawCode) ? rawCode : 'UNEXPECTED';
-    const diagnostic = { stage, code,
-      ...(typeof httpStatus === 'number' && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? { httpStatus } : {}),
-      ...(Number.isSafeInteger(nativeCode) ? { nativeCode } : {}) };
-    if (code !== 'CANCELLED') console.warn('[school-login]', diagnostic);
-    throw Object.assign(Error(code), { ...diagnostic, loginStage: stage });
-  }
-}
 type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null; exams?: ExamCache | null };
-type LocalCache = { version: 5; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[]; pending?: CachedAccount };
-const emptyCache = (): LocalCache => ({ version: 5, selectedId: null, settings: defaultSettings(), accounts: [] });
+type LocalCache = { version: 6; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[] };
+const emptyCache = (): LocalCache => ({ version: 6, selectedId: null, settings: defaultSettings(), accounts: [] });
 const selectedEntry = (data: LocalCache) => data.accounts.find(entry => entry.account.lntId === data.selectedId);
 function learningAccount(learning: CachedLearning | null) {
   const account = learning?.account;
@@ -439,8 +393,8 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   const contents = await file.text();
   let data;
   try { data = JSON.parse(contents); } catch { throw fail('INVALID_CACHE'); }
-  if (Number.isInteger(data?.version) && data.version >= 1 && data.version < 5) return emptyCache();
-  if (data?.version !== 5 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
+  if (Number.isInteger(data?.version) && data.version >= 1 && data.version < 6) return emptyCache();
+  if (data?.version !== 6 || !Array.isArray(data.accounts)) throw fail('INVALID_CACHE');
   const accounts: CachedAccount[] = data.accounts.map((entry: CachedAccount) => {
     const { account, learning, session } = entry;
     const exams = entry.exams === undefined ? undefined : examCacheFrom(entry.exams);
@@ -454,12 +408,7 @@ function readCache(): Promise<LocalCache> { return trackRuntime('cache-read', as
   });
   if (new Set(accounts.map(entry => entry.account.lntId)).size !== accounts.length
     || (data.selectedId !== null && !accounts.some(entry => entry.account.lntId === data.selectedId))) throw fail('INVALID_CACHE');
-  const pending = data.pending as CachedAccount | undefined;
-  if (pending && (!validId(pending.account?.lntId) || !validStudentNumber(pending.account.studentNumber)
-    || typeof pending.account.name !== 'string' || pending.learning !== null || !pending.session
-    || accounts.some(entry => entry.account.lntId === pending.account.lntId))) throw fail('INVALID_CACHE');
-  if (pending) assertLntAccount(pending.account, pending.session!.account);
-  return { version: 5, selectedId: data.selectedId, settings: settingsFrom(data.settings), accounts, pending };
+  return { version: 6, selectedId: data.selectedId, settings: settingsFrom(data.settings), accounts };
 }); }
 function persistCache(update: (previous: LocalCache) => LocalCache | Promise<LocalCache>, version: number, signal?: AbortSignal, beforeCommit?: () => void) {
   const saved = persistence.then(() => trackRuntime('cache-write', async () => {
@@ -485,9 +434,9 @@ function persistCache(update: (previous: LocalCache) => LocalCache | Promise<Loc
 }
 async function stopSession() {
   const version = ++generation;
-  recovering?.abort();
+  const drains = cancelRecoveries();
   for (const controller of requests.keys()) controller.abort();
-  await Promise.allSettled([schoolBrowser.close(), recovering?.drain, persistence, ...requests.values()]);
+  await Promise.allSettled([...drains, persistence, ...requests.values()]);
   check(version);
   return version;
 }
@@ -497,25 +446,18 @@ function clear(): Promise<void> {
   active = null;
   restored = false;
   sessionFailure = 'AUTH_REQUIRED';
-  const recovery = recovering;
-  recovery?.abort();
-  const browserClosed = schoolBrowser.close();
+  const drains = cancelRecoveries();
   for (const controller of requests.keys()) controller.abort();
-  const pending = [...requests.values(), authenticating, recovery?.drain, persistence, browserClosed];
+  const pending = [...requests.values(), ...drains, persistence];
   clearing = (async () => {
     const marker = logoutMarker();
     // An interrupted logout must never restore the previous account on the next launch.
-    try { await marker.write('pending'); } catch { /* Still attempt cache and WebView removal. */ }
+    try { await marker.write('pending'); } catch { /* Still attempt cache removal. */ }
     await Promise.allSettled(pending);
-    const results = await Promise.allSettled([
-      (async () => {
-        for (const file of [cache(), temporary()]) if (file.exists) file.delete();
-        await clearUnownedReminderData();
-      })(),
-      // shortcut: Site storage and HTTP auth data are not covered; revisit library support if full erasure is required.
-      import('@preeternal/react-native-cookie-manager').then(({ default: cookies }) => cookies.clearAllStores()),
-    ]);
-    if (results.some(result => result.status === 'rejected' || result.value === false)) throw fail('CLEANUP_FAILED');
+    try {
+      for (const file of [cache(), temporary()]) if (file.exists) file.delete();
+      await clearUnownedReminderData();
+    } catch { throw fail('CLEANUP_FAILED'); }
     if (marker.exists) marker.delete();
     mustClear = false;
   })().finally(() => { clearing = null; });
@@ -525,18 +467,19 @@ async function answerRollcall(rollcallId: string, kind: 'number' | 'qr' | 'locat
   if (typeof rollcallId !== 'string' || !rollcallId.trim()) throw fail('INVALID_ATTENDANCE');
   const version = generation;
   if (!account) throw fail('AUTH_REQUIRED');
-  const recovery = recovering;
-  if (recovery) await waitForRecovery(recovery.result, version);
+  const recovery = recovering.get('lnt');
+  if (recovery && !recovery.settled) await waitForRecovery(recovery, version);
   const session = boundSession(version, account);
+  if (!session.lnt) throw fail('AUTH_REQUIRED');
   const url = `https://lnt.xmu.edu.cn/api/rollcall/${encodeURIComponent(rollcallId)}/${kind === 'location' ? 'answer' : `answer_${kind}_rollcall`}`;
-  const response = schoolResult(url, await request(url, version, {
+  const response = schoolResult(await request(url, version, {
     method: 'PUT', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({ deviceId: Crypto.randomUUID(), ...payload }),
-  }, { jar: session.jar }), true);
-  if (response.contentType.includes('html') || response.text.trim().startsWith('<')) throw fail('AUTH_REQUIRED', response.httpStatus);
+  }, { jar: session.lnt }), true);
+  if (response.contentType.includes('html')) throw fail('INVALID_RESPONSE', response.httpStatus);
   const body = response.text.trim() ? jsonResponse(response) : null;
-  if (active === session && setSchoolCookies(session.jar, url, response.headers)) {
-    await persistSession(session, version).catch(() => {});
+  if (active === session && setSchoolCookies(session.lnt, url, response.headers)) {
+    await persistSession(session, version, { rotation: { system: 'lnt', jar: session.lnt } }).catch(() => {});
   }
   check(version);
   return receipt(response.httpStatus, body);
@@ -553,9 +496,12 @@ async function restoreCache(data: LocalCache, version: number) {
   check(version);
   const entry = selectedEntry(data);
   const session = entry?.session;
-  if (!restored && !authenticating) {
+  if (!restored) {
     if (session && entry?.learning) {
-      try { active = { account: session.account, jar: schoolJarFrom(session.cookies) }; }
+      try {
+        active = { account: session.account, credentials: session.credentials, lnt: session.lnt ? schoolJarFrom(session.lnt) : undefined,
+          jw: session.jw ? schoolJarFrom(session.jw) : undefined };
+      }
       catch { sessionFailure = 'COOKIE_STORAGE'; }
     }
     restored = true;
@@ -563,47 +509,106 @@ async function restoreCache(data: LocalCache, version: number) {
   return { exams: entry?.exams ?? null, learning: entry?.learning ?? null, account: entry?.account.lntId === active?.account.lntId ? active?.account ?? null : null, selected: entry?.account ?? null, accounts, settings: data.settings, reminderCleanupFailed };
 }
 
+
+async function openSession(system: System, getCredentials?: () => Credentials | undefined, signal?: AbortSignal, previous?: CookieJar, exam = false) {
+  const version = generation;
+  const jar = previous ?? new CookieJar();
+  const headers = { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36' };
+  const lnt = system === 'lnt';
+  const hosts = lnt ? renewalHosts : academicHosts;
+  const trusted = (page: URL) => hosts.has(page.hostname)
+    && (!exam || page.origin === examOrigin || page.origin + page.pathname === CAS_LOGIN);
+  let url = lnt ? LNT_HOME : exam ? examEntry : JW_APP;
+  let init: RequestInit = { headers };
+  let submitted = false;
+  let changed = false;
+  for (let hop = 0; hop < 15; hop++) {
+    const response = await request(url, version, init, { jar, signal, read: 'navigation' });
+    const page = schoolHttpUrl(response.url);
+    if (!trusted(page)) throw fail('UNTRUSTED_LINK');
+    if (init.method === 'POST' && page.href === url && page.origin + page.pathname === CAS_LOGIN
+      && response.httpStatus === 401 && response.contentType.split(';', 1)[0].trim().toLowerCase() === 'text/html'
+      && hasSchoolCredentialRejection(response.text)) throw fail('INVALID_CREDENTIALS', 401);
+    if (exam && response.httpStatus === 401) throw fail('AUTH_REQUIRED', 401);
+    changed = setSchoolCookies(jar, page.href, response.headers) || changed;
+    if (redirects.has(response.httpStatus)) {
+      if (!response.location) throw fail('INVALID_RESPONSE');
+      let next: URL;
+      try { next = schoolHttpUrl(new URL(response.location, page).href); }
+      catch { throw fail('UNTRUSTED_LINK'); }
+      if (!trusted(next)) throw fail('UNTRUSTED_LINK');
+      url = next.href;
+      init = { headers };
+      continue;
+    }
+    if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
+    const landed = lnt ? page.origin === lntOrigin && page.pathname === '/user/index'
+      : page.origin === examOrigin && page.pathname === (exam ? examPath : '/gsapp/sys/wdkbapp/*default/index.do');
+    if ((submitted || previous) && landed && (exam
+      ? response.contentType.includes('html') && hasExamSession(jar)
+      : jar.getCookiesSync(lnt ? endpoints.profile : endpoints.jwTerms)
+        .some(cookie => cookie.key === (lnt ? 'session' : 'GS_SESSIONID') && cookie.value))) return { jar, changed };
+    if (submitted && page.origin + page.pathname === CAS_LOGIN) throw fail('AUTH_FAILED', response.httpStatus);
+    if (submitted || page.origin + page.pathname !== CAS_LOGIN) throw fail('INVALID_RESPONSE');
+    const credentials = getCredentials?.();
+    if (!credentials) throw fail('AUTH_REQUIRED', response.httpStatus);
+    const services = page.searchParams.getAll('service');
+    if (services.length !== 1) throw fail('UNTRUSTED_LINK');
+    const service = schoolHttpUrl(services[0]);
+    const target = lnt ? 'https://c-identity.xmu.edu.cn/auth/realms/xmu/broker/cas-client/endpoint' : exam ? examEntry : 'https://jw.xmu.edu.cn/login';
+    if (service.origin + service.pathname !== target) throw fail('UNTRUSTED_LINK');
+    const { fields, salt } = extractSchoolLoginForm(response.text);
+    const bytes = await Crypto.getRandomBytesAsync(80);
+    const password = encryptSchoolPassword(credentials.password, salt, bytes);
+    url = page.href;
+    init = {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Origin: page.origin, Referer: url },
+      body: new URLSearchParams({ ...fields, username: credentials.username, password, cllt: 'userNameLogin', _eventId: 'submit' }).toString(),
+    };
+    submitted = true;
+  }
+  throw fail('INVALID_RESPONSE');
+}
+
+async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSessions) {
+  const version = await stopSession();
+  const cache = await readCache();
+  const account = lnt ? await verifyProfile(lnt, version).catch(error => { throw Object.assign(error, { system: 'lnt' }); })
+    : jw && cache.accounts.find(entry => entry.session?.credentials?.username === credentials.username)?.account;
+  if (!account) throw fail('AUTH_REQUIRED');
+  const entry = cache.accounts.find(item => item.account.lntId === account.lntId);
+  if (entry) assertLntAccount(entry.account, account);
+  check(version);
+  active = { account, credentials, lnt, jw, staged: true };
+  restored = true;
+  return { account, exams: entry?.exams ?? null, learning: entry?.learning ?? null,
+    accounts: cache.accounts.map(item => item.account), settings: cache.settings };
+}
+
 export const schoolDevice: SchoolDevice = {
+  async openSession(system, credentials, signal) {
+    try { return (await openSession(system, () => credentials, signal)).jar; }
+    catch (error) { throw systemError(system, error); }
+  },
+  bindSessions,
   async load() {
     if (logoutMarker().exists || mustClear) await clear();
     const version = generation;
     await persistence;
     return restoreCache(await readCache(), version);
   },
-  async readExams(account, currentTerm) {
+  async readExams(account, jwTermCode, operation = {}) {
     const version = generation;
-    boundSession(version, account);
-    const term = examTermCode((currentTerm ?? lntTermFrom(await read('lntTerms', undefined, account))).name);
-    const session = boundSession(version, account);
-    const examOrigin = 'https://jw.xmu.edu.cn';
-    const examRoot = '/jwapp/sys/studentWdksapApp/';
-    const entryUrl = examOrigin + '/appShow?appId=4768574631264620';
-    let url = entryUrl;
-    let entered = false;
-    let changed = false;
-    for (let hop = 0; hop < 10; hop++) {
-      const response = await request(url, version, { headers: { Accept: 'text/html' } }, { jar: session.jar, read: 'navigation' });
-      if (active !== session) throw fail('CANCELLED');
-      changed = setSchoolCookies(session.jar, response.url, response.headers) || changed;
-      if (redirects.has(response.httpStatus)) {
-        if (!response.location) throw fail('HTTP_ERROR', response.httpStatus);
-        url = schoolHttpUrl(new URL(response.location, response.url).href).href;
-        continue;
-      }
-      schoolResult(response.url, response);
-      const target = new URL(response.url);
-      if (target.origin !== examOrigin || !response.contentType.includes('html')) throw fail('AUTH_REQUIRED');
-      entered = true;
-      break;
-    }
-    if (!entered) throw fail('AUTH_REQUIRED');
-    if (changed) await persistSession(session, version);
-    if (active !== session) throw fail('CANCELLED');
-    const result = await query(examOrigin + examRoot + 'modules/wdksap/cxxsksap.do', { version, account }, {
-      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ XNXQDM: term }).toString(),
-    });
-    return { term, rows: examsFrom(result, term, account.studentNumber) };
+    try {
+      if (!boundSession(version, account).jw) throw fail('AUTH_REQUIRED');
+      const term = examTermCode(jwTermCode);
+      check(version);
+      const result = await query(examQuery, { version, account, operation }, {
+        method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', Referer: examEntry },
+        body: new URLSearchParams({ XNXQDM: term }).toString(),
+      });
+      return { term, rows: examsFrom(result, term, account.studentNumber) };
+    } catch (error) { throw systemError('jw', error); }
   },
   async saveExams(account, exams) {
     await persistCache(previous => {
@@ -614,23 +619,30 @@ export const schoolDevice: SchoolDevice = {
     }, generation);
   },
   async save(learning, exams) {
+    const login = active?.staged ? active : null;
     await persistCache(previous => {
       if (learning?.version !== 1) throw fail('INVALID_CACHE');
       const account = learningAccount(learning);
-      const pending = previous.pending?.account.lntId === account.lntId ? previous.pending : undefined;
-      const entry = pending ?? selectedEntry(previous);
+      if (login) {
+        assertLntAccount(login.account, account);
+        const existing = previous.accounts.find(item => item.account.lntId === account.lntId);
+        if (!existing) clearAccountReminderFiles(account.lntId);
+        const entry = { account, learning, exams: exams ?? existing?.exams, session: cachedSession(login) };
+        return { ...previous, selectedId: account.lntId,
+          accounts: existing ? previous.accounts.map(item => item === existing ? entry : item) : [...previous.accounts, entry] };
+      }
+      const entry = selectedEntry(previous);
       if (!entry) throw fail('AUTH_REQUIRED');
       assertLntAccount(entry.account, account);
       const updated = { ...entry, learning, ...(exams !== undefined ? { exams } : {}) };
-      return pending
-        ? { ...previous, pending: undefined, selectedId: account.lntId, accounts: [...previous.accounts, updated] }
-        : { ...previous, accounts: previous.accounts.map(item => item === entry ? updated : item) };
+      return { ...previous, accounts: previous.accounts.map(item => item === entry ? updated : item) };
     }, generation);
+    if (login) login.staged = false;
   },
   async discardLogin() {
     const version = await stopSession();
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
-    const saved = await persistCache(previous => ({ ...previous, pending: undefined }), version);
+    const saved = await readCache();
     return restoreCache(saved, version);
   },
   async saveSettings(patch) {
@@ -639,11 +651,9 @@ export const schoolDevice: SchoolDevice = {
   },
   async select(id) {
     const version = await stopSession();
-    const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
-    if (!await cookies.clearAllStores()) throw fail('COOKIE_STORAGE');
     const saved = await persistCache(previous => {
       if (!previous.accounts.some(entry => entry.account.lntId === id)) throw fail('AUTH_REQUIRED');
-      return { ...previous, pending: undefined, selectedId: id };
+      return { ...previous, selectedId: id };
     }, version);
     active = null; restored = false; sessionFailure = 'AUTH_REQUIRED';
     return restoreCache(saved, version);
@@ -652,57 +662,33 @@ export const schoolDevice: SchoolDevice = {
     const version = await stopSession();
     const removing = new Set(ids);
     let removingSelected = false;
-    const saved = await persistCache(async cache => {
+    const saved = await persistCache(cache => {
       const accounts = cache.accounts.filter(entry => !removing.has(entry.account.lntId));
       if (cache.accounts.length - accounts.length !== removing.size) throw fail('AUTH_REQUIRED');
       removingSelected = cache.selectedId !== null && removing.has(cache.selectedId);
-      if (removingSelected) {
-        const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
-        if (!await cookies.clearAllStores()) throw fail('CLEANUP_FAILED');
-      }
-      return { ...cache, pending: undefined, accounts,
+      return { ...cache, accounts,
         selectedId: removingSelected ? accounts[0]?.account.lntId ?? null : cache.selectedId };
     }, version);
     if (removingSelected) { active = null; restored = false; sessionFailure = 'AUTH_REQUIRED'; }
     return restoreCache(saved, version);
   },
-  clear: () => trackRuntime('cache-clear', clear), read,
+  clear: () => trackRuntime('cache-clear', clear),
+  async read(...args) {
+    try { return await read(...args); }
+    catch (error) { throw systemError(args[0].startsWith('jw') ? 'jw' : 'lnt', error); }
+  },
   async answerNumber(rollcallId, numberCode, account) {
     if (typeof numberCode !== 'string' || !/^\d{4}$/.test(numberCode)) throw fail('INVALID_ATTENDANCE');
-    return answerRollcall(rollcallId, 'number', { numberCode }, numberReceipt, account);
+    return answerRollcall(rollcallId, 'number', { numberCode }, numberReceipt, account).catch(error => { throw systemError('lnt', error); });
   },
   async submitLocation(rollcallId, position, account) {
     if (!isPosition(position)) throw fail('INVALID_ATTENDANCE');
     const [latitude, longitude] = wgs84ToGcj02(position.latitude, position.longitude);
     const { accuracy, altitude, altitudeAccuracy, heading, speed } = position;
-    return answerRollcall(rollcallId, 'location', { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed }, numberReceipt, account);
+    return answerRollcall(rollcallId, 'location', { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed }, numberReceipt, account).catch(error => { throw systemError('lnt', error); });
   },
   async submitQr(rollcallId, data, account) {
     if (data === undefined) throw fail('INVALID_ATTENDANCE');
-    return answerRollcall(rollcallId, 'qr', { data }, qrReceipt, account);
-  },
-  authenticate() {
-    if (clearing || mustClear) return Promise.reject(fail('CLEANUP_REQUIRED'));
-    authenticating ??= trackRuntime('login', async () => {
-      if (logoutMarker().exists) throw fail('CLEANUP_REQUIRED');
-      const recovery = recovering;
-      if (recovery?.signal.aborted) throw fail('SESSION_DRAINING');
-      const version = ++generation;
-      const browserReady = schoolBrowser.prepare();
-      recovery?.abort();
-      for (const controller of requests.keys()) controller.abort();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          Promise.allSettled([browserReady, recovery?.drain, persistence, ...requests.values()]),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(fail('SESSION_DRAINING')), requestTimeout); }),
-        ]);
-      } finally { clearTimeout(timer); }
-      check(version);
-      const binding = await authenticate(version);
-      check(version);
-      return binding;
-    }).finally(() => { schoolBrowser.close(); authenticating = null; });
-    return authenticating;
+    return answerRollcall(rollcallId, 'qr', { data }, qrReceipt, account).catch(error => { throw systemError('lnt', error); });
   },
 };

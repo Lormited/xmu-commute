@@ -1,5 +1,5 @@
 import { decodeHTMLStrict } from 'entities';
-import { coursesOnDay, readSchedule, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
+import { coursesOnDay, readAcademicCalendar, readSchedule, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
 import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './learning-model.ts';
 import { isPosition, type Position } from './location-attendance.ts';
@@ -77,7 +77,15 @@ type SchoolRead =
   | [action: 'homework', params: { activityId: number }]
   | [action: 'homeworkUpload', params: { referenceId: number }];
 
+export type Credentials = { username: string; password: string };
+export type SchoolSessions = Partial<Record<'lnt' | 'jw', import('tough-cookie').CookieJar>>;
+
+// A refresh shares one renewal allowance across the reads for each system.
+export type SchoolReadOperation = { renewed?: boolean };
+
 export type SchoolDevice = {
+  openSession(system: 'lnt' | 'jw', credentials: Credentials, signal?: AbortSignal): Promise<import('tough-cookie').CookieJar>;
+  bindSessions(credentials: Credentials, sessions: SchoolSessions): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings; exams?: ExamCache | null }>;
   load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings; reminderCleanupFailed?: boolean; exams?: ExamCache | null }>;
   select(id: number): ReturnType<SchoolDevice['load']>;
   remove(ids: number[]): ReturnType<SchoolDevice['load']>;
@@ -85,9 +93,8 @@ export type SchoolDevice = {
   save(learning: SavedLearning, exams?: ExamCache): Promise<void>;
   discardLogin(): ReturnType<SchoolDevice['load']>;
   clear(): Promise<void>;
-  authenticate(): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings; exams?: ExamCache | null }>;
-  read(...args: [...SchoolRead, account: Account, signal?: AbortSignal]): Promise<unknown>;
-  readExams?(account: Account, term?: SchoolTerm): Promise<ExamCache>;
+  read(...args: [...SchoolRead, account: Account, signal?: AbortSignal, operation?: SchoolReadOperation]): Promise<unknown>;
+  readExams?(account: Account, jwTermCode: string, operation?: SchoolReadOperation): Promise<ExamCache>;
   saveExams?(account: Account, exams: ExamCache): Promise<void>;
   answerNumber(rollcallId: string, numberCode: string, account: Account): Promise<AttendanceReceipt>;
   submitLocation(rollcallId: string, position: Position, account: Account): Promise<AttendanceReceipt>;
@@ -205,28 +212,45 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
   return statuses;
 }
 const refreshFailureLabels = {
-  todos: 'LNT 待办更新失败',
+  profile: '身份读取失败',
+  upload: '附件下载失败',
+  attendance: '签到提交失败',
+  lnt: '登录失败',
+  jw: '登录失败',
+  todos: '待办更新失败',
   homework: '部分作业详情更新失败',
-  term: 'LNT 当前学期读取失败',
-  courses: 'LNT 课程更新失败',
+  term: '当前学期读取失败',
+  courses: '课程更新失败',
   history: '历史签到读取失败',
-  rollcalls: 'LNT 进行中签到更新失败',
-  schedule: '教务课表更新失败',
+  rollcalls: '进行中签到更新失败',
+  schedule: '课表更新失败',
   exams: '考试安排更新失败',
 };
 type RefreshResource = keyof typeof refreshFailureLabels;
 type ReadResource = <T>(kind: RefreshResource, read: () => Promise<T>) => Promise<T | undefined>;
 
-type SchoolFailure = { code?: string; httpStatus?: number; loginStage?: string; needsLogin?: boolean };
-function loginRetryMessage(error: unknown) {
-  const { code, needsLogin } = (error as SchoolFailure) ?? {};
-  return code === 'COOKIE_STORAGE' ? '学校登录状态保存失败，请重新登录'
-    : code === 'SESSION_DRAINING' ? '学校登录状态仍在处理，请稍后重试'
-    : code === 'AUTH_REQUIRED' || needsLogin ? '学校登录失效，请重新登录' : null;
+type SchoolFailure = { code?: string; system?: 'lnt' | 'jw' };
+const retainedSchoolData = '，已保留可用数据';
+function failureLabel({ kind, error }: { kind: RefreshResource; error: unknown }) {
+  const { code, system } = (error as SchoolFailure) ?? {};
+  const source = system ?? (kind === 'schedule' || kind === 'exams' || kind === 'jw' ? 'jw' : 'lnt');
+  const school = source === 'jw' ? '教务' : '畅课';
+  const label = school + refreshFailureLabels[kind];
+  if (code === 'INVALID_CREDENTIALS') return school + '登录失效，请退出账号后新增账号';
+  if (code === 'AUTH_FAILED') return label + '（统一认证未完成，请重试）';
+  if (code === 'AUTH_REQUIRED') return school + '登录失效，请稍后重试';
+  if (code === 'NETWORK') return label + '（网络连接失败）';
+  if (code === 'TIMEOUT') return label + '（连接超时）';
+  if ((code ?? (error instanceof Error ? error.message : undefined))?.startsWith('INVALID_')) return label + '（学校返回的数据异常）';
+  return label + '（学校服务异常）';
+}
+function authFailure(error: unknown) {
+  const code = (error as SchoolFailure)?.code;
+  return code === 'AUTH_REQUIRED' || code === 'AUTH_FAILED' || code === 'INVALID_CREDENTIALS';
 }
 function readFailure(responses: PromiseSettledResult<unknown>[]) {
   const failures = responses.filter(result => result.status === 'rejected');
-  return failures.find(({ reason }) => loginRetryMessage(reason)) ?? failures[0];
+  return failures.find(({ reason }) => authFailure(reason)) ?? failures[0];
 }
 function todosFrom(list: unknown, cached = false): SchoolTodo[] {
   if (!Array.isArray(list)) throw Error('INVALID_TODOS');
@@ -297,16 +321,6 @@ function historyFrom(value: unknown, course: SchoolCourse, day?: string): School
 const sortHistory = (items: SchoolHistory[]) => items.sort((a, b) => Date.parse(b.rollcall_time) - Date.parse(a.rollcall_time));
 const remainingRollcalls = (rollcalls: Rollcall[], attendance: CompletedAttendance) =>
   rollcalls.filter(({ id }) => !Object.hasOwn(attendance, id));
-const loginFailures: Record<string, string> = {
-  native: '学校登录组件加载失败，请检查安装版本',
-  pkce: '学校登录准备失败，请重试',
-  authorize: '学校统一认证失败，请重试',
-  token: '学校授权验证失败，请重试',
-  academic: '教务登录页面加载失败，请重试',
-  'academic-probe': '教务会话验证失败，请重新登录',
-  lnt: 'LNT 登录失败，请重试',
-  flush: '登录状态保存失败，请重新登录',
-};
 function cacheFrom(value: unknown): SavedLearning | null {
   if (value === null) return null;
   const data = value as SavedLearning;
@@ -366,22 +380,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     writing = result.then(() => {}, () => {});
     return result;
   }
-  function handleSessionFailure(error: unknown, version: number): string | null {
-    const message = loginRetryMessage(error);
-    if (message && identity === version && state.authenticated) {
-      generation++;
-      if (!state.loggingIn) operation = null;
-      historyOperation = null;
-      publish({ authenticated: false, refreshing: false,
-        historyRefreshing: false, historyMessage: null, message });
-    }
-    return message;
-  }
   const completed = () => ({ ...state.attendance, ...state.pendingAttendance });
-  async function saveLearning(changes: Partial<LearningData> = {}, exams?: ExamCache) {
-    const { account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt, rollcalls, rollcallsAt, history, historyAt } = { ...state, ...changes };
+  async function saveLearning(changes: Partial<LearningData> = {}, exams?: ExamCache, base = state) {
+    const { account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt, rollcalls, rollcallsAt, history, historyAt } = { ...base, ...changes };
     if (!account) throw Error('INVALID_CACHE');
-    const attendance = completed();
+    const attendance = { ...base.attendance, ...base.pendingAttendance };
     await device.save({ version: 1, account, todos, todosAt, term, courses, coursesAt, schedule, scheduleAt,
       rollcalls: remainingRollcalls(rollcalls, attendance), rollcallsAt, history, historyAt, attendance }, exams);
     attendanceNeedsSave = false;
@@ -405,8 +408,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         activities = await reading.result;
       } else activities = rollcallsFrom(await device.read('rollcalls', undefined, account, signal));
     } catch (error) {
-      if (signal.aborted || !valid() || !sameSession() || !handleSessionFailure(error, version)) throw error;
-      return [];
+      if (signal.aborted || !valid() || !sameSession()) throw error;
+      publish({ message: failureLabel({ kind: 'rollcalls', error }) + retainedSchoolData });
+      throw error;
     }
     return enqueueWrite(async () => {
       if (!valid() || !sameSession()) return [];
@@ -423,7 +427,12 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (!sameIdentity()) return [];
       }
       pollRevision++;
-      if (changed) publish({ rollcalls, rollcallsAt });
+      const recovered = ['AUTH_REQUIRED', 'AUTH_FAILED'].some(code =>
+        state.message === failureLabel({ kind: 'rollcalls', error: { code } }) + retainedSchoolData);
+      if (changed || recovered) publish({
+        ...(changed ? { rollcalls, rollcallsAt } : {}),
+        ...(recovered && valid() && sameSession() ? { message: null } : {}),
+      });
       return valid() && sameSession() ? state.rollcalls : [];
     });
   }
@@ -441,9 +450,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const version = identity;
     if (operation) {
       void operation.task.then(() => {
-        if (version === identity) void update('normal');
+        if (version === identity) void update();
       });
-    } else void update('normal');
+    } else void update();
   }
   async function cleanReminderOwner(accountId: number | null) {
     try {
@@ -492,26 +501,26 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     })().finally(() => { if (restoring === attempt) restoring = null; });
     return restoring = attempt;
   }
-  async function readHomework(todo: SchoolTodo, account: Account) {
-    const response = await device.read('homework', { activityId: todo.id }, account) as { id?: unknown; course_id?: unknown; type?: unknown; data?: { description?: unknown }; uploads?: unknown } | null;
+  async function readHomework(todo: SchoolTodo, account: Account, read: SchoolDevice['read']) {
+    const response = await read('homework', { activityId: todo.id }, account) as { id?: unknown; course_id?: unknown; type?: unknown; data?: { description?: unknown }; uploads?: unknown } | null;
     if (response?.id !== todo.id || response.course_id !== todo.course_id || response.type !== todo.type) throw Error('INVALID_RESPONSE');
     return homeworkDetailFrom({ description: response.data?.description, uploads: response.uploads });
   }
-  async function readTodos(account: Account, version: number, resource: ReadResource) {
+  async function readTodos(account: Account, version: number, resource: ReadResource, cached: SchoolTodo[], read: SchoolDevice['read']) {
     const listed = await resource('todos', async () => {
-      const response = await device.read('todos', undefined, account) as { success?: unknown; todo_list?: unknown } | null;
+      const response = await read('todos', undefined, account) as { success?: unknown; todo_list?: unknown } | null;
       if (response?.success === false) throw Error('INVALID_TODOS');
       return todosFrom(response?.todo_list);
     });
     if (!current(version) || listed === undefined) return;
-    const previous = new Map(state.todos.map(item => [todoKey(item), item.detail]));
+    const previous = new Map(cached.map(item => [todoKey(item), item.detail]));
     const details = new Map<string, Promise<HomeworkDetail | undefined>>();
     await Promise.all(listed.map(async todo => {
       if (todo.type !== 'homework') return;
       const key = todoKey(todo);
       let reading = details.get(key);
       if (!reading) {
-        reading = resource('homework', () => readHomework(todo, account));
+        reading = resource('homework', () => readHomework(todo, account, read));
         details.set(key, reading);
       }
       const detail = await reading ?? previous.get(key);
@@ -519,20 +528,20 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     }));
     return { todos: listed, todosAt: now() };
   }
-  async function readHistory(courses: SchoolCourse[], account: Account, day?: string): Promise<SchoolHistory[]> {
-    const responses = await Promise.allSettled(courses.map(async course => historyFrom(await device.read('history', { courseId: course.id }, account), course, day)));
+  async function readHistory(courses: SchoolCourse[], account: Account, day?: string, read: SchoolDevice['read'] = (...args) => device.read(...args)): Promise<SchoolHistory[]> {
+    const responses = await Promise.allSettled(courses.map(async course => historyFrom(await read('history', { courseId: course.id }, account), course, day)));
     const failure = readFailure(responses);
     if (failure) throw failure.reason;
     return responses.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   }
-  function update(mode: 'full' | 'normal'): Promise<boolean> {
-    const login = mode === 'full';
+  function update(credentials?: Credentials): Promise<boolean> {
+    const login = !!credentials;
     if (changingAccount) return Promise.resolve(false);
     if (operation && (!login || state.loggingIn)) return operation.task;
     if (!login && (!state.authenticated || !state.account)) return Promise.resolve(false);
     if (!login && historyOperation) {
       const version = identity;
-      return historyOperation.then(() => version === identity && update('normal'));
+      return historyOperation.then(() => version === identity && update());
     }
     if (login) { identity++; submissions.clear(); historyOperation = null; examOperation = null; }
     const version = ++generation;
@@ -547,10 +556,12 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const active = { task: null! as Promise<boolean>, historySaved: false };
     let remindersClean = true;
     active.task = (async () => {
+      const failures: { kind: RefreshResource; error: unknown }[] = [];
+      const sessions: SchoolSessions = {};
       let failure = '学校登录失败，请重试';
-      let authorized = !login;
+      let base = state;
+      let bound = false;
       let newAccount = false;
-      let sessionError: unknown;
       let changesCurrent = false;
       let reminderOwnerKnown = true;
       try {
@@ -559,27 +570,65 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (login) {
           await settleReminderAccount();
           if (!current(version)) return false;
-          const authentication = device.authenticate();
-          progress('正在验证学校登录');
-          const { account, learning, accounts, settings, exams = null } = await authentication;
+          for (const system of ['lnt', 'jw'] as const) {
+            progress(system === 'lnt' ? '正在登录畅课' : '正在登录教务');
+            try { sessions[system] = await device.openSession(system, credentials); }
+            catch (error) {
+              const code = (error as SchoolFailure)?.code;
+              if (code === 'CANCELLED') throw error;
+              failures.push({ kind: system, error });
+              if (code === 'INVALID_CREDENTIALS') {
+                if (sessions.lnt || sessions.jw) break;
+                failure = '账号或密码错误，请重新输入';
+                throw error;
+              }
+            }
+          }
+          if (failures.length) failure = failures.map(failureLabel).join('；');
+          if (!sessions.lnt && !sessions.jw) throw failures[0].error;
+          if (sessions.lnt) progress('正在读取畅课数据');
+          const { account, learning, accounts, settings, exams = null } = await device.bindSessions(credentials, sessions).catch(error => {
+            if (!sessions.lnt || error?.system !== 'lnt' || error.code === 'CANCELLED') throw error;
+            failures.push({ kind: 'profile', error });
+            failure = failures.map(failureLabel).join('；');
+            if (!sessions.jw) throw error;
+            delete sessions.lnt;
+            return device.bindSessions(credentials, sessions);
+          });
           if (!current(version)) return false;
           let saved: ReturnType<typeof cacheFrom> = null;
           try { saved = cacheFrom(learning); } catch (error) { void logRuntime('cache-read', 'failed', error); }
-          authorized = true;
+          bound = true;
           newAccount = !accounts.some(item => item.lntId === account.lntId);
-          attendanceNeedsSave = false;
           changesCurrent = state.account !== null && state.account.lntId !== account.lntId;
-          publish({ ...empty, ...saved, ...settings, exams, accounts, account, loggingIn: true, loginProgress: '正在读取待办与作业', refreshing: true, authenticated: true, homeRefreshAt: new Date(now()) });
-          if (changesCurrent && !newAccount) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
+          base = { ...empty, ...saved, ...settings, exams, accounts, account, authenticated: true,
+            loggingIn: true, homeRefreshAt: new Date(now()) };
         }
         if (!current(version)) return false;
-        const { account } = state;
+        const { account } = base;
         if (!account) return false;
-        const failures: { kind: RefreshResource; error: unknown }[] = [];
-        async function resource<T>(kind: RefreshResource, read: () => Promise<T>): Promise<T | undefined> {
-          try { return await read(); }
+        const stoppedSystems = new Set<keyof SchoolSessions>();
+        const skippedRequest = Symbol('skipped school request');
+        const readOperations: Record<keyof SchoolSessions, SchoolReadOperation> = { lnt: {}, jw: {} };
+        const read: SchoolDevice['read'] = async (...args) => {
+          const system = args[0].startsWith('jw') ? 'jw' : 'lnt';
+          if (stoppedSystems.has(system)) throw skippedRequest;
+          args[4] = readOperations[system];
+          return device.read(...args);
+        };
+        async function resource<T>(kind: RefreshResource, request: () => Promise<T>): Promise<T | undefined> {
+          const system = kind === 'schedule' || kind === 'exams' ? 'jw' : 'lnt';
+          if (stoppedSystems.has(system)) return;
+          try { return await request(); }
           catch (error) {
+            if (error === skippedRequest) return;
+            const code = (error as SchoolFailure)?.code;
+            const detail = code ?? (error instanceof Error ? error.message : '');
+            if (detail.startsWith('INVALID_') || ['HTTP_ERROR', 'NETWORK', 'TIMEOUT'].includes(code ?? '') || authFailure(error)) {
+              stoppedSystems.add(system);
+            }
             failures.push({ kind, error });
+            if (current(version)) publish({ message: [...new Set(failures.map(failureLabel))].join('；') });
             void logRuntime('school-request', 'failed', error);
             return undefined;
           }
@@ -592,8 +641,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         async function updateHistory(courses: SchoolCourse[], schedule: SchoolSchedule | null, sameTerm: boolean) {
           const historyCourses = login ? courses : coursesOnDay(courses, schedule, refreshAt);
           if (!login && !historyCourses.length) return;
-          const previous = sameTerm ? next.history ?? state.history : [];
-          const fetched = await resource('history', () => readHistory(historyCourses, account!, login ? undefined : day));
+          const previous = sameTerm ? next.history ?? base.history : [];
+          const fetched = await resource('history', () => readHistory(historyCourses, account!, login ? undefined : day, read));
           if (!current(version)) return;
           if (fetched !== undefined) {
             if (login) next.history = sortHistory(fetched);
@@ -608,21 +657,20 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             historySaved = login;
           } else {
             next.history = previous;
-            next.historyAt = sameTerm ? state.historyAt : null;
+            next.historyAt = sameTerm ? base.historyAt : null;
           }
         }
 
-        progress('正在读取 LNT 学习数据');
         const updateCourses = async () => {
-          const term = await resource('term', async () => lntTermFrom(await device.read('lntTerms', undefined, account)));
+          const term = await resource('term', async () => lntTermFrom(await read('lntTerms', undefined, account)));
           if (!current(version) || !term) return;
           const courses = await resource('courses', async () => {
-            const response = await device.read('courses', { semesterId: term.id }, account) as { success?: unknown; courses?: unknown } | null;
+            const response = await read('courses', { semesterId: term.id }, account) as { success?: unknown; courses?: unknown } | null;
             if (response?.success === false) throw Error('INVALID_COURSES');
             return coursesFrom(response?.courses, term);
           });
-          if (!current(version) || courses === undefined) return term;
-          const sameTerm = state.term?.id === term.id;
+          if (!current(version) || courses === undefined) return;
+          const sameTerm = base.term?.id === term.id;
           next.term = term;
           next.courses = courses;
           next.coursesAt = now();
@@ -631,16 +679,15 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             next.historyAt = null;
           } else {
             const owners = new Map(courses.map(course => [course.id, course.name]));
-            next.history = state.history.filter(item => owners.has(item.course_id)).map(item =>
+            next.history = base.history.filter(item => owners.has(item.course_id)).map(item =>
               item.course_name === owners.get(item.course_id) ? item : { ...item, course_name: owners.get(item.course_id)! });
           }
           // Ordinary history waits for the updated timetable when timetable refresh is enabled.
-          if (login || !includeSchedule) await updateHistory(courses, state.schedule, sameTerm);
-          return term;
+          if (login || !includeSchedule) await updateHistory(courses, base.schedule, sameTerm);
         };
         const updateRollcalls = async () => {
           if (!login && pollingRollcalls(account)) return;
-          const reading = { identity, accountId: account.lntId, at: now(), result: device.read('rollcalls', undefined, account).then(rollcallsFrom) };
+          const reading = { identity, accountId: account.lntId, at: now(), result: read('rollcalls', undefined, account).then(rollcallsFrom) };
           foregroundRollcalls = reading;
           try {
             const rollcalls = await resource('rollcalls', () => reading.result);
@@ -650,16 +697,22 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             }
           } finally { if (foregroundRollcalls === reading) foregroundRollcalls = undefined; }
         };
-        const [todos, fetchedTerm] = await Promise.all([readTodos(account, version, resource), updateCourses(), updateRollcalls()]);
+        if (!login || sessions.lnt) {
+          const [todos] = await Promise.all([readTodos(account, version, resource, base.todos, read), updateCourses(), updateRollcalls()]);
+          Object.assign(next, todos);
+        }
         if (!current(version)) return false;
-        Object.assign(next, todos);
-
-        progress('正在读取教务数据');
-        const examSkipped = login && !!device.readExams && !fetchedTerm;
+        if (sessions.jw) progress('正在读取教务数据');
+        const calendar = (login ? sessions.jw : includeSchedule)
+          ? readAcademicCalendar({ read }, account, now, base.schedule) : undefined;
         const [schedule, exams] = await Promise.all([
-          includeSchedule ? resource('schedule', () => readSchedule(device, account, now, state.schedule)) : undefined,
-          login && device.readExams && fetchedTerm
-            ? resource('exams', () => device.readExams!(account, fetchedTerm))
+          calendar ? resource('schedule', async () => readSchedule({ read }, account, await calendar)) : undefined,
+          calendar && sessions.jw && device.readExams
+            ? resource('exams', async () => {
+              const { jwTermCode } = await calendar;
+              if (stoppedSystems.has('jw')) throw skippedRequest;
+              return device.readExams!(account, jwTermCode, readOperations.jw);
+            })
             : undefined,
         ]);
         if (!current(version)) return false;
@@ -668,22 +721,15 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           next.scheduleAt = now();
         }
         if (!login && schedule !== undefined && next.courses !== undefined) {
-          await updateHistory(next.courses, schedule, state.term?.id === next.term?.id);
+          await updateHistory(next.courses, schedule, base.term?.id === next.term?.id);
         }
         if (!current(version)) return false;
 
-        const sessionFailure = failures.find(({ kind, error }) => loginRetryMessage(error)
-          && (kind !== 'exams' || (error as SchoolFailure)?.needsLogin));
-        sessionError = sessionFailure?.error;
-        diagnosticError = (sessionFailure ?? failures.find(({ kind }) => kind !== 'homework') ?? failures[0])?.error;
-        const labels = [...new Set(failures.map(({ kind }) => refreshFailureLabels[kind]))];
-        if (examSkipped) labels.push('考试安排未更新（当前学期读取失败）');
-        const message = labels.length ? labels.join('；') + '，已保留可用数据' : null;
-        const examMessage = examSkipped ? '当前学期读取失败，考试安排未更新' : failures.some(({ kind }) => kind === 'exams') ? '考试安排更新失败，已保留原数据' : null;
-        if (login && newAccount && !Object.keys(next).length && exams === undefined) {
-          failure = message ?? '学校学习数据读取失败，请重试';
-          throw diagnosticError ?? Error('INVALID_RESPONSE');
-        }
+        diagnosticError = (failures.find(({ error }) => authFailure(error)) ?? failures.find(({ kind }) => kind !== 'homework') ?? failures[0])?.error;
+        const labels = [...new Set(failures.map(failureLabel))];
+        const message = labels.length ? labels.join('；') + retainedSchoolData : null;
+        const examFailure = failures.find(({ kind }) => kind === 'exams' || kind === 'jw');
+        const examMessage = examFailure ? failureLabel(examFailure) : null;
         progress('正在保存学习数据');
         failure = attendanceNeedsSave ? attendanceSaveFailure : '学校本机数据保存失败，已保留原数据';
         const success = await enqueueWrite(async () => {
@@ -692,27 +738,25 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             delete next.rollcalls;
             delete next.rollcallsAt;
           }
-          if (Object.keys(next).length || exams !== undefined || attendanceNeedsSave) await saveLearning(next, exams);
+          if (login || Object.keys(next).length || attendanceNeedsSave) await saveLearning(next, exams, login ? base : state);
           if (identity !== loginIdentity) return false;
-          publish({ ...next, ...(exams !== undefined ? { exams } : {}), ...(login ? { examMessage, historyMessage: null } : {}),
-            accounts: newAccount ? [...state.accounts, account] : state.accounts,
-            ...(current(version) ? { message } : {}) });
+          if (login) {
+            const accounts = newAccount ? [...base.accounts, account] : base.accounts.map(item => item.lntId === account.lntId ? account : item);
+            publish({ ...base, ...settingsFrom(state), ...next, exams: exams ?? base.exams, accounts, examMessage,
+              message, loginProgress: state.loginProgress });
+          } else publish({ ...next, message });
           return current(version);
         });
         active.historySaved = success && historySaved;
-        if (success && newAccount && changesCurrent) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
-        if (success && sessionFailure) {
-          const retry = handleSessionFailure(sessionFailure.error, loginIdentity);
-          if (message && identity === loginIdentity) publish({ message: retry + '。' + message });
-        }
-        return success && state.authenticated && (login || failures.every(({ kind }) => kind === 'homework'));
+        if (success && changesCurrent) void logRuntime('account-switch', 'success', undefined, Date.now() - started);
+        return success && (login || failures.every(({ kind, error }) => kind === 'homework' && !authFailure(error)));
       } catch (error) {
         diagnosticError = error;
         if (current(version)) {
-          if (newAccount) {
+          if (bound) {
             const restored = await device.discardLogin().catch(error => {
               void logRuntime('cache-write', 'failed', error);
-              failure += '。暂存账号清理失败，请重试';
+              failure += '。恢复原账号失败，请重试';
               return device.load().catch(() => null);
             });
             if (restored && current(version)) {
@@ -725,15 +769,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             }
             return false;
           }
-          const { code, loginStage } = (error as SchoolFailure) ?? {};
-          const retry = authorized ? handleSessionFailure(sessionError ?? error, loginIdentity) : loginRetryMessage(error);
-          if (!authorized || !retry) {
-            const loginFailure = loginStage && Object.hasOwn(loginFailures, loginStage) ? loginFailures[loginStage] : undefined;
-            publish({
-              message: code === 'CANCELLED' ? '已取消学校登录' : loginFailure ?? retry ?? failure });
-          }
+          const { code } = (error as SchoolFailure) ?? {};
+          publish({ message: code === 'CANCELLED' ? '已取消学校登录'
+            : failure + (previous.account ? retainedSchoolData : '') });
         }
-        return current(version) && login && authorized && !newAccount;
+        return false;
       } finally {
         if (current(version) || (login && identity === loginIdentity)) {
           if (login) {
@@ -769,8 +809,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         try { receipt = await send(account); }
         catch (error) {
           diagnosticError = error;
-          const retry = handleSessionFailure(error, version);
-          receipt = { result: 'failed', message: retry ?? '未收到有效回执，提交结果未知，请核实本人记录' };
+          const message = failureLabel({ kind: 'attendance', error });
+          receipt = { result: 'failed', message: authFailure(error) ? message : message + '，提交结果未知，请核实本人记录' };
         }
         void logRuntime('attendance', receipt.result, diagnosticError, Date.now() - started);
         if (identity !== version) return { result: 'failed', message: '登录状态已改变，请刷新核对签到结果' } as AttendanceReceipt;
@@ -805,7 +845,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     let diagnosticError: unknown;
     publish({ historyRefreshing: true, historyMessage: null });
     const task = (async () => {
-      let failure = '历史签到读取失败，已保留原数据';
+      let failure: string | undefined;
       try {
         const history = sortHistory(await readHistory(courses, account));
         if (!current(version)) return false;
@@ -820,7 +860,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         });
       } catch (error) {
         diagnosticError = error;
-        if (current(version) && !handleSessionFailure(error, sessionIdentity)) publish({ historyMessage: failure });
+        if (current(version)) publish({ historyMessage: failure ?? failureLabel({ kind: 'history', error }) + '，已保留原数据' });
         return false;
       } finally {
         if (current(version)) { historyOperation = null; publish({ historyRefreshing: false }); }
@@ -840,7 +880,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     publish({ examRefreshing: true, examMessage: null });
     const task = (async () => {
       try {
-        const exams = await device.readExams!(account);
+        const operation: SchoolReadOperation = {};
+        const { jwTermCode } = await readAcademicCalendar(device, account, now, state.schedule, operation);
+        if (!valid()) return false;
+        const exams = await device.readExams!(account, jwTermCode, operation);
         if (!valid()) return false;
         const success = await enqueueWrite(async () => {
           if (!valid()) return false;
@@ -852,12 +895,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         void logRuntime('school-request', success ? 'success' : 'cancelled', undefined, Date.now() - started);
         return success;
       } catch (error) {
-        if (valid()) {
-          const { code, httpStatus, needsLogin } = (error as SchoolFailure) ?? {};
-          const retry = needsLogin ? handleSessionFailure(error, owner) : loginRetryMessage(error);
-          const reason = retry ?? (httpStatus ? 'HTTP ' + httpStatus : code === 'TIMEOUT' ? '连接超时' : '查询或保存失败');
-          publish({ examMessage: '考试安排更新失败（' + reason + '），已保留原数据' });
-        }
+        if (valid()) publish({ examMessage: failureLabel({ kind: 'exams', error }) + '，已保留原数据' });
         void logRuntime('school-request', 'failed', error, Date.now() - started);
         return false;
       } finally {
@@ -906,7 +944,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       return false;
     } finally { changingAccount = false; }
     void logRuntime('account-switch', 'success', undefined, Date.now() - started);
-    if (!remove) void update('normal');
+    if (!remove) void update();
     return true;
   }
   return {
@@ -919,7 +957,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       let bytes: unknown;
       try { bytes = await device.read('homeworkUpload', { referenceId }, account); }
       catch (error) {
-        handleSessionFailure(error, version);
+        if (identity === version) publish({ message: failureLabel({ kind: 'upload', error }) });
         throw error;
       }
       if (identity !== version || !state.authenticated || state.account?.lntId !== account.lntId || !(bytes instanceof Uint8Array) || bytes.byteLength !== upload.size) throw Error('INVALID_RESPONSE');
@@ -929,17 +967,17 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     restore,
     refreshPendingRollcalls,
     canNotifyRollcall,
-    login() {
+    login(credentials: Credentials) {
       if (initialLogin) return initialLogin;
       if (!state.ready || restoring) {
         return initialLogin = restore().then(() => {
           initialLogin = null;
-          return update('full');
+          return update(credentials);
         });
       }
-      return update('full');
+      return update(credentials);
     },
-    refresh: () => update('normal'),
+    refresh: () => update(),
     refreshHistory,
     refreshExams,
     setSettings,

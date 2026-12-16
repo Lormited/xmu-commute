@@ -4,7 +4,7 @@ import { useLearning } from '@/learning-context';
 import { Button, Choice, Note, RowGroup, SettingRow, SheetScreen } from '@/ui';
 
 export default function Accounts() {
-  const { data, login, logout, selectAccount } = useLearning();
+  const { data, logout, selectAccount } = useLearning();
   const { mode } = useLocalSearchParams<{ mode?: string }>();
   const removing = mode === 'logout';
   const navigation = useNavigation();
@@ -14,10 +14,10 @@ export default function Accounts() {
   const accountIds = useMemo(() => new Set(accounts.map(account => account.lntId)), [accounts]);
   const selectedIds = selected.filter(id => accountIds.has(id));
   const disabled = busy || data.loggingIn;
-  async function choose(id?: number) {
+  async function choose(id: number) {
     if (disabled) return;
     setBusy(true);
-    const ok = id === undefined ? await login() : await selectAccount(id);
+    const ok = await selectAccount(id);
     setBusy(false);
     if (ok && navigation.isFocused()) router.dismissTo('/');
   }
@@ -40,7 +40,7 @@ export default function Accounts() {
       {accounts.length > 0 && <RowGroup>{accounts.map((account, index) =>
         <SettingRow key={account.lntId} haptic disabled={disabled} icon="person-outline" title={account.name || account.studentNumber} value={account.lntId === data.account?.lntId ? '当前账号' : account.studentNumber} last={index === accounts.length - 1} onPress={() => void choose(account.lntId)} />
       )}</RowGroup>}
-      <Button haptic label="新增账号" busy={disabled} onPress={() => choose()} />
+      <Button haptic label="新增账号" busy={disabled} onPress={() => router.replace('/login')} />
     </>}
     {data.message && <Note tone="warning">{data.message}</Note>}
   </SheetScreen>;

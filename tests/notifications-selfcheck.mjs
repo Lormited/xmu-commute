@@ -12,6 +12,8 @@ import { createRuntimeLogger } from '../src/runtime-logger.ts';
 
 const require = createRequire(import.meta.url);
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const loginCredentials = { username: '0042', password: 'fixture' };
+const loginSessions = { lnt: { system: 'lnt' }, jw: { system: 'jw' } };
 const monday = (hour, minute = 0) => Date.UTC(2026, 10, 16, hour - 8, minute);
 const lesson = (id, start, end) => ({ WID: id, BJDM: id, KCMC: id, XQ: 1, KSJCDM: 1, JSJCDM: 2,
   KSSJ: start, JSSJ: end, ZCMC: '9周', JCFADM: '1', JASMC: '', JSXM: '' });
@@ -76,6 +78,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       return next;
     },
     async advance(at) { now = at; for (const [timer, time] of timers) if (time <= now) { timers.delete(timer); timer(); } await flush(); },
+    startJob(token) { current = token; return fixture.runSchoolReminderJob(token); },
     stop(token = current) { if (current === token) current = null; onStop?.({ token }); },
     read: async () => ({ rollcalls: [pending, { ...pending, rollcall_id: 82, status: 'on_call_fine' }, { ...pending, rollcall_id: 83 }] }),
     readHistory: async () => ({ rollcalls: [] }),
@@ -88,7 +91,8 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
   const device = { load: () => fixture.loadLearning(),
     save: value => fixture.saveLearning(value),
     saveSettings: patch => fixture.saveSettings(patch),
-    authenticate: () => fixture.authenticate(),
+    openSession: (system, credentials) => fixture.openSession(system, credentials),
+    bindSessions: (credentials, sessions) => fixture.bindSessions(credentials, sessions),
     discardLogin: () => fixture.discardLogin(),
     select: id => fixture.selectAccount(id),
     remove: ids => fixture.removeAccount(ids),
@@ -102,7 +106,9 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       if (action === 'lntTerms') return fixture.readTerms?.() ?? { semesters: [{ id: 1, name: '本学期', is_active: true }] };
       if (action === 'courses') return { courses };
       if (action === 'history') return fixture.readHistory();
-      if (action === 'jwSchedule') return { success: true, pkjgList: fixture.scheduleRows };
+      if (action === 'jwTerms') return { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季' }] } } };
+      if (action === 'jwWeek') return { success: true, currentZc: 9, zcList: [{ ZC: 9 }, { ZC: 10 }] };
+      if (action === 'jwSchedule') return { success: true, pkjgList: fixture.scheduleRows ?? rows };
       throw Error('UNEXPECTED_READ');
     } };
   const dependencies = {
@@ -213,7 +219,7 @@ for (const newerError of [false, true]) test(`the next poll retries a failed rec
 
   await fixture.advance(monday(10, 1));
   assert.equal(saves, 2);
-  assert.equal(schoolLearning.getSnapshot().message, newerError ? 'LNT 当前学期读取失败，已保留可用数据' : null);
+  assert.equal(schoolLearning.getSnapshot().message, newerError ? '畅课当前学期读取失败（学校服务异常），已保留可用数据' : null);
   await fixture.advance(monday(10, 2));
   assert.equal(saves, 2, 'the saved receipt does not cause another write');
   fixture.stop();
@@ -355,19 +361,40 @@ test('stopping a starting Job releases its shared wait while foreground keeps it
   }
 });
 
-test('a reminder renewal failure stops the Job without scheduling the next lesson', async () => {
+test('a reminder renewal failure stops the current Job and a new Job can notify', async () => {
   const fixture = schoolFixture(new Map(), 41, [lesson('first', '10:00', '10:50'), lesson('later', '14:00', '15:00')]);
   await fixture.schoolLearning.restore();
   await fixture.setSchoolReminders(true);
   await fixture.advance(monday(10));
-  fixture.read = async () => { throw Object.assign(Error('renewal failed'), { needsLogin: true }); };
-  const running = fixture.runSchoolReminderJob('job-1');
+  const read = fixture.read, before = fixture.schoolLearning.getSnapshot();
+  fixture.read = async () => { throw Object.assign(Error('renewal failed'), { code: 'AUTH_REQUIRED', system: 'lnt' }); };
+  const first = fixture.runSchoolReminderJob('job-1');
   await flush();
   assert.deepEqual(fixture.finished, [['job-1', null]]);
-  assert.equal(fixture.schoolLearning.getSnapshot().authenticated, false);
-  assert.deepEqual(fixture.schoolLearning.getSnapshot().account, fixture.account);
+  await first;
+
+  const failed = fixture.schoolLearning.getSnapshot();
+  assert.equal(failed.authenticated, true);
+  assert.match(failed.message, /畅课登录失效/);
+  assert.strictEqual(failed.account, before.account);
+  assert.strictEqual(failed.schedule, before.schedule);
+  assert.strictEqual(failed.rollcalls, before.rollcalls);
+  assert.equal(failed.rollcallsAt, before.rollcallsAt);
   assert.deepEqual(fixture.notices, []);
-  await running;
+
+  fixture.read = read;
+  await fixture.advance(monday(10, 1));
+  assert.deepEqual(fixture.calls.map(([action]) => action), ['rollcalls']);
+  const next = fixture.startJob('job-2');
+  try {
+    await flush();
+    assert.deepEqual(fixture.calls.map(([action]) => action), ['rollcalls', 'rollcalls']);
+    assert.equal(fixture.schoolLearning.getSnapshot().message, null);
+    assert.deepEqual(fixture.notices, ['school-attendance:41:81']);
+    await fixture.advance(monday(11));
+    await next;
+    assert.deepEqual(fixture.finished, [['job-1', null], ['job-2', monday(13, 50)]]);
+  } finally { fixture.stop(); await next; }
 });
 
 test('history and a live receipt preserve an empty Job result when saving', async () => {
@@ -892,29 +919,62 @@ for (const restoreFails of [false, true]) {
     await fixture.schoolLearning.restore();
     await fixture.setSchoolReminders(true);
     const original = await fixture.loadLearning();
-    const target = { ...fixture.account, lntId: 42 };
+    const target = { ...fixture.account, lntId: 42, studentNumber: loginCredentials.username };
     fixture.presented.push({ request: {
       identifier: 'school-attendance:41:81', content: { data: { source: 'school', accountId: 41, rollcallId: '81' } },
     } });
-    fixture.authenticate = async () => ({ ...original, account: target, learning: null });
+    fixture.openSession = async (system, credentials) => {
+      assert.deepEqual(credentials, loginCredentials);
+      return loginSessions[system];
+    };
+    fixture.bindSessions = async (credentials, sessions) => {
+      assert.deepEqual(credentials, loginCredentials);
+      assert.deepEqual(sessions, loginSessions);
+      return { learning: null, account: target, accounts: original.accounts, settings: original.settings };
+    };
+    let discarded = false;
     fixture.discardLogin = async () => {
+      discarded = true;
       if (restoreFails) throw Error('CACHE_STORAGE');
       return original;
     };
     const loadLearning = fixture.loadLearning;
-    fixture.saveLearning = async () => { throw Error('CACHE_STORAGE'); };
-    let finishRead;
-    fixture.read = () => new Promise(resolve => { finishRead = resolve; });
-    const login = fixture.schoolLearning.login();
-    await flush();
-    assert.equal(fixture.schoolLearning.getSnapshot().loggingIn, true);
-    assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 42);
-    assert.equal(typeof finishRead, 'function');
-    await fixture.syncSchoolReminders();
-    assert.deepEqual(fixture.dismissed, []);
-    if (restoreFails) fixture.loadLearning = async () => { throw Error('CACHE_STORAGE'); };
-    finishRead({ rollcalls: [] });
+    const reading = Promise.withResolvers(), saving = Promise.withResolvers();
+    let readingActivities = false, attemptedAccount;
+    fixture.read = async () => {
+      readingActivities = true;
+      return reading.promise;
+    };
+    fixture.saveLearning = async value => {
+      attemptedAccount = value.account;
+      await saving.promise;
+      throw Error('CACHE_STORAGE');
+    };
+    const login = fixture.schoolLearning.login(loginCredentials);
+    try {
+      await flush();
+      assert.equal(readingActivities, true);
+      assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
+      assert.equal(attemptedAccount, undefined);
+      await fixture.syncSchoolReminders();
+      assert.deepEqual(fixture.dismissed, []);
+      reading.resolve({ rollcalls: [] });
+      await flush();
+      assert.deepEqual(attemptedAccount, target);
+      assert.equal(fixture.schoolLearning.getSnapshot().loggingIn, true);
+      assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
+      assert.equal((await loadLearning()).selected.lntId, 41);
+      await fixture.syncSchoolReminders();
+      assert.deepEqual(fixture.dismissed, []);
+      if (restoreFails) fixture.loadLearning = async () => { throw Error('CACHE_STORAGE'); };
+    } finally {
+      reading.resolve({ rollcalls: [] });
+      saving.resolve();
+      await login;
+    }
     assert.equal(await login, false);
+    assert.equal(discarded, true);
+    assert.equal((await loadLearning()).selected.lntId, 41);
     assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 41);
     assert.deepEqual(fixture.dismissed, []);
     await fixture.syncSchoolReminders();
@@ -1126,13 +1186,13 @@ test('cold and warm taps wait for readiness and accept only the current account 
   assert.equal(routes.length, 6);
 });
 
-for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switch', 'failed-logout', 'cleanup-switch']) {
+for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-login', 'failed-switch', 'failed-logout', 'cleanup-switch']) {
   test(`exam reminders drain an in-flight native schedule before ${action}`, async () => {
     const fails = action.startsWith('cancel-') || action.startsWith('failed-');
     const cleanupFails = action === 'cleanup-switch';
     const deliveredDuringTransition = action === 'failed-logout';
     const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
-    const other = { ...account, lntId: 42 };
+    const other = { ...account, lntId: 42, studentNumber: loginCredentials.username };
     const settings = { ...learning.defaultSettings(), examReminders: true };
     const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: '', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
     const pending = new Map();
@@ -1188,14 +1248,28 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
       load: async () => persisted,
       select: () => transition(other),
       remove: () => transition(null),
-      authenticate: () => transition(other),
-      read: async () => { throw Error('OFFLINE'); },
+      openSession: async system => {
+        if (action === 'cancel-login') await transition(other);
+        return loginSessions[system];
+      },
+      bindSessions: async () => state(other),
+      save: value => {
+        assert.deepEqual(value.account, other);
+        return transition(other);
+      },
+      discardLogin: async () => persisted,
+      read: async action => ({
+        todos: { todo_list: [] }, rollcalls: { rollcalls: [] },
+        lntTerms: { semesters: [{ id: 1, name: '本学期', is_active: true }] }, courses: { courses: [] },
+        jwTerms: { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季' }] } } },
+        jwWeek: { success: true, currentZc: 9, zcList: [{ ZC: 9 }] }, jwSchedule: { success: true, pkjgList: [] },
+      })[action],
     }, Date.now, () => false, async () => {}, examNotifications.settleExamAccount);
     await store.restore();
     const scheduling = examNotifications.syncExamReminders(store.getSnapshot);
     await flush();
     assert.equal(typeof release, 'function');
-    const changing = action.endsWith('switch') ? store.selectAccount(42) : action.endsWith('logout') ? store.logout() : store.login();
+    const changing = action.endsWith('switch') ? store.selectAccount(42) : action.endsWith('logout') ? store.logout() : store.login(loginCredentials);
     await flush();
     const committedEarly = transitionStarted;
     api.scheduleNotificationAsync = async item => { pending.set(item.identifier, item); };
@@ -1215,6 +1289,9 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
       assert.deepEqual([...presented], ['school-attendance:41:old', 'school-exam:42:old:60']);
       assert.equal(pending.size, 0);
     } else if (fails) {
+      assert.equal(store.getSnapshot().account.lntId, 41);
+      assert.equal(store.getSnapshot().authenticated, true);
+      assert.equal(persisted.selected.lntId, 41);
       assert.equal(pending.size, settings.examOffsets.length - Number(deliveredDuringTransition));
       await examNotifications.syncExamReminders(store.getSnapshot);
       if (!deliveredDuringTransition) {

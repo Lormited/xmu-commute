@@ -1,22 +1,8 @@
-import { Cookie, CookieJar, defaultPath, domainMatch, pathMatch } from 'tough-cookie';
-import { CAS_LOGIN, IDENTITY } from './school-browser.ts';
-
-export type ImportedCookie = {
-  name: string;
-  value: string;
-  domain?: string | null;
-  path?: string | null;
-  expires?: string | null;
-  secure?: boolean;
-  httpOnly?: boolean;
-  sameSite?: string;
-};
-
+import { Cookie, CookieJar, defaultPath, domainMatch } from 'tough-cookie';
 const schoolHosts = new Set([
-  'lnt.xmu.edu.cn', 'ids.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'c-mobile.xmu.edu.cn', 'jw.xmu.edu.cn',
+  'lnt.xmu.edu.cn', 'ids.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'jw.xmu.edu.cn',
 ]);
 const schoolDomain = 'xmu.edu.cn';
-const captureUrls = [CAS_LOGIN, IDENTITY + '/auth', 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do'];
 
 export function schoolHttpUrl(input: string): URL {
   const authority = /^https:\/\/([a-z.-]+)(?=[/?#]|$)/i.exec(input)?.[1];
@@ -42,30 +28,6 @@ function validCookie(cookie: Cookie) {
     && (!/^__secure-/i.test(key) || secure)
     && (!/^__host-/i.test(key) || (secure && hostOnly && path === '/' && !cookie.pathIsDefault))
     && !cookie.extensions?.some(extension => /^partitioned(?:\s*=|$)/i.test(extension));
-}
-
-export async function captureSchoolCookies(read: (url: string) => Promise<readonly ImportedCookie[]>): Promise<CookieJar> {
-  const jar = new CookieJar();
-  for (const target of captureUrls) {
-    const url = schoolHttpUrl(target);
-    for (const entry of await read(target)) {
-      if (!entry || typeof entry.domain !== 'string' || !entry.domain || !validPath(entry.path)) throw Error('COOKIE_STORAGE');
-      const hostOnly = !entry.domain.startsWith('.');
-      const domain = (hostOnly ? entry.domain : entry.domain.slice(1)).toLowerCase();
-      if (hostOnly ? domain !== url.hostname : !domainMatch(url.hostname, domain, false)) continue;
-      if (!pathMatch(url.pathname, entry.path)) continue;
-      if (typeof entry.name !== 'string' || typeof entry.value !== 'string'
-        || (entry.secure !== undefined && typeof entry.secure !== 'boolean')
-        || (entry.httpOnly !== undefined && typeof entry.httpOnly !== 'boolean')
-        || (entry.expires != null && typeof entry.expires !== 'string')) continue;
-      const expires = entry.expires == null ? 'Infinity' : new Date(entry.expires);
-      if (expires !== 'Infinity' && !(expires.getTime() > Date.now())) continue;
-      const cookie = new Cookie({ key: entry.name, value: entry.value, domain, path: entry.path, hostOnly,
-        secure: entry.secure, httpOnly: entry.httpOnly, sameSite: entry.sameSite, expires });
-      if (validCookie(cookie)) jar.setCookieSync(cookie, url);
-    }
-  }
-  return jar;
 }
 
 export function setSchoolCookies(jar: CookieJar, url: string, headers: readonly (readonly [string, string])[]): boolean {

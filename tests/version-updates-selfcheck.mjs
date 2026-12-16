@@ -410,7 +410,6 @@ try {
     'react/jsx-runtime': { jsx, jsxs },
     '@/learning-context': { useLearning: () => ({ real: true, data }) },
     '@/version-update-view': { VersionUpdateProvider: 'UpdateProvider' },
-    '@/school-browser-view': { SchoolBrowserHost: 'BrowserHost' },
     '@/notification-bridge': { NotificationBridge: 'NotificationBridge' },
   })[name] ?? {} });
   assert.equal(layout.AppContent().props.automatic, undefined);
