@@ -2657,7 +2657,10 @@ test('learning tabs use independent school collections, preserve switching, and 
       assert.match(details, /学校课程/); assert.match(details, /2026-2027学年 第1学期/);
       assert.match(details, /上课时间/); assert.match(details, /暂无本学期排课/);
       assert.doesNotMatch(details, /海韵|测试学期|教学班代码|001-A|授课周/);
-      assert.match(JSON.stringify(app.courseDetail('unknown')), /当前课程不可用/);
+      const unavailable = app.courseDetail('unknown');
+      assert.match(JSON.stringify(unavailable), /当前课程不可用/);
+      app.find(unavailable, props => props?.label === '返回学习').props.onPress();
+      assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['dismissTo', { pathname: '/learning', params: { section: 'courses' } }]);
     }
     pager.props.onChange(0);
     app.render();

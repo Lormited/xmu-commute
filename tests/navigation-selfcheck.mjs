@@ -12,8 +12,6 @@ import appConfig from '../app.config.ts';
 const expo = appConfig();
 assert.deepEqual([...expo.platforms].sort(), ['android', 'ios']);
 
-const courseSource = readFileSync(new URL('../app/course.tsx', import.meta.url), 'utf8');
-assert.match(courseSource, /router\.dismissTo\('\/learning'\)/);
 const accountSource = readFileSync(new URL('../app/accounts.tsx', import.meta.url), 'utf8');
 assert.match(accountSource, /router\.dismissTo\('\/'\)/);
 const stack = StackRouter({ initialRouteName: '(tabs)' });
@@ -49,8 +47,9 @@ const registry = new Map([[root.key, entry(stack)], [tabState.key, entry(tabs)]]
 const routeNode = { children: [{ route: '(tabs)', children: names.map(route => ({ route, children: [] })) }, { route: 'course', children: [] }] };
 
 for (const name of ['index', 'learning', 'profile']) {
+  const params = name === 'learning' ? { section: 'courses' } : undefined;
   const action = resolveNavigationDestination({
-    targetState: { routes: [{ name: '(tabs)', state: { routes: [{ name }] } }] },
+    targetState: { routes: [{ name: '(tabs)', state: { routes: [{ name, params }] } }] },
     navigationState: root, routeNode, registry, action: { type: 'POP_TO', payload: {} },
   });
   const result = registry.get(root.key).reduce(root, action).state;
@@ -58,6 +57,7 @@ for (const name of ['index', 'learning', 'profile']) {
   assert.equal(result.index, 0);
   const selectedTabs = result.routes[0].state;
   assert.equal(selectedTabs.routes[selectedTabs.index].name, name);
+  if (params) assert.equal(selectedTabs.routes[selectedTabs.index].params.section, 'courses');
 }
 
 for (const name of ['index', 'learning']) {
