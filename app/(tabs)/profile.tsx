@@ -4,7 +4,7 @@ import { router } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { Badge, Button, Glass, Icon, RowGroup, Screen, SettingRow, Tap, c, s } from '@/ui';
 export default function Profile() {
-  const { data, login, logout } = useLearning();
+  const { data, logout } = useLearning();
   const [confirmLogout, setConfirmLogout] = useState<'cleanup' | 'reminders' | null>(null);
   const cleanup = !data.account && data.metadataRestoreFailed;
   const reminderCleanup = !cleanup && data.reminderCleanupFailed;
@@ -23,7 +23,7 @@ export default function Profile() {
         {original ? <Icon name="sparkles-outline" size={28} color="#9d86ae" /> : data.account && badge}
       </View>
       {original ? data.account && <View style={s.between}>{name}{badge}</View> : <View style={{ gap: 6 }}>{studentNumber}{data.account && name}</View>}
-      {!data.account && <Button label="学校统一登录" busy={data.loggingIn} onPress={async () => { const ok = await login(); if (ok) router.dismissTo('/'); return ok; }} />}
+      {!data.account && <Button label="学校统一登录" busy={data.loggingIn} onPress={() => router.push('/login')} />}
     </Glass>
     <View style={{ marginHorizontal: 24, marginTop: 28 }}><RowGroup>
       <SettingRow haptic icon="calendar-outline" title="考试安排" onPress={() => router.push('/exams')} />

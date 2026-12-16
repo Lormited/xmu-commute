@@ -11,7 +11,6 @@ export default function Exams() {
       <Button secondary label="刷新考试安排" busy={examRefreshing} disabled={!authenticated || data.loggingIn} onPress={refreshExams} />
       {examMessage && <Note tone="warning">{examMessage}</Note>}
       {!account && <StateCard icon="calendar-outline" title="请先登录学校账号" />}
-      {account && !authenticated && <Note tone="warning">学校会话已失效，请重新登录后刷新。</Note>}
       {exams?.rows.map(exam => <Glass key={exam.id} style={{ padding: 20, gap: 10 }}>
         <Text selectable style={s.rowLabel}>{exam.course}</Text>
         <Text selectable style={s.body}>{dateTimeLabel(exam.date, exam.time)}</Text>

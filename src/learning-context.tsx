@@ -8,7 +8,7 @@ import { schoolScheduleView } from './schedule';
 type SimulationOptions = { method: Method; outcome: AttendanceResult; code: string };
 type Simulation = SimulationOptions & { id: string; owner: number | null };
 const Context = createContext<ReturnType<typeof useLearningValue> | null>(null);
-type SyncFeedback = { refreshing: boolean; result: 'success' | 'offline' | null };
+type SyncFeedback = { refreshing: boolean; result: 'success' | 'error' | null };
 const idleFeedback: SyncFeedback = { refreshing: false, result: null };
 const pendingFeedback: SyncFeedback = { refreshing: true, result: null };
 
@@ -16,7 +16,7 @@ function useSyncFeedback(refreshing?: boolean, message?: string | null) {
   const [previous, setFeedback] = useState(idleFeedback);
   let feedback = previous;
   if (refreshing !== undefined && refreshing !== previous.refreshing) {
-    feedback = refreshing ? pendingFeedback : { refreshing: false, result: message ? 'offline' : 'success' };
+    feedback = refreshing ? pendingFeedback : { refreshing: false, result: message ? 'error' : 'success' };
     setFeedback(feedback);
   }
   useEffect(() => {
@@ -144,7 +144,7 @@ function useLearningValue() {
 
   const todos = useMemo(() => data.todos.map(item => todoView(item, now)), [data.todos, now]);
   return { data, refresh: learning.refresh, refreshHistory, refreshExams: learning.refreshExams, refreshing: syncFeedback.refreshing,
-    syncResult: data.message ? 'offline' as const : syncFeedback.result, historyRefreshing: data.historyRefreshing || historyFeedback.refreshing,
+    syncResult: data.message ? 'error' as const : syncFeedback.result, historyRefreshing: data.historyRefreshing || historyFeedback.refreshing,
     historySyncResult: historyFeedback.result, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,
     login, logout, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders, setSettings, selectAccount,
     submitNumber: learning.submitNumber, submitQr: learning.submitQr, submitLocation: learning.submitLocation, attendanceDismissed: learning.attendanceDismissed,

@@ -1733,7 +1733,7 @@ test('统一认证明确拒绝输入时停止登录，保留当前账号并允�
       return openSession(system, input);
     };
     assert.equal(await f.learning.login(credentials), false);
-    assert.equal(f.learning.getSnapshot().message, '账号或密码错误，请重新输入');
+    assert.equal(f.learning.getSnapshot().loginError, '账号或密码错误，请重新输入');
     assert.equal(f.learning.getSnapshot().loggingIn, false);
     assert.equal(f.learning.getSnapshot().loginProgress, null);
     assert.equal(f.stored(), previous);
