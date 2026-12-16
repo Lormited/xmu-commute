@@ -746,6 +746,36 @@ test('未确认的 IDS 拒绝按系统报告并记录脱敏诊断，保留学习
   }
 });
 
+test('畅课和考试续登遇到明确的 IDS 拒绝时保留缓存并提示退出后新增', async () => {
+  const examForm = casLogin + '?service=' + encodeURIComponent(examEntry);
+  for (const system of ['lnt', 'exam']) {
+    const f = await boundFixture(), app = pages(f);
+    await f.schoolDevice.saveExams(recoveryAccount, { term: '2026-2027-1', rows: [] });
+    await f.learning.restore();
+    const before = f.files.get(cacheName);
+    const form = system === 'lnt' ? formUrl : examForm;
+    f.handler = (url, options) => {
+      if (system === 'lnt' && url.startsWith(lntRoot + 'api/')) return response(url, {}, 401);
+      if (url === examEntry) return redirect(url, examForm);
+      if (url === form && options.method === 'POST') return response(url, rejectedCredentialsHtml, 401, 'text/html');
+      if (url === examForm) return response(url, formHtml, 200, 'text/html');
+      return apiResponse(url, options);
+    };
+    assert.equal(await (system === 'lnt' ? f.learning.refresh() : f.learning.refreshExams()), false);
+    const data = app.render().data;
+    assert.match(system === 'lnt' ? data.message : data.examMessage,
+      /登录失效，请退出账号后新增账号.*已保留/);
+    assert.equal(data.authenticated, true);
+    assert.equal(data.loggingIn, false);
+    assert.deepEqual(app.navigations, []);
+    assert.equal(f.files.get(cacheName), before);
+    assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [form]);
+    assert.ok(f.runtimeRecords.some(([op, result, , status, code]) =>
+      op === 'renewal' && result === 'failed' && status === 401 && code === 'INVALID_CREDENTIALS'));
+    assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /fixture-user|模拟|您提供的用户名或者密码有误/);
+  }
+});
+
 test('迟到的并发失效响应复用同一轮登录失败，独立新请求可以重试', async () => {
   const f = await boundFixture(), late = deferred(), api = apiResponse;
   f.handler = async (url, options) => {
@@ -1286,6 +1316,34 @@ test('首次 API 登录保存失败可重试，不能写入未提交的账号和
     assert.deepEqual(savedSession(f).account, recoveryAccount);
     assert.deepEqual(f.cacheMoves, [cacheName]);
   }
+});
+
+test('首次登录遇到明确的 IDS 拒绝时只提交一次，并可重新输入', async () => {
+  const f = apiFixture(), normal = f.handler;
+  await f.learning.restore();
+  f.handler = (url, options) => options.method === 'POST' && url.startsWith(casLogin)
+    ? response(url, rejectedCredentialsHtml, 401, 'text/html') : normal(url, options);
+  assert.equal(await f.learning.login(credentials), false);
+  assert.equal(f.learning.getSnapshot().message, '账号或密码错误，请重新输入');
+  assert.equal(f.learning.getSnapshot().loggingIn, false);
+  assert.equal(f.files.has(cacheName), false);
+  assert.deepEqual(f.calls.filter(call => call.options.method === 'POST').map(call => call.url), [formUrl]);
+  assert.ok(f.calls.every(call => call.url !== JW_APP));
+  f.handler = normal;
+  assert.equal(await f.learning.login({ ...credentials, password: '模拟新密码' }), true);
+});
+
+test('首次登录教务时 IDS 明确拒绝仍保存已取得的畅课会话和数据', async () => {
+  const f = apiFixture(), normal = f.handler;
+  await f.learning.restore();
+  f.handler = (url, options) => options.method === 'POST' && url === jwFormUrl
+    ? response(url, rejectedCredentialsHtml, 401, 'text/html') : normal(url, options);
+  assert.equal(await f.learning.login(credentials), true);
+  assert.deepEqual(f.learning.getSnapshot().todos.map(({ id }) => id), [todo.id]);
+  assert.ok(savedSession(f).lnt);
+  assert.equal(savedSession(f).jw, undefined);
+  assert.deepEqual(f.calls.filter(call => call.options.method === 'POST' && call.url.startsWith(casLogin)).map(call => call.url),
+    [formUrl, jwFormUrl]);
 });
 
 test('manual login selects the verified identity and preserves global preferences', async () => {
@@ -3358,10 +3416,32 @@ test('real reminder settings report failed scheduling and retry the saved prefer
   assert.equal(f.learning.getSnapshot().classReminderMinutes, 25);
 });
 
+test('API 识别 IDS 凭据 POST 返回的明确拒绝', async () => {
+  const f = apiFixture(), normal = f.handler;
+  for (const system of ['lnt', 'jw']) {
+    const html = system === 'lnt' ? rejectedCredentialsHtml
+      : rejectedCredentialsHtml.replace('>您提供的用户名或者密码有误<', '>\r\n  您提供的用户名或者密码有误\t\n<');
+    f.handler = (url, options) => options.method === 'POST' ? response(url, html, 401, 'text/html') : normal(url, options);
+    await assert.rejects(f.schoolDevice.openSession(system, credentials),
+      { system, code: 'INVALID_CREDENTIALS', message: 'INVALID_CREDENTIALS', httpStatus: 401 });
+  }
+});
+
 test('API 未证实的 IDS 表单消息归为普通失败', async () => {
   const f = apiFixture(), normal = f.handler;
   for (const [status, html, code] of [
     [200, '<span id="showErrorTip">用户名或密码错误</span>', 'AUTH_FAILED'],
+    [200, rejectedCredentialsHtml, 'AUTH_FAILED'],
+    [401, '<span id="showErrorTip">用户名或密码错误</span>', 'HTTP_ERROR'],
+    [401, rejectedCredentialsHtml.replaceAll('span', 'div'), 'HTTP_ERROR'],
+    [401, rejectedCredentialsHtml.replace('您提供', '<b>您</b>提供'), 'HTTP_ERROR'],
+    [401, rejectedCredentialsHtml.replace('您提供', '您 提供'), 'HTTP_ERROR'],
+    [401, rejectedCredentialsHtml.replace('有误', '有误，请重试'), 'HTTP_ERROR'],
+    [401, rejectedCredentialsHtml.replace('id="showErrorTip"', 'data-id="showErrorTip"'), 'HTTP_ERROR'],
+    [401, rejectedCredentialsHtml.replace('id="showErrorTip"', "title=' id=showErrorTip'"), 'HTTP_ERROR'],
+    [401, "<div title='" + rejectedCredentialsHtml.slice(formHtml.length) + "'></div>", 'HTTP_ERROR'],
+    [401, `<!--${rejectedCredentialsHtml}-->`, 'HTTP_ERROR'],
+    [401, `<script>const tip = '${rejectedCredentialsHtml}';</script>`, 'HTTP_ERROR'],
     [500, '<div id="showErrorTip">账号或密码不正确！</div>', 'HTTP_ERROR'],
     [200, formHtml, 'AUTH_FAILED'],
     [500, '{"error":"Internal Server Error"}', 'HTTP_ERROR'],
@@ -3375,6 +3455,12 @@ test('API 未证实的 IDS 表单消息归为普通失败', async () => {
       return response(url, html, status, 'text/html');
     };
     await assert.rejects(f.schoolDevice.openSession('lnt', credentials), { code, message: code });
+  }
+  for (const [method, actual, contentType] of [['GET', formUrl, 'text/html'],
+    ['POST', casLogin, 'text/html'], ['POST', formUrl, 'application/json']]) {
+    f.handler = (url, options) => url === formUrl && (options.method ?? 'GET') === method
+      ? response(actual, rejectedCredentialsHtml, 401, contentType) : normal(url, options);
+    await assert.rejects(f.schoolDevice.openSession('lnt', credentials), { code: 'HTTP_ERROR' });
   }
   assert.ok(!JSON.stringify([f.logs, f.runtimeRecords]).includes(credentials.password));
 });
@@ -3438,6 +3524,7 @@ const formUrl = casLogin + '?service=' + encodeURIComponent('https://c-identity.
 const formHtml = `<form><input name="other" value="ignore"></form>
   <form><input name="username"><input name="password"><input name="cllt" value="qrLogin">
   <input value='1234567890abcdef' id='pwdEncryptSalt'><input name="execution" value="flow&amp;1"></form>`;
+const rejectedCredentialsHtml = formHtml + '<span id="showErrorTip">您提供的用户名或者密码有误</span>';
 async function loginFixture(f, login = credentials) {
   const handler = f.handler;
   f.handler = (url, options) => apiResponse(url, options) ?? handler?.(url, options);

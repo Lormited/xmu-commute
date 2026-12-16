@@ -5,7 +5,7 @@ import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
 import { defaultSettings, settingsFrom, type GlobalSettings, type Account, type SchoolDevice, type Credentials, type SchoolSessions, type SchoolReadOperation } from './learning';
 import { schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
-import { extractSchoolLoginForm, encryptSchoolPassword } from './school-auth.ts';
+import { extractSchoolLoginForm, encryptSchoolPassword, hasSchoolCredentialRejection } from './school-auth.ts';
 import { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
 import { isPosition, wgs84ToGcj02 } from './location-attendance.ts';
@@ -526,6 +526,9 @@ async function openSession(system: System, getCredentials?: () => Credentials | 
     const response = await request(url, version, init, { jar, signal, read: 'navigation' });
     const page = schoolHttpUrl(response.url);
     if (!trusted(page)) throw fail('UNTRUSTED_LINK');
+    if (init.method === 'POST' && page.href === url && page.origin + page.pathname === CAS_LOGIN
+      && response.httpStatus === 401 && response.contentType.split(';', 1)[0].trim().toLowerCase() === 'text/html'
+      && hasSchoolCredentialRejection(response.text)) throw fail('INVALID_CREDENTIALS', 401);
     if (exam && response.httpStatus === 401) throw fail('AUTH_REQUIRED', 401);
     changed = setSchoolCookies(jar, page.href, response.headers) || changed;
     if (redirects.has(response.httpStatus)) {

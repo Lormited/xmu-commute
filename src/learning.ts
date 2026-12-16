@@ -232,6 +232,7 @@ function failureLabel({ kind, error }: { kind: RefreshResource; error: unknown }
   const source = system ?? (kind === 'schedule' || kind === 'exams' || kind === 'jw' ? 'jw' : 'lnt');
   const school = source === 'jw' ? '教务' : '畅课';
   const label = school + refreshFailureLabels[kind];
+  if (code === 'INVALID_CREDENTIALS') return school + '登录失效，请退出账号后新增账号';
   if (code === 'AUTH_FAILED') return label + '（统一认证未完成，请重试）';
   if (code === 'AUTH_REQUIRED') return school + '登录失效，请稍后重试';
   if (code === 'NETWORK') return label + '（网络连接失败）';
@@ -241,7 +242,7 @@ function failureLabel({ kind, error }: { kind: RefreshResource; error: unknown }
 }
 function authFailure(error: unknown) {
   const code = (error as SchoolFailure)?.code;
-  return code === 'AUTH_REQUIRED' || code === 'AUTH_FAILED';
+  return code === 'AUTH_REQUIRED' || code === 'AUTH_FAILED' || code === 'INVALID_CREDENTIALS';
 }
 function readFailure(responses: PromiseSettledResult<unknown>[]) {
   const failures = responses.filter(result => result.status === 'rejected');
@@ -572,6 +573,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
               const code = (error as SchoolFailure)?.code;
               if (code === 'CANCELLED') throw error;
               failures.push({ kind: system, error });
+              if (code === 'INVALID_CREDENTIALS') {
+                if (sessions.lnt || sessions.jw) break;
+                failure = '账号或密码错误，请重新输入';
+                throw error;
+              }
             }
           }
           if (failures.length) failure = failures.map(failureLabel).join('；');
