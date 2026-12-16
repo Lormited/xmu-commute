@@ -2317,10 +2317,7 @@ test('saving homework attachments checks size and cleans only newly created file
     const button = app.find(render(), props => props?.accessibilityRole === 'button');
     assert.equal(button.props.disabled, false);
     button.props.onPress(); await tick();
-    if (message === '附件未保存') {
-      assert.equal(app.toasts.at(-1), message);
-      assert.doesNotMatch(JSON.stringify(render()), /附件未保存/);
-    } else assert.match(JSON.stringify(render()), new RegExp(message));
+    assert.equal(app.toasts.at(-1), message);
   }
   await save('附件未保存');
   assert.deepEqual([...files], [['其他.pdf', 'existing']]);
@@ -2332,6 +2329,36 @@ test('saving homework attachments checks size and cleans only newly created file
   assert.deepEqual(files.get(upload.name), [97, 98, 99]);
   await save('附件未保存');
   assert.deepEqual(files.get(upload.name), [97, 98, 99]);
+});
+
+test('saving a homework attachment still confirms success after a refresh removes the attachment', async () => {
+  const upload = { reference_id: 11, name: '作业.pdf', size: 3, type: 'document', allow_download: true, status: 'ready' };
+  const f = await boundFixture(learningFixture({ todos: [{ ...todo, detail: { description: '', uploads: [upload] } }] }));
+  await f.learning.restore();
+  const write = deferred();
+  const files = new Map();
+  f.todoDirectory = {
+    list: () => [],
+    createFile: name => ({
+      async write(bytes) {
+        files.set(name, Array.from(bytes));
+        await write.promise;
+      },
+    }),
+  };
+  f.handler = async url => url.endsWith('/api/uploads/reference/11/blob')
+    ? response(url, 'abc', 200, 'application/octet-stream') : undefined;
+  const app = pages(f); app.render();
+  const render = () => app.todoDetail('homework:3:7', String(recoveryAccount.lntId));
+  const button = app.find(render(), props => props?.accessibilityLabel === '下载 作业.pdf');
+  button.props.onPress(); await tick();
+  assert.deepEqual(files.get(upload.name), [97, 98, 99]);
+  assert.equal(await f.learning.refresh(), true);
+  app.render();
+  assert.deepEqual(todoPageContents(render()), ['学校返回的作业', '课程']);
+  assert.deepEqual(app.toasts, []);
+  write.resolve(); await tick();
+  assert.deepEqual(app.toasts, ['附件已保存']);
 });
 
 test('cached home without a school session does not accept pull feedback', async () => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Keyboard, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router';
-import { Location, LocationProfile, LocationProvider } from 'expo-location/next';
+import * as LegacyLocation from 'expo-location';
 import { useLearning } from '@/learning-context';
 import { cleanCode, type AttendanceResult, type Method } from '@/learning-model';
 import { attendanceCodeQueryErrorText, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
@@ -35,7 +35,7 @@ export default function Attendance() {
   const queryLock = useRef(false);
   const mounted = useRef(true);
   const closing = useRef(false);
-  const locationRequest = useRef<{ cancelled: boolean } | null>(null);
+  const locationRequest = useRef<{ cancelled: boolean; androidFixPending: boolean } | null>(null);
   const busy = phase === 'submitting' || phase === 'locating';
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
   const eligible = simulated ? !!local : !!rollcall && data.authenticated && !data.loggingIn && !data.pendingAttendance[rollcallId] && !data.attendance[rollcallId];
@@ -52,7 +52,9 @@ export default function Attendance() {
   useEffect(() => navigation.addListener('blur', () => {
     const request = locationRequest.current;
     if (!request) return;
-    request.cancelled = true; locationRequest.current = null;
+    request.cancelled = true;
+    if (request.androidFixPending) return;
+    locationRequest.current = null;
     busyRef.current = false; setPhase('input');
   }), [navigation]);
   useEffect(() => {
@@ -97,34 +99,47 @@ export default function Attendance() {
   }
   async function locate() {
     if (demo || !mounted.current || !navigation.isFocused() || !eligible || busyRef.current || phase !== 'input' || closing.current) return;
-    const request = { cancelled: false };
+    const request = { cancelled: false, androidFixPending: false };
     locationRequest.current = request;
     busyRef.current = true;
     setPhase('locating'); setMessage('');
     try {
-      const permission = await Location.requestForegroundPermissions();
+      // The next entry point loads its native module on import.
+      const systemLocation = Platform.OS === 'android'
+        ? require('expo-location/next') as typeof import('expo-location/next')
+        : null;
+      const permission = await (systemLocation
+        ? systemLocation.Location.requestForegroundPermissions()
+        : LegacyLocation.requestForegroundPermissionsAsync());
       if (!mounted.current || closing.current || request.cancelled) return;
       if (!permission.granted) {
         setPhase('input');
         showSystemToast('定位权限未允许');
         return;
       }
-      if (Platform.OS === 'android') Location.setLocationProvider(LocationProvider.Android());
-      const position = await Location.getPosition({
-        profile: LocationProfile.OTHER_NAVIGATION, timeout: 15, maxCachedAge: maxLocationAgeSeconds,
-      });
-      if (!mounted.current || closing.current || request.cancelled) return;
-      // The native timeout can return an older cached fix.
-      const now = Date.now();
-      if (!position || !(position.timestamp >= now - maxLocationAgeSeconds * 1000 && position.timestamp <= now)) {
-        throw new Error('No recent location available');
+      let coords: LegacyLocation.LocationObjectCoords;
+      if (systemLocation) {
+        const { Location, LocationProfile, LocationProvider } = systemLocation;
+        Location.setLocationProvider(LocationProvider.Android());
+        request.androidFixPending = true;
+        const position = await Location.getPosition({
+          profile: LocationProfile.OTHER_NAVIGATION, timeout: 15, maxCachedAge: 0,
+        });
+        // A failed native reading can return an older cached fix.
+        const now = Date.now();
+        if (!position || !(position.timestamp >= now - maxLocationAgeSeconds * 1000 && position.timestamp <= now)) {
+          throw new Error('No recent location available');
+        }
+        const { coordinates, horizontalAccuracy, altitude, verticalAccuracy, heading, speed } = position;
+        coords = { ...coordinates, accuracy: horizontalAccuracy, altitude, altitudeAccuracy: verticalAccuracy, heading, speed };
+      } else {
+        const position = await LegacyLocation.getCurrentPositionAsync({ accuracy: LegacyLocation.Accuracy.High });
+        coords = position.coords;
       }
-      const { coordinates, horizontalAccuracy, altitude, verticalAccuracy, heading, speed } = position;
+      if (!mounted.current || closing.current || request.cancelled) return;
       locationRequest.current = null;
       setPhase('submitting');
-      const receipt = await submitLocation(rollcallId, {
-        ...coordinates, accuracy: horizontalAccuracy, altitude, altitudeAccuracy: verticalAccuracy, heading, speed,
-      });
+      const receipt = await submitLocation(rollcallId, coords);
       finishSchoolReceipt(receipt);
     } catch {
       if (mounted.current && !closing.current && !request.cancelled) {
@@ -132,7 +147,11 @@ export default function Attendance() {
         showSystemToast('无法获取当前位置');
       }
     } finally {
-      if (!request.cancelled) { locationRequest.current = null; busyRef.current = false; }
+      if (!request.cancelled || locationRequest.current === request) {
+        locationRequest.current = null;
+        busyRef.current = false;
+        if (request.cancelled && mounted.current && !closing.current) setPhase('input');
+      }
     }
   }
   function submit(value?: string) {

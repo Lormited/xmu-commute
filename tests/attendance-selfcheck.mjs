@@ -49,7 +49,7 @@ runInNewContext(readFileSync(new URL('react-navigation/native-stack/views/Native
 });
 
 // Drive the real screen callbacks; native dismissal is represented separately from requesting back.
-function screen(learning, params, { location = {}, parent, queryReply = async () => '0000' } = {}) {
+function screen(learning, params, { location = {}, platform = 'android', parent, queryReply = async () => '0000' } = {}) {
   const stackState = parent?.stackState ?? { routes: [{ key: 'tabs-1', name: '(tabs)' }], index: 0 };
   let route, nativeScene;
   const queries = [], toasts = [];
@@ -112,13 +112,17 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
     Date: class extends Date { static now() { return locationEpoch + now; } },
     require(name) {
       if (name === 'react') return react;
-      if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: 'android' }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
+      if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: platform }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
       if (name === 'expo-router') return { useLocalSearchParams: () => route.params, useNavigation: () => navigation, useIsFocused: () => focused };
-      if (name === 'expo-location/next') return {
-        Location: { setLocationProvider() {}, ...location },
-        LocationProfile: { OTHER_NAVIGATION: 'otherNavigation' },
-        LocationProvider: { Android: () => 'Android' },
-      };
+      if (name === 'expo-location') return { Accuracy: { High: 4 }, ...location };
+      if (name === 'expo-location/next') {
+        assert.equal(platform, 'android', 'only Android loads the system-location module');
+        return {
+          Location: { setLocationProvider() {}, ...location },
+          LocationProfile: { OTHER_NAVIGATION: 'otherNavigation' },
+          LocationProvider: { Android: () => 'Android' },
+        };
+      }
       if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ bottom: 0 }) };
       if (name === '@/learning-context') return { useLearning: () => context };
       if (name === '@/learning-model') return data;
@@ -376,7 +380,7 @@ test('the query button is locked while filling', async () => {
   assert.equal(app.pulses, 1);
 });
 
-async function realScreen(reply = async () => ({ result: 'success', message: '学校确认签到成功' }), method = 'number', selectedId = '81', location = {}, demoMode = false) {
+async function realScreen(reply = async () => ({ result: 'success', message: '学校确认签到成功' }), method = 'number', selectedId = '81', location = {}, demoMode = false, platform = 'android') {
   const answers = [], activities = [
     { rollcall_id: 81, course_id: 301, course_title: '学校返回的活动名称', rollcall_time: '2026-12-09T08:30:00+08:00', is_number: method === 'number', is_radar: method === 'radar' },
     { rollcall_id: 82, course_id: 301, course_title: '同课另一个活动', is_number: true },
@@ -412,7 +416,7 @@ async function realScreen(reply = async () => ({ result: 'success', message: '�
   const learning = createLearning(device);
   assert.equal(await learning.login(credentials), true);
   assert.equal(saved?.account.lntId, account.lntId);
-  const app = screen(learning, { id: selectedId, ...(demoMode ? { demo: '1' } : {}) }, { location });
+  const app = screen(learning, { id: selectedId, ...(demoMode ? { demo: '1' } : {}) }, { location, platform });
   await app.flush();
   return { app, learning, answers, device };
 }
@@ -708,7 +712,7 @@ test('location attendance requests one high-accuracy Android system fix on tap a
   button.props.onPress(); button.props.onPress(); app.rerender();
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '正在获取位置'));
   await app.flush();
-  assert.deepEqual(calls, ['permission', 'Android', { profile: 'otherNavigation', timeout: 15, maxCachedAge: 3 }]);
+  assert.deepEqual(calls, ['permission', 'Android', { profile: 'otherNavigation', timeout: 15, maxCachedAge: 0 }]);
   assert.deepEqual(answers, [{ id: '81', position: {
     latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: 3, heading: 0, speed: 0,
   } }]);
@@ -717,6 +721,22 @@ test('location attendance requests one high-accuracy Android system fix on tap a
   app.advance(1000); assert.equal(app.backRequests, 1);
   app.dismiss(); app.transitionEnd(true);
   assert.deepEqual(app.state.rollcalls.map(item => item.id), ['82']);
+});
+
+test('location attendance on iOS and web uses legacy permission and high-accuracy coordinates', async () => {
+  const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
+  for (const platform of ['ios', 'web']) {
+    const calls = [];
+    const { app, answers } = await realScreen(undefined, 'radar', '81', {
+      requestForegroundPermissionsAsync: async () => { calls.push('legacy permission'); return { granted: true }; },
+      getCurrentPositionAsync: async options => { calls.push({ ...options }); return { coords: position, timestamp: 0 }; },
+    }, false, platform);
+    const button = app.find(node => node.props?.label === '获取位置并签到');
+    button.props.onPress(); button.props.onPress(); await app.flush();
+    assert.deepEqual(calls, ['legacy permission', { accuracy: 4 }], platform);
+    assert.deepEqual(answers, [{ id: '81', position }], platform);
+    assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
+  }
 });
 
 test('location attendance rejects stale fixes, including a cached fix returned at timeout, and accepts a 3-second-old fix on retry', async () => {
@@ -855,7 +875,7 @@ test('a covered QR sheet releases the camera and accepts a fresh scan when focus
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '学校确认签到成功'));
 });
 
-test('focus restores location input without reviving old permission or location work or unlocking a newer request', async () => {
+test('refocusing permits a retry after the old Android fix settles or before a cancelled permission can start one', async () => {
   const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
   for (const stage of ['permission', 'location']) for (const returned of ['before-focus', 'after-focus']) {
     let resolveOld, resolveFresh, permissions = 0, reads = 0;
@@ -865,15 +885,25 @@ test('focus restores location input without reviving old permission or location 
       requestForegroundPermissions: async () => ++permissions === 1 && stage === 'permission' ? old : { granted: true },
       getPosition: async () => ++reads === 1 && stage === 'location' ? old : fresh,
     });
-    app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
+    const start = app.find(node => node.props?.label === '获取位置并签到');
+    start.props.onPress(); await app.flush();
     app.blur();
     const oldValue = stage === 'permission' ? { granted: true } : locationFix(position);
     if (returned === 'before-focus') { resolveOld(oldValue); await app.flush(); }
     app.focus();
+    if (stage === 'location' && returned === 'after-focus') {
+      start.props.onPress(); await app.flush();
+      assert.equal(permissions, 1, 'an outstanding Android fix blocks a second request');
+      assert.equal(reads, 1);
+      assert.ok(app.find(node => node.type === 'Text' && node.props.children === '正在获取位置'));
+      resolveOld(oldValue); await app.flush();
+      assert.deepEqual(answers, []);
+      assert.deepEqual(app.toasts, []);
+    }
     const retry = app.find(node => node.props?.label === '获取位置并签到');
     assert.ok(retry, stage + ' ' + returned + ' restores a usable sheet');
     retry.props.onPress(); await app.flush();
-    if (returned === 'after-focus') { resolveOld(oldValue); await app.flush(); }
+    if (stage === 'permission' && returned === 'after-focus') { resolveOld(oldValue); await app.flush(); }
     assert.equal(answers.length, 0, 'cancelled work cannot submit after focus returns');
     assert.ok(app.find(node => node.type === 'Text' && node.props.children === '正在获取位置'));
     retry.props.onPress(); await app.flush();

@@ -18,13 +18,11 @@ export default function TodoDetail() {
   const { id, accountId } = useLocalSearchParams<{ id: string; accountId?: string }>();
   const { data, demo } = useLearning();
   const [downloading, setDownloading] = useState(false);
-  const [downloadMessage, setDownloadMessage] = useState('');
   const todo = todoDetail(data, id, accountId);
   const unavailable = !data.account || !todo;
   useEffect(() => { if (data.ready && unavailable) showSystemToast('作业不可用'); }, [data.ready, unavailable]);
   async function download(upload: HomeworkUpload) {
     setDownloading(true);
-    setDownloadMessage('');
     try {
       const directory = await Directory.pickDirectoryAsync();
       const bytes = await schoolLearning.readHomeworkUpload(id, accountId, upload.reference_id);
@@ -34,7 +32,7 @@ export default function TodoDetail() {
       const file = directory.createFile(name, 'application/octet-stream');
       try { await file.write(bytes); }
       catch (error) { file.delete(); throw error; }
-      setDownloadMessage('附件已保存');
+      showSystemToast('附件已保存');
     } catch (error) {
       showSystemToast((error as { code?: string })?.code === 'NETWORK' ? '网络连接失败' : '附件未保存');
     }
@@ -56,7 +54,6 @@ export default function TodoDetail() {
             <Icon name="download-outline" color={c.accent} size={20} /><Text style={s.actionText}>{downloading ? '下载中…' : '下载'}</Text>
           </Pressable> : <Text style={s.small}>不可下载</Text>}
         </View>)}
-        {!!downloadMessage && <Text style={s.small}>{downloadMessage}</Text>}
       </View>}
       {!!description && <View style={s.detailLine}><Text accessibilityRole="header" style={s.small}>正文</Text><Text selectable style={s.rowLabel}>{description}</Text></View>}
     </View>}
