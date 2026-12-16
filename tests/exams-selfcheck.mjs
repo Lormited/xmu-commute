@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { examTermCode, examsFrom } from '../src/exams.ts';
 
 test('exam term follows active academic term beyond teaching weeks', () => {
-  assert.equal(examTermCode('2026-2027第1学期'), '2026-2027-1');
-  assert.equal(examTermCode('2026-2027第2学期'), '2026-2027-2');
+  assert.equal(examTermCode('20261'), '2026-2027-1');
+  assert.equal(examTermCode('20262'), '2026-2027-2');
   assert.throws(() => examTermCode('未知学期'));
 });
 
@@ -46,7 +46,12 @@ test('exam refresh is independent, persists the selected account and retains cac
   let cached = null, fail = false;
   const device = {
     load: async () => ({ learning: { version: 1, account, todos: [], todosAt: 1000, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], rollcallsAt: null, attendance: {} }, account, selected: account, accounts: [account], settings: defaultSettings(), exams: cached }),
-    readExams: async owner => { assert.equal(owner.lntId, 42); if (fail) throw Error('NETWORK'); return { term: '2026-2027-1', rows: [exam] }; },
+    read: async action => {
+      if (action === 'jwTerms') return { datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季' }] } } };
+      assert.equal(action, 'jwWeek');
+      return { success: true, currentZc: '8', zcList: [{ ZC: 8 }] };
+    },
+    readExams: async (owner, term) => { assert.equal(owner.lntId, 42); assert.equal(term, '20261'); if (fail) throw Error('NETWORK'); return { term: '2026-2027-1', rows: [exam] }; },
     saveExams: async (owner, value) => { assert.equal(owner.lntId, 42); cached = value; },
   };
   const learning = createLearning(device, () => 2000);

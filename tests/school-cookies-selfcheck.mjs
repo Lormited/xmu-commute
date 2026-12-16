@@ -9,13 +9,12 @@ const jw = 'https://jw.xmu.edu.cn';
 const profile = lnt + '/api/profile';
 const cas = ids + '/authserver/login';
 const identity = 'https://c-identity.xmu.edu.cn/auth/realms/xmu/protocol/openid-connect/auth';
-const mobile = 'https://c-mobile.xmu.edu.cn/';
 const terms = jw + '/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do';
 
-test('HTTP cookie targets are the five exact HTTPS school hosts', () => {
-  for (const url of [profile, cas, identity, mobile, terms]) assert.equal(schoolHttpUrl(url).href, url);
+test('HTTP cookie targets are the four exact HTTPS school hosts', () => {
+  for (const url of [profile, cas, identity, terms]) assert.equal(schoolHttpUrl(url).href, url);
   for (const url of [
-    'http://lnt.xmu.edu.cn/', 'https://xmu.edu.cn/', 'https://other.xmu.edu.cn/',
+    'http://lnt.xmu.edu.cn/', 'https://xmu.edu.cn/', 'https://c-mobile.xmu.edu.cn/', 'https://other.xmu.edu.cn/',
     'https://lnt.xmu.edu.cn.evil.test/', 'https://sub.lnt.xmu.edu.cn/', '//lnt.xmu.edu.cn/',
     'https://lnt.xmu.edu.cn:443/', 'https://lnt.xmu.edu.cn:444/', 'https://lnt.xmu.edu.cn:/',
     'https://user:pass@lnt.xmu.edu.cn/', 'https://@lnt.xmu.edu.cn/', 'https://lnt.xmu.edu.cn./',

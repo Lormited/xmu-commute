@@ -9,10 +9,12 @@ test('account-password form keeps its own hidden fields and salt', () => {
       <input type="hidden" name="execution" value="e1s1" />
       <input id="pwdEncryptSalt" value="1234567890abcdef" />
       <input name="cllt" value="qrLogin" />
+      <input name="passwordText" value="" />
+      <input name="fidoToken" value="" />
     </form>`;
 
   assert.deepEqual(extractSchoolLoginForm(html), {
-    fields: { lt: '', execution: 'e1s1', cllt: 'qrLogin' },
+    fields: { lt: '', execution: 'e1s1' },
     salt: '1234567890abcdef',
   });
 });

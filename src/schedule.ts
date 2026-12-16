@@ -13,7 +13,8 @@ export function schoolWeekday(date: Date) {
 
 export type SchoolScheduleRow = { WID: string; BJDM: string; KCMC: string; JASMC: string; JSXM: string;
   XQ: number; KSJCDM: number; JSJCDM: number; KSSJ: string; JSSJ: string; ZCMC: string; JCFADM: string };
-export type SchoolSchedule = { jwTermCode: string; name: string; currentWeek: number; weeks: number[]; weekAt: number; rows: SchoolScheduleRow[] };
+type AcademicCalendar = { jwTermCode: string; name: string; currentWeek: number; weeks: number[]; weekAt: number };
+export type SchoolSchedule = AcademicCalendar & { rows: SchoolScheduleRow[] };
 function number(value: unknown) {
   const parsed = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
   if (!Number.isSafeInteger(parsed) || (parsed as number) < 1) throw Error('INVALID_SCHEDULE');
@@ -75,20 +76,22 @@ function weeksFrom(value: unknown): Pick<SchoolSchedule, 'currentWeek' | 'weeks'
   if (weeks.some(week => week < 1)) throw Error('INVALID_WEEKS');
   return { currentWeek: response.currentZc == null || response.currentZc === '' ? 0 : weekNumber(response.currentZc), weeks };
 }
-export async function readSchedule(device: SchoolDevice, account: Account, now = Date.now, cached: SchoolSchedule | null = null): Promise<SchoolSchedule> {
+export async function readAcademicCalendar(device: Pick<SchoolDevice, 'read'>, account: Account, now = Date.now, cached: SchoolSchedule | null = null): Promise<AcademicCalendar> {
   const elapsedWeeks = cached ? weeksSince(schoolClock(new Date(now())), monday(schoolClock(new Date(cached.weekAt)))) : 0;
   if (cached && cached.weeks.includes(cached.currentWeek + elapsedWeeks)) {
-    const rows = await device.read('jwSchedule', { jwTermCode: cached.jwTermCode }, account);
-    return { ...cached, rows: scheduleRowsFrom(rows) };
+    return cached;
   }
   for (const candidate of termsFrom(await device.read('jwTerms', undefined, account))) {
     const week = weeksFrom(await device.read('jwWeek', { jwTermCode: candidate.jwTermCode }, account));
     if (!week.weeks.includes(week.currentWeek)) continue;
-    const weekAt = now();
-    const rows = await device.read('jwSchedule', { jwTermCode: candidate.jwTermCode }, account);
-    return { ...candidate, ...week, weekAt, rows: scheduleRowsFrom(rows) };
+    return { ...candidate, ...week, weekAt: now() };
   }
   throw Error('NO_CURRENT_TERM');
+}
+
+export async function readSchedule(device: Pick<SchoolDevice, 'read'>, account: Account, calendar: AcademicCalendar): Promise<SchoolSchedule> {
+  const rows = await device.read('jwSchedule', { jwTermCode: calendar.jwTermCode }, account);
+  return { ...calendar, rows: scheduleRowsFrom(rows) };
 }
 
 function teachingWeeks(value: string) {

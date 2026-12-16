@@ -1815,7 +1815,7 @@ test('只有教务会话且没有畅课学期时，已有账号仍更新考试�
     };
     const exams = { term: '2026-2027-1', rows: [] };
     f.device.readExams = async (...args) => {
-      assert.deepEqual(args, [boundAccount]);
+      assert.deepEqual(args, [boundAccount, '20261']);
       f.calls.push('exams');
       return exams;
     };
@@ -1847,7 +1847,7 @@ test('首登遇到请求失败时保存已发出的成功结果，只停止该�
       const { read } = f.device;
       f.device.read = async action => {
         if (system === 'lnt' && action === 'rollcalls') throw { code };
-        if (system === 'lnt' && ['todos', 'lntTerms'].includes(action) || system === 'jw' && action === 'jwTerms') {
+        if (system === 'lnt' && ['todos', 'lntTerms'].includes(action) || system === 'jw' && action === 'jwSchedule') {
           f.calls.push(action);
           await gate.promise;
           return schoolData(action);
@@ -1862,7 +1862,7 @@ test('首登遇到请求失败时保存已发出的成功结果，只停止该�
       const pending = f.learning.login(credentials);
       await tick();
       try {
-        const issued = system === 'lnt' ? ['todos', 'lntTerms'] : ['jwTerms', 'exams'];
+        const issued = system === 'lnt' ? ['todos', 'lntTerms'] : ['jwTerms', 'jwWeek', 'jwSchedule', 'exams'];
         assert.ok(issued.every(action => f.calls.includes(action)));
         assert.ok(f.learning.getSnapshot().message?.includes(label));
       } finally {
@@ -1873,9 +1873,9 @@ test('首登遇到请求失败时保存已发出的成功结果，只停止该�
       assert.match(message, new RegExp((system === 'lnt' ? '畅课' : '教务') + '.*' + label));
       assert.equal(todosAt, 2000);
       assert.equal(coursesAt, system === 'lnt' ? null : 2000);
-      assert.equal(scheduleAt, system === 'jw' ? null : 2000);
+      assert.equal(scheduleAt, 2000);
       assert.deepEqual(savedExams, system === 'jw' ? null : exams);
-      const blocked = system === 'lnt' ? ['homework', 'courses', 'history'] : ['jwWeek', 'jwSchedule'];
+      const blocked = system === 'lnt' ? ['homework', 'courses', 'history'] : [];
       assert.ok(blocked.every(action => !f.calls.includes(action)));
     }
   }

@@ -1,6 +1,6 @@
 import { Cookie, CookieJar, defaultPath, domainMatch } from 'tough-cookie';
 const schoolHosts = new Set([
-  'lnt.xmu.edu.cn', 'ids.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'c-mobile.xmu.edu.cn', 'jw.xmu.edu.cn',
+  'lnt.xmu.edu.cn', 'ids.xmu.edu.cn', 'c-identity.xmu.edu.cn', 'jw.xmu.edu.cn',
 ]);
 const schoolDomain = 'xmu.edu.cn';
 

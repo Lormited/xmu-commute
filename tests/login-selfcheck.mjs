@@ -73,7 +73,7 @@ test('学号和密码都填好才能登录，错密仅在登录页提示并允�
   const submitted = [];
   const app = await loginPage({
     async openSession(system, credentials) {
-      submitted.push(credentials);
+      submitted.push([system, credentials]);
       throw { code: 'INVALID_CREDENTIALS', system };
     },
   });
@@ -83,14 +83,14 @@ test('学号和密码都填好才能登录，错密仅在登录页提示并允�
   assert.ok(app.button('登录').disabled);
   app.input('密码').onChangeText(' fixture ');
   await app.button('登录').onPress();
-  assert.deepEqual(submitted, [{ username: '001234', password: ' fixture ' }]);
+  assert.deepEqual(submitted, ['lnt', 'jw'].map(system => [system, { username: '001234', password: ' fixture ' }]));
   assert.ok(app.visible('账号或密码错误，请重新输入'));
   assert.equal(app.learning.getSnapshot().message, null);
   assert.deepEqual(app.routes, []);
   app.input('密码').onChangeText('corrected');
   assert.ok(!app.visible('账号或密码错误，请重新输入'));
   await app.button('登录').onPress();
-  assert.equal(submitted.at(-1).password, 'corrected');
+  assert.equal(submitted.at(-1)[1].password, 'corrected');
 });
 
 function submit(app) {

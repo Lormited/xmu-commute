@@ -1,5 +1,5 @@
 import { decodeHTMLStrict } from 'entities';
-import { coursesOnDay, readSchedule, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
+import { coursesOnDay, readAcademicCalendar, readSchedule, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
 import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './learning-model.ts';
 import { isPosition, type Position } from './location-attendance.ts';
@@ -78,7 +78,7 @@ export type SchoolSessions = Partial<Record<'lnt' | 'jw', import('tough-cookie')
 
 export type SchoolDevice = {
   openSession(system: 'lnt' | 'jw', credentials: Credentials, signal?: AbortSignal): Promise<import('tough-cookie').CookieJar>;
-  bindSessions(credentials: Credentials, sessions: SchoolSessions): ReturnType<SchoolDevice['authenticate']>;
+  bindSessions(credentials: Credentials, sessions: SchoolSessions): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings; exams?: ExamCache | null }>;
   load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings; reminderCleanupFailed?: boolean; exams?: ExamCache | null }>;
   select(id: number): ReturnType<SchoolDevice['load']>;
   remove(ids: number[]): ReturnType<SchoolDevice['load']>;
@@ -87,7 +87,7 @@ export type SchoolDevice = {
   discardLogin(): ReturnType<SchoolDevice['load']>;
   clear(): Promise<void>;
   read(...args: [...SchoolRead, account: Account, signal?: AbortSignal]): Promise<unknown>;
-  readExams?(account: Account): Promise<ExamCache>;
+  readExams?(account: Account, jwTermCode?: string): Promise<ExamCache>;
   saveExams?(account: Account, exams: ExamCache): Promise<void>;
   answerNumber(rollcallId: string, numberCode: string, account: Account): Promise<AttendanceReceipt>;
   submitLocation(rollcallId: string, position: Position, account: Account): Promise<AttendanceReceipt>;
@@ -686,10 +686,15 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         }
         if (!current(version)) return false;
         if (sessions.jw) progress('正在读取教务数据');
+        const calendar = (login ? sessions.jw : includeSchedule)
+          ? readAcademicCalendar({ read }, account, now, base.schedule) : undefined;
         const [schedule, exams] = await Promise.all([
-          (login ? sessions.jw : includeSchedule) ? resource('schedule', () => readSchedule({ ...device, read }, account, now, base.schedule)) : undefined,
-          sessions.jw && device.readExams
-            ? resource('exams', () => readDuringLogin('jw', () => device.readExams!(account)))
+          calendar ? resource('schedule', async () => readSchedule({ read }, account, await calendar)) : undefined,
+          calendar && sessions.jw && device.readExams
+            ? resource('exams', async () => {
+              const { jwTermCode } = await calendar;
+              return readDuringLogin('jw', () => device.readExams!(account, jwTermCode));
+            })
             : undefined,
         ]);
         if (!current(version)) return false;
@@ -733,7 +738,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           if (bound) {
             const restored = await device.discardLogin().catch(error => {
               void logRuntime('cache-write', 'failed', error);
-              failure += '。暂存账号清理失败，请重试';
+              failure += '。恢复原账号失败，请重试';
               return device.load().catch(() => null);
             });
             if (restored && current(version)) {
@@ -857,7 +862,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     publish({ examRefreshing: true, examMessage: null });
     const task = (async () => {
       try {
-        const exams = await device.readExams!(account);
+        const { jwTermCode } = await readAcademicCalendar(device, account, now, state.schedule);
+        if (!valid()) return false;
+        const exams = await device.readExams!(account, jwTermCode);
         if (!valid()) return false;
         const success = await enqueueWrite(async () => {
           if (!valid()) return false;

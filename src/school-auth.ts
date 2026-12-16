@@ -2,12 +2,6 @@ import { decodeHTMLStrict } from 'entities';
 import aesjs from 'aes-js';
 import { fromByteArray } from 'base64-js';
 
-export function credentialError(html: string) {
-  const tip = /<[^>]*\sid\s*=\s*["']showErrorTip["'][^>]*>([^<]*)</i.exec(html)?.[1];
-  return !!tip && /^(?:(?:用户名|账号|帐号)或)?密码(?:错误|不正确)[。！!]?$/.test(decodeHTMLStrict(tip).trim());
-}
-
-
 function attribute(tag: string, name: string) {
   const quoted = new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`, 'i').exec(tag);
   if (quoted) return decodeHTMLStrict(quoted[2]);
@@ -21,10 +15,8 @@ export function extractSchoolLoginForm(html: string) {
     for (const [input] of form.matchAll(/<input\b[^>]*>/gi)) {
       const value = attribute(input, 'value') ?? '';
       if (attribute(input, 'id') === 'pwdEncryptSalt') salt = value;
-      else {
-        const name = attribute(input, 'name');
-        if (name) fields[name] = value;
-      }
+      const name = attribute(input, 'name');
+      if (name && ['lt', 'execution', 'captcha', 'dllt'].includes(name)) fields[name] = value;
     }
     if (salt && new TextEncoder().encode(salt).length === 16 && fields.execution) return { fields, salt };
   }

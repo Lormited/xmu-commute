@@ -1,9 +1,9 @@
 export type Exam = { id: string; course: string; date: string; time: string; room: string; startAt: number };
 
-export function examTermCode(name: string) {
-  const match = /^(\d{4})-(\d{4})第([123])学期$/.exec(name.trim());
-  if (!match || Number(match[2]) !== Number(match[1]) + 1) throw Error('INVALID_EXAM_TERM');
-  return match[1] + '-' + match[2] + '-' + match[3];
+export function examTermCode(jwTermCode: string) {
+  const match = /^(\d{4})([123])$/.exec(jwTermCode);
+  if (!match) throw Error('INVALID_EXAM_TERM');
+  return match[1] + '-' + (Number(match[1]) + 1) + '-' + match[2];
 }
 
 function examFrom({ id, course, date, time, room }: Omit<Exam, 'startAt'>): Exam {
@@ -50,8 +50,8 @@ export function examCacheFrom(value: unknown): ExamCache | null {
   const cache = value as ExamCache | null;
   if (!cache || typeof cache.term !== 'string' || !/^\d{4}-\d{4}-[123]$/.test(cache.term) || !Array.isArray(cache.rows)) return null;
   try {
-    const [from, to, semester] = cache.term.split('-');
-    if (examTermCode(from + '-' + to + '第' + semester + '学期') !== cache.term) return null;
+    const [from, , semester] = cache.term.split('-');
+    if (examTermCode(from + semester) !== cache.term) return null;
     const rows = cache.rows.map(row => {
       const parsed = examFrom(row);
       if (parsed.startAt !== row.startAt) throw Error('INVALID_EXAMS');

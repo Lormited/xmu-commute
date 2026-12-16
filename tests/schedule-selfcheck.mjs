@@ -82,7 +82,7 @@ test('daily schedule requests reuse the calendar anchor until the calculated wee
       : { success: true, pkjgList: [] };
   } };
   const cached = { ...term, weekAt: at, rows: [] };
-  const next = await scheduleModule.readSchedule(device, account, () => at + 604800000, cached);
+  const next = await scheduleModule.readSchedule(device, account, await scheduleModule.readAcademicCalendar(device, account, () => at + 604800000, cached));
   assert.deepEqual(calls, [['jwSchedule', { jwTermCode: '20261' }, account]]);
   assert.equal(next.weekAt, at);
   assert.equal(next.currentWeek, 8);
@@ -90,7 +90,7 @@ test('daily schedule requests reuse the calendar anchor until the calculated wee
   assert.deepEqual(next.weeks, term.weeks, 'empty arrangements retain teaching weeks without lessons');
   for (const calendar of [null, { ...cached, weekAt: at - 20 * 604800000 }]) {
     calls.length = 0;
-    const refreshed = await scheduleModule.readSchedule(device, account, () => at, calendar);
+    const refreshed = await scheduleModule.readSchedule(device, account, await scheduleModule.readAcademicCalendar(device, account, () => at, calendar));
     assert.deepEqual(calls, [['jwTerms', undefined, account], ['jwWeek', { jwTermCode: '20261' }, account], ['jwSchedule', { jwTermCode: '20261' }, account]]);
     assert.equal(refreshed.weekAt, at);
   }
