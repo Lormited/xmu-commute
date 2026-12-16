@@ -117,6 +117,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     if (url === lntRoot + 'user/index') return response(url, '<html>课程</html>', 200, 'text/html');
     if (url.includes('kfdxnxqcx')) return response(url, academicTerms);
     if (url.includes('queryXspkjg.do')) return response(url, { success: true, pkjgList: [] });
+    if (url.endsWith('/acquireJxbxx.do')) return response(url, { success: true, data: [{ BJQH: null }] });
     if (url.includes('getZcxx.do')) return response(url, academicWeeks);
     if (url.endsWith('/api/semesters')) return response(url, { semesters: [{ id: 9, name: 'LNT 秋季', is_active: true }] });
     if (url.includes('/my-courses')) return response(url, { courses: [course], pages: 1, total: 1 });
@@ -295,7 +296,10 @@ test('two authorized accounts keep independent caches and sessions across switch
   const monday = Date.parse('2026-11-16T09:30:00+08:00');
   const row = { WID: 'tuesday', BJDM: '001-A', KCMC: '周二课程', JASMC: '教室', JSXM: '张老师', XQ: 2, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   const rows = [row, { ...row, WID: 'tuesday-next', KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150' }];
-  const f = await boundFixture(learningFixture({ schedule: { jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows }, scheduleAt: monday }));
+  const f = await boundFixture(learningFixture({ schedule: {
+    jwTermCode: '20261', name: '测试学期', currentWeek: 8, weeks: [8], weekAt: monday, rows,
+    qqGroups: { [row.BJDM]: { number: '123456789', checkedAt: monday } },
+  }, scheduleAt: monday }));
   const app = pages(f);
   app.todoClock.now = monday;
   const second = { lntId: 43, studentNumber: '004343', name: '第二账号' };
@@ -304,6 +308,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   f.handler = async url => {
     if (url.endsWith('/profile')) return response(url, { id: second.lntId, user_no: second.studentNumber, name: second.name });
     if (url.includes('/todos')) return response(url, { todo_list: [{ ...todo, title: '第二账号待办' }] });
+    if (url.endsWith('/queryXspkjg.do')) return response(url, { success: true, pkjgList: rows });
     if (url.includes('/course/3/student/43/rollcalls')) return response(url, { rollcalls: [
       { rollcall_id: 11, rollcall_time: '2026-11-16T01:15:00Z', title: '课堂签到', student_status: 'on_leave', status: 'on_sick_leave' },
       { rollcall_id: 12, rollcall_time: '2026-11-15T01:15:00Z', title: '课堂签到', student_status: 'on_call', status: 'on_call_leave_early' },
@@ -313,6 +318,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.equal(await login, true);
   assert.deepEqual(Array.from(f.learning.getSnapshot().accounts, item => item.lntId).sort(), [42, 43]);
   assert.equal(f.learning.getSnapshot().todos[0]?.title, '第二账号待办');
+  assert.equal(scheduleModule.schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, undefined);
   const history = f.learning.getSnapshot().history;
   assert.deepEqual(Array.from(history, item => item.status), ['on_sick_leave', 'on_call_leave_early']);
   assert.deepEqual(Array.from(history, item => model.historyLabel(historyView(item).status)), ['未知', '未知']);
@@ -354,6 +360,7 @@ test('two authorized accounts keep independent caches and sessions across switch
   assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /004343|001234|第二账号/);
   assert.equal(f.learning.getSnapshot().todos[0].title, todo.title);
   assert.equal(f.learning.getSnapshot().history.length, 0);
+  assert.equal(scheduleModule.schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, '123456789');
   app.render();
   assert.equal(app.attendanceEntry('模拟签到'), undefined, 'switching accounts clears the previous account’s simulation');
   const home = app.today();
@@ -1827,7 +1834,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   let effectIndex = 0;
   const providerEffects = [];
 
-  const slots = [], navigations = [], toasts = [], focusEffects = [], effects = [];
+  const slots = [], navigations = [], toasts = [], copied = [], openedUrls = [], focusEffects = [], effects = [];
   const todayEffects = [], todayFocusEffects = [], settingsFocusEffects = [], scheduleFocusEffects = [];
   const derivations = { timetable: 0, history: 0 };
   const schedule = { ...scheduleModule, schoolScheduleView(...args) {
@@ -1856,7 +1863,10 @@ function pages(f, { development = true, reminders = null } = {}) {
       }];
     },
   };
-  const native = { ToastAndroid: { SHORT: 0, show: message => toasts.push(message) }, Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { currentState: 'active', addEventListener(_event, listener) {
+  const native = { ToastAndroid: { SHORT: 0, show: message => toasts.push(message) },
+    Clipboard: { setString: value => copied.push(value) },
+    Linking: { openSettings: async () => f.openApplicationSettings?.(), openURL: async url => { openedUrls.push(url); } },
+    AppState: { currentState: 'active', addEventListener(_event, listener) {
     todoClock.listeners.add(listener);
     return { remove() { todoClock.listeners.delete(listener); } };
   } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
@@ -1983,7 +1993,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   });
   function renderLearning() { cursor = 180; return learningPage.default(); }
   const params = { id: '3' };
-  const courseDetail = loadPage('../app/course.tsx', { ...pageMocks,
+  const courseDetail = loadPage('../app/course.tsx', { ...pageMocks, '@/haptics': haptics, '@expo/vector-icons/FontAwesome': { default: 'FontAwesome' },
     'expo-router': { router, useLocalSearchParams: () => params } });
   const todoDetails = loadPage('../app/todo.tsx', { ...pageMocks, react, 'expo-file-system': { Directory: { pickDirectoryAsync: async () => f.todoDirectory } }, '@/school-reminder-device': { schoolLearning: f.learning }, '@/learning': learningModule,
     'expo-router': { useLocalSearchParams: () => params } });
@@ -2003,7 +2013,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     return root.type(root.props);
   }
   return {
-    navigations, toasts, find, expand, todoClock, derivations,
+    navigations, toasts, copied, openedUrls, find, expand, todoClock, derivations,
     get pulses() { return pulses; },
     get sliderTicks() { return sliderTicks; },
     get stateUpdates() { return stateUpdates; },
@@ -2674,6 +2684,63 @@ test('timetable requests require the bound account and send only the term', asyn
   assert.equal(f.calls.length, 1);
 });
 
+test('timetable refresh stores each teaching class group once and restores the association', async () => {
+  const f = await boundFixture(learningFixture({ refreshSchedule: true }));
+  await f.learning.restore();
+  let now = Date.parse('2026-11-16T07:30:00+08:00');
+  let groupPublished = false, unavailable = false;
+  f.learningNow = () => now;
+  const path = '/gsapp/sys/wdkbapp/wdkcb/acquireJxbxx.do';
+  const row = { WID: 'class-row', BJDM: course.course_code, KCMC: '测试课程', XQ: 1,
+    KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  f.handler = async (url, options) => {
+    if (url.endsWith('/queryXspkjg.do')) return response(url, { success: true, pkjgList: [
+      { ...row, WID: 'empty-class', BJDM: 'empty-class' },
+      { ...row, WID: 'unavailable-class', BJDM: 'unavailable-class' },
+      row, { ...row, WID: 'second-row', XQ: 2 },
+      { ...row, WID: 'other-row', BJDM: 'other-class', KBBZ: 'QQ: 987654321' },
+      { ...row, WID: 'unrecognized-format', BJDM: 'unrecognized-format' },
+    ] });
+    if (url.endsWith(path)) {
+      assert.equal(options.method, 'POST');
+      assert.equal(new Headers(options.headers).get('Content-Type'), 'application/x-www-form-urlencoded');
+      if (unavailable) throw Error('offline');
+      if (options.body === 'BJDM=empty-class') return response(url, { success: true, data: [] });
+      if (options.body === 'BJDM=unavailable-class') return response(url, { success: false });
+      if (options.body === 'BJDM=unrecognized-format') return response(url, { success: true, data: [{ BJQH: '请加 QQ: 987654321' }] });
+      const group = options.body === 'BJDM=001-A' ? ' QQ: 123456789 ' : groupPublished ? ' QQ: 567890123 ' : null;
+      return response(url, { success: true, data: [{ BJQH: group, KBBZ: null }] });
+    }
+  };
+  const requests = () => f.calls.filter(call => call.url.endsWith(path)).map(call => call.options.body);
+  assert.equal(await f.learning.refresh(), true);
+  const initialRequests = ['BJDM=empty-class', 'BJDM=unavailable-class', 'BJDM=001-A', 'BJDM=other-class', 'BJDM=unrecognized-format'];
+  assert.deepEqual(requests(), initialRequests);
+  const reopened = fixture(f.files);
+  await reopened.learning.restore();
+  const view = scheduleModule.schoolScheduleView(reopened.learning.getSnapshot());
+  assert.equal(view.courseFor('3').qqGroup, '123456789');
+  assert.equal(view.courseFor('jw:other-class').qqGroup, undefined);
+  assert.equal(view.courseFor('jw:unrecognized-format').qqGroup, undefined);
+  assert.equal(await f.learning.refresh(), true);
+  assert.deepEqual(requests(), [...initialRequests, 'BJDM=unavailable-class'],
+    'reuse successful lookups within a week and retry the failed class');
+  const week = 7 * 86_400_000;
+  now += week;
+  unavailable = true;
+  const beforeFailure = requests().length;
+  assert.equal(await f.learning.refresh(), true, 'the supplementary request cannot fail timetable refresh');
+  assert.deepEqual(requests().slice(beforeFailure), ['BJDM=empty-class'], 'transport failure stops the remaining lookups');
+  let nextView = scheduleModule.schoolScheduleView(f.learning.getSnapshot());
+  assert.equal(nextView.courseFor('3').qqGroup, '123456789');
+  assert.equal(nextView.courseFor('jw:other-class').qqGroup, undefined);
+  unavailable = false;
+  groupPublished = true;
+  assert.equal(await f.learning.refresh(), true);
+  nextView = scheduleModule.schoolScheduleView(f.learning.getSnapshot());
+  assert.equal(nextView.courseFor('jw:other-class').qqGroup, '567890123', 'a group published after the first refresh becomes visible');
+});
+
 test('decrement at the minimum teaching week keeps following the calendar into Monday', async () => {
   const sunday = Date.parse('2026-11-15T23:55:00+08:00');
   const schedule = { jwTermCode: '20261', name: '测试学期', currentWeek: 1, weeks: [1, 2], weekAt: sunday, rows: [] };
@@ -2696,8 +2763,9 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const weekday = 1;
   const row = { WID: 'school-row', BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室 101', JSXM: '张老师', XQ: weekday, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   const englishTermName = 'Fall semester of the 2026-2027 academic year';
-  f.handler = async url => url.includes('kfdxnxqcx') ? response(url, { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName, XNXQYWMC: englishTermName }] } } })
+  f.handler = async (url, options) => url.includes('kfdxnxqcx') ? response(url, { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName, XNXQYWMC: englishTermName }] } } })
     : url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'monday-later', ZCMC: '10周' }, { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '学校教室 102', ZCMC: '8-10周，双周' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
+    : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? ' QQ: 123456789 ' : null }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = loginFixture(f);
   app.todoClock.now = morning;
@@ -2723,7 +2791,20 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.equal(app.pulses, pulses + 1);
   const route = app.navigations.at(-1)[1];
   assert.equal(route.pathname, '/course');
-  const details = JSON.stringify(app.courseDetail(route.params.id, route.params.session, route.params.week));
+  const openingCalls = f.calls.length;
+  const detail = app.courseDetail(route.params.id, route.params.session, route.params.week);
+  const details = JSON.stringify(detail);
+  assert.match(details, /授课学期.*课程群号.*123456789/);
+  const groupNumber = app.find(detail, props => props?.children === '123456789' && typeof props.onLongPress === 'function');
+  const copyPulses = app.pulses;
+  groupNumber.props.onLongPress();
+  assert.deepEqual(app.copied, ['123456789']);
+  assert.equal(app.pulses, copyPulses + 1);
+  assert.equal(app.toasts.at(-1), '已复制');
+  const qq = app.find(detail, props => props?.label === '打开 QQ 群名片');
+  assert.ok(app.find(qq, props => props?.name === 'qq'));
+  qq.props.onPress();
+  assert.deepEqual(app.openedUrls, ['mqqapi://card/show_pslcard?src_type=internal&version=1&uin=123456789&card_type=group&source=qrcode']);
   assert.match(details, /08:00 — 09:40/); assert.match(details, /10:10 — 11:50/); assert.match(details, /学校教室 101/); assert.match(details, /学校教室 102/); assert.match(details, /张老师/);
   assert.equal((details.match(/周一 08:00 — 09:40/g) ?? []).length, 1);
   assert.equal((details.match(/周三 10:10 — 11:50/g) ?? []).length, 1);
@@ -2742,6 +2823,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.ok(wednesday); wednesday.props.onPress();
   const scheduleRoute = app.navigations.at(-1)[1];
   assert.equal(JSON.stringify(app.courseDetail(scheduleRoute.params.id, scheduleRoute.params.session, scheduleRoute.params.week)), details);
+  assert.equal(f.calls.length, openingCalls, 'opening details and copying use timetable data without school requests');
   await context.setSettings({ showWeekends: true }); context = app.render();
   const grid = app.weekGrid(8);
   const overlap = app.find(grid, props => props?.label?.includes('2门课程重叠'));
@@ -2754,7 +2836,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const otherRoute = app.navigations.at(-1)[1];
   const otherDetail = JSON.stringify(app.courseDetail(otherRoute.params.id, otherRoute.params.session, otherRoute.params.week));
   assert.match(otherDetail, /学校教室 202/); assert.match(otherDetail, /李老师/);
-  assert.doesNotMatch(otherDetail, /学校教室 101|学校教室 102/);
+  assert.doesNotMatch(otherDetail, /学校教室 101|学校教室 102|课程群号/);
   const pagerFor = page => app.find(page, props => typeof props?.children === 'function');
   assert.equal(app.schedulePage().props.headerAction, false);
   pagerFor(app.schedulePage()).props.onChange(9); context = app.render();

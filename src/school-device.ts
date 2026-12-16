@@ -276,6 +276,7 @@ const examOrigin = 'https://jw.xmu.edu.cn';
 const examEntry = examOrigin + '/appShow?appId=4768574631264620';
 const examLanding = '/jwapp/sys/cjcx/*default/index.do';
 const examQuery = examOrigin + '/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
+const timetableRoot = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/';
 function hasExamSession(jar: CookieJar) {
   return jar.getCookiesSync(examQuery).some(cookie => cookie.key === 'GS_SESSIONID' && cookie.path === '/jwapp/' && cookie.value);
 }
@@ -377,13 +378,23 @@ async function read(...[action, params, account, signal, operation = {}]: Parame
     return query(`${lntOrigin}/api/course/${params.courseId}/student/${owner.lntId}/rollcalls`, context);
   }
   if (action === 'jwTerms') return query(endpoints.jwTerms, context, { method: 'POST', headers: { Accept: 'application/json' } });
-  if (action === 'jwWeek' || action === 'jwSchedule') {
+  if (action === 'jwWeek') {
     if (!/^\d{4}[123]$/.test(params?.jwTermCode ?? '')) throw fail('INVALID_TERM');
-    const form = new URLSearchParams({ XNXQDM: params.jwTermCode });
-    const root = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/';
-    if (action === 'jwWeek') return query(root + 'getZcxx.do?' + form, context);
-    return query(root + 'queryXspkjg.do', context, {
-      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body: form.toString(),
+    return query(timetableRoot + 'getZcxx.do?' + new URLSearchParams({ XNXQDM: params.jwTermCode }), context);
+  }
+  if (action === 'jwSchedule' || action === 'jwClass') {
+    let route, form;
+    if (action === 'jwSchedule') {
+      if (!/^\d{4}[123]$/.test(params?.jwTermCode ?? '')) throw fail('INVALID_TERM');
+      route = 'queryXspkjg.do';
+      form = { XNXQDM: params.jwTermCode };
+    } else {
+      if (typeof params?.classCode !== 'string' || !params.classCode.trim()) throw fail('INVALID_RESPONSE');
+      route = 'acquireJxbxx.do';
+      form = { BJDM: params.classCode };
+    }
+    return query(timetableRoot + route, context, {
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(),
     });
   }
   return query(endpoints[action], context);

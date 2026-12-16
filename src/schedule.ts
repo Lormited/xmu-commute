@@ -1,5 +1,6 @@
 import { academicTermLabel, courseColors, historyDate, periods as defaultPeriods, schoolClock, sessionTime, type Course, type Session } from './learning-model.ts';
 import type { Account, LearningSnapshot, SchoolCourse, SchoolDevice, SchoolReadOperation } from './learning.ts';
+import { logRuntime } from './runtime-logger.ts';
 
 export function currentCourseIndex(sessions: Session[], now = new Date()) {
   const time = schoolClock(now).toISOString().slice(11, 16);
@@ -14,7 +15,9 @@ export function schoolWeekday(date: Date) {
 export type SchoolScheduleRow = { WID: string; BJDM: string; KCMC: string; JASMC: string; JSXM: string;
   XQ: number; KSJCDM: number; JSJCDM: number; KSSJ: string; JSSJ: string; ZCMC: string; JCFADM: string };
 type AcademicCalendar = { jwTermCode: string; name: string; currentWeek: number; weeks: number[]; weekAt: number };
-export type SchoolSchedule = AcademicCalendar & { rows: SchoolScheduleRow[] };
+type CheckedGroup = { number: string | null; checkedAt: number };
+export type SchoolSchedule = AcademicCalendar & { rows: SchoolScheduleRow[]; qqGroups?: Record<string, CheckedGroup> };
+const groupCacheAge = 7 * 86_400_000;
 function number(value: unknown) {
   const parsed = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
   if (!Number.isSafeInteger(parsed) || (parsed as number) < 1) throw Error('INVALID_SCHEDULE');
@@ -48,11 +51,17 @@ function scheduleRows(value: unknown): SchoolScheduleRow[] {
 export function scheduleCacheFrom(value: unknown, scheduleAt: unknown): SchoolSchedule | null {
   if (value === null && scheduleAt === null) return null;
   if (!value || !Number.isFinite(scheduleAt)) throw Error('INVALID_CACHE');
-  const { jwTermCode, name, currentWeek, weeks, weekAt, rows } = value as SchoolSchedule;
+  const { jwTermCode, name, currentWeek, weeks, weekAt, rows, qqGroups } = value as SchoolSchedule;
   if (typeof jwTermCode !== 'string' || !/^\d{4}[123]$/.test(jwTermCode) || typeof name !== 'string'
     || !Number.isSafeInteger(currentWeek) || !Array.isArray(weeks) || !weeks.every(week => Number.isSafeInteger(week) && week > 0)
     || !weeks.includes(currentWeek) || !Number.isFinite(weekAt)) throw Error('INVALID_CACHE');
-  return { jwTermCode, name, currentWeek, weeks, weekAt, rows: scheduleRows(rows) };
+  const parsed = scheduleRows(rows);
+  const classes = new Set(parsed.map(row => row.BJDM));
+  const groups = Object.entries(qqGroups ?? {}).filter(([code, group]) =>
+    classes.has(code) && Number.isFinite(group?.checkedAt)
+    && (group.number === null || typeof group.number === 'string' && /^\d+$/.test(group.number)));
+  return { jwTermCode, name, currentWeek, weeks, weekAt, rows: parsed,
+    ...(groups.length ? { qqGroups: Object.fromEntries(groups) } : {}) };
 }
 function termsFrom(value: unknown): Pick<SchoolSchedule, 'jwTermCode' | 'name'>[] {
   const response = value as { code?: unknown; datas?: { kfdxnxqcx?: { rows?: unknown } } } | null;
@@ -91,7 +100,38 @@ export async function readAcademicCalendar(device: Pick<SchoolDevice, 'read'>, a
 
 export async function readSchedule(device: Pick<SchoolDevice, 'read'>, account: Account, calendar: AcademicCalendar): Promise<SchoolSchedule> {
   const rows = await device.read('jwSchedule', { jwTermCode: calendar.jwTermCode }, account);
-  return { ...calendar, rows: scheduleRowsFrom(rows) };
+  const { jwTermCode, name, currentWeek, weeks, weekAt } = calendar;
+  return { jwTermCode, name, currentWeek, weeks, weekAt, rows: scheduleRowsFrom(rows) };
+}
+
+export async function readScheduleGroups(schedule: SchoolSchedule, cached: SchoolSchedule | null, checkedAt: number,
+  readClass: (code: string) => Promise<unknown>): Promise<SchoolSchedule> {
+  const classes = new Set(schedule.rows.map(row => row.BJDM).filter(code => code.trim()));
+  const groups = new Map(Object.entries(cached?.jwTermCode === schedule.jwTermCode ? cached.qqGroups ?? {} : {})
+    .filter(([code]) => classes.has(code)));
+  for (const code of classes) {
+    const previousCheck = groups.get(code)?.checkedAt;
+    if (previousCheck !== undefined && checkedAt >= previousCheck && checkedAt - previousCheck < groupCacheAge) continue;
+    let response;
+    try {
+      response = await readClass(code) as { success?: unknown; data?: { BJQH?: unknown }[] } | null;
+    } catch (error) {
+      if (typeof error !== 'symbol') void logRuntime('school-request', 'failed', error);
+      break;
+    }
+    if (response?.success !== true || !Array.isArray(response.data)) {
+      void logRuntime('school-request', 'failed', Error('INVALID_RESPONSE'));
+      continue;
+    }
+    const numbers = new Set<string>();
+    for (const row of response.data) {
+      const value = row?.BJQH;
+      const match = typeof value === 'string' && /^QQ: (\d+)$/.exec(value.trim());
+      if (match) numbers.add(match[1]);
+    }
+    groups.set(code, { number: numbers.size === 1 ? [...numbers][0] : null, checkedAt });
+  }
+  return groups.size ? { ...schedule, qqGroups: Object.fromEntries(groups) } : schedule;
 }
 
 function teachingWeeks(value: string) {
@@ -223,7 +263,9 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
   for (const { row, weeks, rooms, teachers } of groups.values()) {
     const id = courseId(row);
     const { color, tint } = byCourse.get(id) ?? courseColors[byCourse.size % courseColors.length];
-    const course = { id, title: row.KCMC, teacher: [...teachers].join('、'), room: [...rooms].join('、'), color, tint };
+    const group = schedule?.qqGroups?.[row.BJDM]?.number;
+    const course = { id, title: row.KCMC, teacher: [...teachers].join('、'), room: [...rooms].join('、'), color, tint,
+      ...(typeof group === 'string' ? { qqGroup: group } : {}) };
     const session = { id: row.WID + ':' + sessions.length, courseId: id, ...lessonSlot(row),
       room: course.room, teacher: course.teacher, planId: row.JCFADM, weeks: row.ZCMC };
     sessions.push(session);

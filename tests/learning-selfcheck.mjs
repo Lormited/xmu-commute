@@ -15,7 +15,8 @@ const lntTerms = { semesters: [{ ...term, is_active: true }] };
 const weeks = { success: true, currentZc: '8', zcList: Array.from({ length: 18 }, (_, i) => ({ ZC: String(i + 1) })) };
 const scheduleRow = { WID: 'row-1', BJDM: '001-A', KCMC: '学校课程', JASMC: '教学楼 101', JSXM: '张老师', XQ: '1', KSJCDM: '1', JSJCDM: '2', KSSJ: '0800', JSSJ: '0940', ZCMC: '1-2,7-9周', JCFADM: 'plan-a' };
 const todoWithDetail = { ...todo, detail: { description: '', uploads: [] } };
-const schoolData = action => ({ todos: { todo_list: [todo] }, rollcalls: { rollcalls: [] }, lntTerms, jwTerms: terms, jwWeek: weeks, courses: { courses: [{ ...course, timetables: ['unused'] }] }, history: { rollcalls: [] }, homework: { ...todo, data: { description: '' }, uploads: [] }, jwSchedule: { success: true, pkjgList: [scheduleRow] } })[action];
+const schoolData = action => ({ todos: { todo_list: [todo] }, rollcalls: { rollcalls: [] }, lntTerms, jwTerms: terms, jwWeek: weeks, courses: { courses: [{ ...course, timetables: ['unused'] }] }, history: { rollcalls: [] }, homework: { ...todo, data: { description: '' }, uploads: [] }, jwSchedule: { success: true, pkjgList: [scheduleRow] },
+  jwClass: { success: true, data: [{ BJQH: null }] } })[action];
 const previous = JSON.stringify({ version: 1, account: boundAccount, todos: [todo], todosAt: 1000, term, courses: [], coursesAt: 1000,
   schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], attendance: {}, refreshSchedule: false });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -530,7 +531,7 @@ test('login saves one account, preserves the school collection, and publishes on
   assert.deepEqual(f.learning.getSnapshot().courses, []);
   gate.resolve();
   assert.equal(await login, true);
-  assert.deepEqual(f.calls, ['load', 'lnt', 'jw', 'bind', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwTerms', 'jwWeek', 'jwSchedule', 'save']);
+  assert.deepEqual(f.calls, ['load', 'lnt', 'jw', 'bind', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwTerms', 'jwWeek', 'jwSchedule', 'jwClass', 'save']);
   assert.equal(JSON.parse(f.stored()).account.studentNumber, '001234');
   assert.deepEqual(f.learning.getSnapshot().todos, [todoWithDetail]);
   assert.equal(f.learning.getSnapshot().todosAt, 2000);
@@ -986,7 +987,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   const initial = f.learning.getSnapshot().schedule;
   clock += 7 * 86400000; f.calls.length = 0;
   assert.equal(await f.learning.refresh(), true);
-  assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), ['jwSchedule']);
+  assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), ['jwSchedule', 'jwClass']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   assert.equal(schoolScheduleView(f.learning.getSnapshot(), new Date(clock)).currentWeek, 9);
   f.calls.length = 0;
@@ -1010,7 +1011,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   }
   f.calls.length = 0;
   assert.equal(await f.learning.refresh(), true);
-  assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), ['jwTerms', 'jwWeek', 'jwSchedule']);
+  assert.deepEqual(f.calls.filter(action => action.startsWith('jw')), ['jwTerms', 'jwWeek', 'jwSchedule', 'jwClass']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, clock);
   const gate = deferred(), read = f.device.read;
   f.device.read = async (action, params) => { if (action === 'jwSchedule') await gate.promise; return read(action, params); };
@@ -1117,7 +1118,7 @@ test('failed login timetable reads retain the batch belonging to the verified LN
     assert.deepEqual(JSON.parse(f.stored()), partial);
     failedAction = null; scheduleCalls.length = 0; f.calls.length = 0;
     assert.equal(await f.learning.refresh(), true);
-    assert.deepEqual(scheduleCalls, expectedScheduleCalls);
+    assert.deepEqual(scheduleCalls, [...expectedScheduleCalls, ['jwClass', { classCode: '009-B' }, account]]);
     const snapshot = f.learning.getSnapshot(), savedB = JSON.parse(f.stored());
     assert.deepEqual(snapshot.account, account);
     assert.deepEqual(snapshot.todos, [nextTodo]);
@@ -1506,7 +1507,7 @@ test('disabled ordinary refresh reads the core batch without timetable requests 
     assert.equal(await reopened.learning.setSettings({ refreshSchedule: true }), true);
     const enabled = fixture(reopened.stored()); await enabled.learning.restore();
     assert.equal(await enabled.learning.refresh(), true);
-    assert.deepEqual(enabled.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'homework', 'jwSchedule', ...(!oldSchedule ? ['jwTerms', 'jwWeek'] : []), 'lntTerms', 'rollcalls', 'todos']);
+    assert.deepEqual(enabled.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'homework', ...(!oldSchedule ? ['jwClass'] : []), 'jwSchedule', ...(!oldSchedule ? ['jwTerms', 'jwWeek'] : []), 'lntTerms', 'rollcalls', 'todos']);
     assert.equal(enabled.learning.getSnapshot().scheduleAt, 2000);
     assert.equal(await enabled.learning.setSettings({ refreshSchedule: false }), true);
     enabled.calls.length = 0;

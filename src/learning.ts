@@ -1,5 +1,5 @@
 import { decodeHTMLStrict } from 'entities';
-import { coursesOnDay, readAcademicCalendar, readSchedule, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
+import { coursesOnDay, readAcademicCalendar, readSchedule, readScheduleGroups, scheduleCacheFrom, type SchoolSchedule } from './schedule.ts';
 import { rollcallsFrom, type AttendanceReceipt, type CompletedAttendance } from './attendance.ts';
 import { fullTodoDeadline, historyDate, methodLabel, relativeTodoDeadline, schoolClock, sessionTime, type HistoryItem, type Rollcall, type Session, type TodayAttendance } from './learning-model.ts';
 import { isPosition, type Position } from './location-attendance.ts';
@@ -71,7 +71,9 @@ export type LearningSnapshot = LearningData & GlobalSettings & {
 };
 type SchoolRead =
   | [action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms', params: undefined]
-  | [action: 'jwWeek' | 'jwSchedule', params: { jwTermCode: string }]
+  | [action: 'jwWeek', params: { jwTermCode: string }]
+  | [action: 'jwSchedule', params: { jwTermCode: string }]
+  | [action: 'jwClass', params: { classCode: string }]
   | [action: 'courses', params: { semesterId: number }]
   | [action: 'history', params: { courseId: number }]
   | [action: 'homework', params: { activityId: number }]
@@ -769,15 +771,20 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         ]);
         if (!current(version)) return false;
         if (signal?.aborted) throw networkError;
-        if (schedule !== undefined) {
-          next.schedule = schedule;
-          next.scheduleAt = now();
-        }
+        if (schedule !== undefined) next.scheduleAt = now();
         if (!login && schedule !== undefined && next.courses !== undefined) {
           await updateHistory(next.courses, schedule, base.term?.id === next.term?.id);
         }
         if (!current(version)) return false;
         if (signal?.aborted) throw networkError;
+        if (schedule !== undefined) {
+          // Group lookup must not abort the timetable, exam or LNT batch.
+          next.schedule = await readScheduleGroups(schedule, base.schedule, now(), classCode => {
+            if (!current(version)) return Promise.reject(skippedRequest);
+            return device.read('jwClass', { classCode }, account, undefined, readOperations.jw);
+          });
+          if (!current(version)) return false;
+        }
 
         const firstFailure = failures.find(({ error }) => authFailure(error)) ?? failures.find(({ kind }) => kind !== 'homework') ?? failures[0];
         diagnosticError = firstFailure?.error;

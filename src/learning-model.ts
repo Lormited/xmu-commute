@@ -3,7 +3,7 @@ export function academicTermLabel(code?: string) {
   return term ? `${term[1]}-${Number(term[1]) + 1}学年 第${term[2]}学期` : '当前学期';
 }
 export type Course = {
-  id: string; title: string; teacher: string; room: string; color: string; tint: string;
+  id: string; title: string; teacher: string; room: string; color: string; tint: string; qqGroup?: string;
 };
 export const courseColors = [
   { color: '#78649c', tint: '#eae3f3' },

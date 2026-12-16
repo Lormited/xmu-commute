@@ -1,8 +1,10 @@
 import { useEffect, useMemo } from 'react';
-import { Text, View } from 'react-native';
+import { Clipboard, Linking, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useLearning } from '@/learning-context';
-import { Button, DetailScreen, Note, s } from '@/ui';
+import { Button, DetailScreen, Note, Tap, c, s } from '@/ui';
+import { lightFeedback } from '@/haptics';
 import { showSystemToast } from '@/system-toast';
 
 export default function CourseDetail() {
@@ -16,11 +18,28 @@ export default function CourseDetail() {
   useEffect(() => { if (data.ready && unavailable) showSystemToast('课程不可用'); }, [data.ready, unavailable]);
   if (unavailable) return <DetailScreen title="课程详情"><Button label="返回学习" onPress={() => router.dismissTo({ pathname: '/learning', params: { section: 'courses' } })} /></DetailScreen>;
   const { course, arrangements } = detail;
+  const group = course.qqGroup;
   return <DetailScreen title="课程详情">
     <Text selectable style={s.title}>{course.title}</Text>
     <View style={s.detailBox}>
       <View style={s.detailLine}><Text style={s.small}>任课教师</Text><Text selectable style={s.rowLabel}>{course.teacher || '未提供'}</Text></View>
       <View style={s.detailLine}><Text style={s.small}>授课学期</Text><Text selectable style={s.rowLabel}>{timetable.name}</Text></View>
+      {group && <View style={s.detailLine}>
+        <Text style={s.small}>课程群号</Text>
+        <View style={s.inline}>
+          <Text accessibilityHint="长按复制群号" style={s.rowLabel} onLongPress={() => {
+            Clipboard.setString(group);
+            lightFeedback();
+            showSystemToast('已复制');
+          }}>{group}</Text>
+          <Tap label="打开 QQ 群名片" role="link" onPress={() => {
+            void Linking.openURL(`mqqapi://card/show_pslcard?src_type=internal&version=1&uin=${group}&card_type=group&source=qrcode`)
+              .catch(() => showSystemToast('无法打开 QQ'));
+          }}>
+            <FontAwesome name="qq" size={18} color={c.icon} />
+          </Tap>
+        </View>
+      </View>}
     </View>
     <View style={s.detailBox}>
       <Text style={s.rowLabel}>上课时间</Text>
