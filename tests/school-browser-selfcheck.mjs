@@ -2217,14 +2217,81 @@ test('offline home and learning open the same account-scoped todo with one pulse
     assert.equal(app.pulses, before + 1);
     assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['push', expected]);
   }
-  const detail = JSON.stringify(app.todoDetail(expected.params.id, expected.params.accountId));
-  for (const text of ['学校返回的作业', '课程', '2027年1月1日 0:05', '正文', '附件', '暂不可用']) assert.ok(detail.includes(text), text);
-  assert.doesNotMatch(detail, /锁定/);
-  assert.ok(detail.indexOf('附件') < detail.indexOf('正文'));
+  const detail = app.todoDetail(expected.params.id, expected.params.accountId);
+  assert.deepEqual(todoPageContents(detail), ['学校返回的作业', '课程', ['截止时间', '2027年1月1日 0:05']]);
   assert.equal(app.find(app.todoDetail(expected.params.id, '999'), props => props?.children === todo.title), undefined);
   const previewRow = app.find(app.stylePage('list-styles'), props => props?.todo);
   assert.equal(previewRow.type(previewRow.props).props.onPress, undefined);
   assert.equal(f.calls.length, 0);
+});
+
+function todoPageContents(page) {
+  function collectText(node) {
+    if (node.type === 'Text') return [node.props.children];
+    return React.Children.toArray(node.props?.children).flatMap(collectText);
+  }
+  return React.Children.toArray(page.props.children).map(node => node.type === 'Text' ? node.props.children : collectText(node));
+}
+
+test('homework detail groups the deadline, attachments and text below the homework name and course', async () => {
+  const upload = { reference_id: 11, name: '作业要求.pdf', size: 1536, type: 'document', allow_download: true, status: 'ready' };
+  const cachedTodo = { ...todo, end_time: '2026-12-31T16:05:00Z', detail: { description: '<p>请回答 &amp; 说明理由</p>', uploads: [upload] } };
+  const f = await boundFixture(learningFixture({ todos: [cachedTodo] }));
+  await f.learning.restore();
+  const app = pages(f); app.render();
+  const page = app.todoDetail('homework:3:7', String(recoveryAccount.lntId));
+  assert.deepEqual(todoPageContents(page), ['学校返回的作业', '课程',
+    ['截止时间', '2027年1月1日 0:05', '附件', '作业要求.pdf', '1.5 KB', '下载', '正文', '请回答 & 说明理由'],
+  ]);
+});
+
+test('homework detail omits each empty section and the box when all sections are empty', async () => {
+  const upload = { reference_id: 11, name: '资料.pdf', size: 1024, type: 'document', allow_download: true, status: 'ready' };
+  const blank = { description: '<p>&nbsp;<br></p>', uploads: [] };
+  const cases = [
+    [{ ...todo, end_time: '2026-12-31T16:05:00Z', detail: blank }, [['截止时间', '2027年1月1日 0:05']]],
+    [{ ...todo, detail: { ...blank, uploads: [upload] } }, [['附件', '资料.pdf', '1 KB', '下载']]],
+    [{ ...todo, detail: { ...blank, description: '<p>完成第 2 题</p>' } }, [['正文', '完成第 2 题']]],
+    [{ ...todo, detail: blank }, []],
+    [todo, []],
+  ];
+  const todos = cases.map(([item], index) => ({ ...item, id: index + 7 }));
+  const f = await boundFixture(learningFixture({ todos }));
+  await f.learning.restore();
+  const app = pages(f); app.render();
+  for (const [index, [, sections]] of cases.entries()) {
+    const page = app.todoDetail('homework:3:' + todos[index].id, String(recoveryAccount.lntId));
+    assert.deepEqual(todoPageContents(page), ['学校返回的作业', '课程', ...sections]);
+  }
+});
+
+test('a failed homework detail refresh gives one shared notice and keeps available content', async () => {
+  const items = [
+    { ...todo, end_time: '2026-12-31T16:05:00Z' },
+    { ...todo, id: 8, title: '没有旧详情的作业', end_time: '2026-12-31T17:10:00Z' },
+  ];
+  const cached = { ...todo, detail: { description: '<p>已缓存的作业要求</p>', uploads: [] } };
+  const f = await boundFixture(learningFixture({ todos: [cached, { ...items[1], end_time: null }] }));
+  await f.learning.restore();
+  f.handler = async url => {
+    const path = new URL(url).pathname;
+    if (path === '/api/todos') return response(url, { todo_list: items });
+    if (path === '/api/activities/7' || path === '/api/activities/8') return response(url, {}, 500);
+  };
+  const app = pages(f); app.render(); app.runStartupEffects();
+  app.refreshButton('learning').props.onPress();
+  assert.equal(f.learning.getSnapshot().refreshing, true);
+  await f.learning.refresh();
+  app.render();
+  assert.deepEqual(requestPaths(f).filter(path => path.startsWith('/api/activities/')).sort(), ['/api/activities/7', '/api/activities/8']);
+  assert.deepEqual(app.toasts, ['学校服务异常']);
+  const accountId = String(recoveryAccount.lntId);
+  assert.deepEqual(todoPageContents(app.todoDetail('homework:3:7', accountId)), ['学校返回的作业', '课程',
+    ['截止时间', '2027年1月1日 0:05', '正文', '已缓存的作业要求'],
+  ]);
+  assert.deepEqual(todoPageContents(app.todoDetail('homework:3:8', accountId)), ['没有旧详情的作业', '课程',
+    ['截止时间', '2027年1月1日 1:10'],
+  ]);
 });
 
 test('saving homework attachments checks size and cleans only newly created files on write failure', async () => {

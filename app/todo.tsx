@@ -20,7 +20,6 @@ export default function TodoDetail() {
   const [downloading, setDownloading] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState('');
   const todo = todoDetail(data, id, accountId);
-  const detail = todo?.detail;
   const unavailable = !data.account || !todo;
   useEffect(() => { if (data.ready && unavailable) showSystemToast('作业不可用'); }, [data.ready, unavailable]);
   async function download(upload: HomeworkUpload) {
@@ -42,21 +41,24 @@ export default function TodoDetail() {
     finally { setDownloading(false); }
   }
   if (unavailable) return <DetailScreen title="作业详情">{null}</DetailScreen>;
+  const { deadline, detail } = todo;
+  const uploads = detail?.uploads ?? [];
+  const hasUploads = uploads.length > 0;
+  const description = detail ? homeworkText(detail.description) : '';
   return <DetailScreen title="作业详情">
     <Text selectable style={s.title}>{todo.title}</Text><Text selectable style={s.body}>{todo.course}</Text>
-    <View style={s.detailBox}>
-      <View style={s.detailLine}><Text style={s.small}>截止时间</Text><Text selectable style={s.rowLabel}>{todo.deadline ?? '未设置截止时间'}</Text></View>
-    </View>
-    <View style={s.detailBox}><Text style={s.small}>附件</Text>
-      {!detail?.uploads.length && <Text style={s.rowLabel}>{detail ? '无附件' : '暂不可用'}</Text>}
-      {detail?.uploads.map(upload => <View key={upload.reference_id} style={[s.between, { gap: 12 }]}>
-        <View style={{ flex: 1, minWidth: 0, gap: 4 }}><Text selectable style={s.rowLabel}>{upload.name}</Text><Text style={s.small}>{attachmentSize(upload.size)}</Text></View>
-        {!demo && downloadableHomeworkUpload(upload) ? <Pressable accessibilityRole="button" accessibilityLabel={`下载 ${upload.name}`} disabled={downloading || !data.authenticated} onPress={() => void download(upload)} style={[s.inline, { minHeight: 44, gap: 5, opacity: downloading || !data.authenticated ? 0.5 : 1 }]}>
-          <Icon name="download-outline" color={c.accent} size={20} /><Text style={s.actionText}>{downloading ? '下载中…' : '下载'}</Text>
-        </Pressable> : <Text style={s.small}>不可下载</Text>}
-      </View>)}
-      {!!downloadMessage && <Text style={s.small}>{downloadMessage}</Text>}
-    </View>
-    <View style={s.detailBox}><Text style={s.small}>正文</Text><Text selectable style={s.rowLabel}>{detail ? homeworkText(detail.description) || '无正文' : '暂不可用'}</Text></View>
+    {(deadline || hasUploads || !!description) && <View style={s.detailBox}>
+      {deadline && <View style={s.detailLine}><Text accessibilityRole="header" style={s.small}>截止时间</Text><Text selectable style={s.rowLabel}>{deadline}</Text></View>}
+      {hasUploads && <View style={s.detailLine}><Text accessibilityRole="header" style={s.small}>附件</Text>
+        {uploads.map(upload => <View key={upload.reference_id} style={[s.between, { gap: 12 }]}>
+          <View style={{ flex: 1, minWidth: 0, gap: 4 }}><Text selectable style={s.rowLabel}>{upload.name}</Text><Text style={s.small}>{attachmentSize(upload.size)}</Text></View>
+          {!demo && downloadableHomeworkUpload(upload) ? <Pressable accessibilityRole="button" accessibilityLabel={`下载 ${upload.name}`} disabled={downloading || !data.authenticated} onPress={() => void download(upload)} style={[s.inline, { minHeight: 44, gap: 5, opacity: downloading || !data.authenticated ? 0.5 : 1 }]}>
+            <Icon name="download-outline" color={c.accent} size={20} /><Text style={s.actionText}>{downloading ? '下载中…' : '下载'}</Text>
+          </Pressable> : <Text style={s.small}>不可下载</Text>}
+        </View>)}
+        {!!downloadMessage && <Text style={s.small}>{downloadMessage}</Text>}
+      </View>}
+      {!!description && <View style={s.detailLine}><Text accessibilityRole="header" style={s.small}>正文</Text><Text selectable style={s.rowLabel}>{description}</Text></View>}
+    </View>}
   </DetailScreen>;
 }
