@@ -28,8 +28,8 @@ const require = createRequire(import.meta.url);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const academicPage = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/*default/index.do';
-// The school's jw-xskcbBS.js reads this envelope, not a top-level array.
-const academicTerms = { datas: { kfdxnxqcx: { rows: [{ DM: '20261', MC: '测试学期' }] } } };
+// The open-terms response has a string code and nested rows.
+const academicTerms = { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '测试学期', XNXQYWMC: 'Fall' }] } } };
 const profile = { id: 42, user_no: '001234', name: '测试同学' };
 const recoveryAccount = { lntId: 42, studentNumber: '001234', name: '测试同学' };
 const cacheName = 'school-learning.json';
@@ -118,7 +118,7 @@ function fixture(files = new Map(), { timers = {} } = {}) {
     if (url.includes('/my-courses')) return response(url, { courses: [course], pages: 1, total: 1 });
     if (url.endsWith('/profile')) return response(url, profile);
     if (url.includes('/todos')) return response(url, { todo_list: [todo] });
-    if (url.endsWith('/api/activities/7')) return response(url, { id: 7, course_id: 3, type: 'homework' });
+    if (url.endsWith('/api/activities/7')) return response(url, { id: 7, course_id: 3, type: 'homework', data: { description: '' }, uploads: [] });
     if (url === rollcallsUrl) return response(url, { rollcalls: [] });
     if (url.includes('/rollcalls')) return response(url, { rollcalls: [] });
     throw Error('Unexpected request');
@@ -661,31 +661,69 @@ test('教务课表并发失效只重新登录教务一次，重放一次并保�
 });
 
 test('考试续登后重新进入考试应用，重放沿用考试 Cookie 而不带课表 Cookie', async () => {
-  const entry = examEntry;
+  const examForm = casLogin + '?service=' + encodeURIComponent(examEntry);
   for (const expired of ['entry', 'query', 'again']) {
-    const f = await boundFixture(), api = apiResponse;
-    let visits = 0, attempts = 0;
+    const f = apiFixture();
+    await loginFixture(f);
+    f.calls.length = 0;
+    let attempts = 0, visits = 0, examAuthenticated = false;
     f.handler = (url, options) => {
-      if (url === entry) {
-        if (++visits === 1 && expired === 'entry') return response(url, {}, 401);
-        return response(url, '<html>考试</html>', 200, 'text/html', [['Set-Cookie', 'exam=visit' + visits + '; Path=/jwapp/']]);
+      if (url === examEntry) {
+        if (++visits === 1) {
+          if (expired === 'entry') return response(url, {}, 401);
+          return response(url, '<html>考试</html>', 200, 'text/html', [['Set-Cookie', 'GS_SESSIONID=old-exam; Path=/jwapp/']]);
+        }
+        if (!examAuthenticated) return redirect(url, examForm);
+        return response(url, '<html>考试</html>', 200, 'text/html', [['Set-Cookie', 'GS_SESSIONID=renewed-exam; Path=/jwapp/']]);
+      }
+      if (url === examForm) {
+        if (options.method !== 'POST') return response(url, formHtml, 200, 'text/html');
+        examAuthenticated = true;
+        return redirect(url, examEntry);
       }
       if (url.endsWith('/cxxsksap.do')) {
         attempts++;
-        if (visits === 1 || expired === 'again') return response(url, {}, 401);
+        if (examAuthenticated) {
+          const cookies = savedSession(f).jw.cookies;
+          assert.ok(cookies.some(cookie => cookie.path === '/jwapp/' && cookie.value === 'renewed-exam'));
+          assert.ok(cookies.some(cookie => cookie.path === '/gsapp/' && cookie.value === 'fixture-jw'));
+        }
+        if (!examAuthenticated || expired === 'again') return response(url, {}, 401);
         return response(url, { code: '0', datas: { cxxsksap: { rows: [], totalSize: 0 } } });
       }
-      return api(url, options);
+      return apiResponse(url, options);
     };
     const result = f.schoolDevice.readExams(recoveryAccount, '20261');
     if (expired === 'again') await assert.rejects(result, { system: 'jw', code: 'AUTH_REQUIRED' });
     else assert.equal((await result).term, '2026-2027-1');
-    assert.equal(visits, 2);
     assert.equal(attempts, expired === 'entry' ? 1 : 2);
-    assert.equal(requestCookie(f.calls.at(-1)), 'exam=visit2');
-    assert.equal(f.calls.filter(call => call.url === jwFormUrl && call.options.method === 'POST').length, 1);
+    assert.equal(visits, 3, 'the renewed cookie skips an extra navigation before the replay');
+    assert.equal(requestCookie(f.calls.at(-1)), 'GS_SESSIONID=renewed-exam');
+    assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [examForm]);
     assert.ok(f.calls.every(call => !call.url.startsWith(lntRoot)));
+    const reopened = fixture(f.files);
+    await reopened.schoolDevice.load();
+    await reopened.schoolDevice.read('jwTerms', undefined, recoveryAccount);
+    assert.equal(requestCookie(reopened.calls[0]), 'GS_SESSIONID=fixture-jw');
   }
+});
+
+test('exam refresh uses one 教务 password submission across calendar and exam requests', async () => {
+  const f = await boundFixture();
+  await f.learning.restore();
+  let terms = 0;
+  f.handler = (url, options) => {
+    if (url.includes('kfdxnxqcx') && ++terms === 1) return response(url, {}, 401);
+    if (url === examEntry) return response(url, '<html>考试</html>', 200, 'text/html',
+      [['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/']]);
+    if (url.endsWith('/cxxsksap.do')) return response(url, {}, 401);
+    return apiResponse(url, options);
+  };
+  assert.equal(await f.learning.refreshExams(), false);
+  assert.equal(terms, 2);
+  assert.equal(f.calls.filter(call => call.url.endsWith('/cxxsksap.do')).length, 1);
+  assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [jwFormUrl]);
+  assert.match(f.learning.getSnapshot().examMessage, /教务登录失效.*已保留原数据/);
 });
 
 test('未确认的 IDS 拒绝按系统报告并记录脱敏诊断，保留学习数据和另一系统', async () => {
@@ -2305,7 +2343,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const weekday = 1;
   const row = { WID: 'school-row', BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室 101', JSXM: '张老师', XQ: weekday, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   const englishTermName = 'Fall semester of the 2026-2027 academic year';
-  f.handler = async url => url.includes('kfdxnxqcx') ? response(url, { datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName }] } } })
+  f.handler = async url => url.includes('kfdxnxqcx') ? response(url, { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName, XNXQYWMC: englishTermName }] } } })
     : url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'monday-later', ZCMC: '10周' }, { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '学校教室 102', ZCMC: '8-10周，双周' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = loginFixture(f);
@@ -2737,7 +2775,7 @@ test('后台提醒无法恢复畅课时保留账号、已有数据和教务访�
     if (url === lntRoot) return redirect(url, casLogin);
     if (url === casLogin) return response(url, '<html>login</html>', 200, 'text/html');
   };
-  await f.learning.refreshPendingRollcalls(before.account, new AbortController().signal, () => true);
+  await assert.rejects(f.learning.refreshPendingRollcalls(before.account, new AbortController().signal, () => true), { code: 'AUTH_REQUIRED' });
   const data = f.learning.getSnapshot();
   assert.strictEqual(data.account, before.account);
   assert.equal(data.authenticated, true);
@@ -2746,6 +2784,9 @@ test('后台提醒无法恢复畅课时保留账号、已有数据和教务访�
   assert.equal(f.files.get(cacheName), cached);
   assert.deepEqual(f.calls.map(({ url }) => url), [rollcallsUrl, lntRoot, casLogin]);
   assert.deepEqual(await f.schoolDevice.read('jwTerms', undefined, recoveryAccount), academicTerms);
+  f.handler = null;
+  await f.learning.refreshPendingRollcalls(before.account, new AbortController().signal, () => true);
+  assert.equal(f.learning.getSnapshot().message, null);
 });
 
 test('developer mode is unlocked from About and persists globally after closing and reopening', async () => {
@@ -3188,10 +3229,20 @@ test('exam read opens the official exam app entry and preserves read-only failur
   denied = true;
   f.calls.length = 0;
   assert.equal(await f.learning.refreshExams(), false);
-  assert.deepEqual(f.calls.map(call => call.url), [...f.calls.slice(0, 2).map(call => call.url), entry, examUrl]);
+  assert.deepEqual(requestPaths(f), [...timetablePaths.slice(0, 2), new URL(examUrl).pathname]);
   assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
   assert.match(f.learning.getSnapshot().examMessage, /教务.*学校服务异常/);
   assert.ok(f.runtimeRecords.some(([op, result, , status]) => op === 'school-request' && result === 'failed' && status === 403));
+});
+
+test('the exam page requires GS_SESSIONID scoped to /jwapp/ before sending its POST', async () => {
+  const f = await boundFixture();
+  f.handler = url => {
+    if (url === examEntry) return response(url, '<html>考试安排</html>', 200, 'text/html',
+      [['Set-Cookie', 'GS_SESSIONID=root-only; Path=/']]);
+  };
+  await assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { system: 'jw', code: 'INVALID_RESPONSE' });
+  assert.deepEqual(f.calls.map(call => call.url), [examEntry]);
 });
 
 test('other 教务 HTML cannot establish the exam session', async () => {
@@ -3205,18 +3256,15 @@ test('other 教务 HTML cannot establish the exam session', async () => {
   assert.deepEqual(f.calls.map(call => call.url), [examEntry, grades]);
 });
 
-test('exam entry that reaches the school login page stops before the exam query', async () => {
-  const f = await boundFixture(learningFixture());
-  const entry = examEntry;
-  const login = 'https://ids.xmu.edu.cn/authserver/login?service=exam';
-  f.handler = async url => {
-    if (url === lntRoot + 'api/semesters') return response(url, { semesters: [{ id: 9, name: '2026-2027第1学期', is_active: true }] });
-    if (url === entry) return redirect(url, login);
-    if (url === login) return response(url, '<html>统一身份认证</html>', 200, 'text/html');
-    if (url === JW_APP) return response(url, {}, 503);
+test('exam entry rejects an unrelated IDS service without sending credentials or the exam POST', async () => {
+  const f = await boundFixture();
+  const login = casLogin + '?service=' + encodeURIComponent(academicPage);
+  f.handler = (url, options) => {
+    if (url === examEntry) return redirect(url, login);
+    if (url === login) return response(url, formHtml, 200, 'text/html');
   };
-  await assert.rejects(f.schoolDevice.readExams(recoveryAccount), { code: 'HTTP_ERROR', system: 'jw', httpStatus: 503 });
-  assert.deepEqual(f.calls.map(call => call.url), [...f.calls.slice(0, 2).map(call => call.url), entry, login, JW_APP]);
+  await assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { code: 'UNTRUSTED_LINK', system: 'jw' });
+  assert.deepEqual(f.calls.map(call => [call.url, call.options.method]), [[examEntry, undefined], [login, undefined], [examEntry, undefined], [login, undefined]]);
 });
 
 test('malformed exam cache is dropped without disabling other local account data', async () => {
@@ -3250,7 +3298,7 @@ test('full login waits for LNT, overlaps both JW resources and saves exams with 
     if (url === lntRoot + 'api/semesters') return response(url, { semesters: [{ id: 9, name: '2026-2027第1学期', is_active: true }] });
     if (url.includes('/student/42/rollcalls')) { historyStarted.resolve(); await historyDone.promise; }
     if (url.endsWith('queryXspkjg.do')) { scheduleStarted.resolve(); await scheduleDone.promise; }
-    if (url === entry) return response(url, '<html>考试安排</html>', 200, 'text/html');
+    if (url === entry) return response(url, '<html>考试安排</html>', 200, 'text/html', [['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/']]);
     if (url === examUrl) {
       assert.equal(new URLSearchParams(options.body).get('XNXQDM'), term);
       return response(url, { code: '0', datas: { cxxsksap: { rows: [row], totalSize: 1 } } });

@@ -1,6 +1,6 @@
 const operations = ['login', 'login-browser', 'renewal', 'account-switch', 'refresh', 'refresh-history', 'cache-read', 'cache-write', 'cache-clear', 'attendance', 'attendance-code', 'background-job', 'background-job-work', 'notification', 'school-request'] as const;
 const results = ['start', 'success', 'failed', 'cancelled', 'ended', 'skipped', 'stop'] as const;
-const codes = new Set(['AUTH_REQUIRED', 'INVALID_CREDENTIALS', 'AUTH_FAILED', 'HTTP_ERROR', 'NETWORK', 'TIMEOUT', 'INVALID_RESPONSE', 'UNTRUSTED_LINK', 'COOKIE_STORAGE', 'CACHE_STORAGE', 'INVALID_CACHE', 'CANCELLED', 'CLEANUP_FAILED', 'INVALID_ROLLCALLS', 'INVALID_TODOS', 'INVALID_COURSES', 'INVALID_HISTORY', 'INVALID_LNT_TERM', 'INVALID_ATTENDANCE', 'UNEXPECTED',
+const codes = new Set(['AUTH_REQUIRED', 'AUTH_FAILED', 'HTTP_ERROR', 'NETWORK', 'TIMEOUT', 'INVALID_RESPONSE', 'UNTRUSTED_LINK', 'COOKIE_STORAGE', 'CACHE_STORAGE', 'INVALID_CACHE', 'CANCELLED', 'CLEANUP_FAILED', 'INVALID_ROLLCALLS', 'INVALID_TODOS', 'INVALID_COURSES', 'INVALID_HISTORY', 'INVALID_LNT_TERM', 'INVALID_ATTENDANCE', 'UNEXPECTED',
   'INVALID_SCHEDULE', 'INVALID_SCHEDULE_WEEKS', 'INVALID_TERMS', 'INVALID_WEEKS', 'NO_CURRENT_TERM', 'LEARNING_RESTORE', 'REMINDER_STORAGE',
   'INVALID_SEMESTER', 'INVALID_TERM', 'INVALID_HISTORY_QUERY', 'INVALID_QR', 'QR_ACTIVITY_MISMATCH', 'INVALID_SETTINGS']);
 type Operation = typeof operations[number];

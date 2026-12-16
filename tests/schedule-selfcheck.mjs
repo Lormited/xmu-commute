@@ -77,7 +77,7 @@ test('daily schedule requests reuse the calendar anchor until the calculated wee
   const account = { lntId: 42, studentNumber: '001234', name: '测试同学' };
   const calls = [], device = { read: async (action, params, owner) => {
     calls.push([action, params, owner]);
-    return action === 'jwTerms' ? { datas: { kfdxnxqcx: { rows: [{ DM: '20261', MC: term.name }] } } }
+    return action === 'jwTerms' ? { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: term.name, XNXQYWMC: 'Fall' }] } } }
       : action === 'jwWeek' ? { success: true, currentZc: 8, zcList: term.weeks.map(ZC => ({ ZC })) }
       : { success: true, pkjgList: [] };
   } };

@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
-import { defaultSettings, settingsFrom, type GlobalSettings, type Account, type SchoolDevice, type Credentials, type SchoolSessions } from './learning';
+import { defaultSettings, settingsFrom, type GlobalSettings, type Account, type SchoolDevice, type Credentials, type SchoolSessions, type SchoolReadOperation } from './learning';
 import { schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
 import { extractSchoolLoginForm, encryptSchoolPassword } from './school-auth.ts';
 import { CookieJar } from 'tough-cookie';
@@ -11,7 +11,6 @@ import { numberReceipt } from './attendance.ts';
 import { isPosition, wgs84ToGcj02 } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
 import './runtime-logs';
-import { readAcademicCalendar } from './schedule.ts';
 import { examTermCode, examsFrom, examCacheFrom, type ExamCache } from './exams.ts';
 import { logRuntime, trackRuntime } from './runtime-logger';
 
@@ -192,7 +191,7 @@ async function verifyProfile(jar: CookieJar, version: number) {
   setSchoolCookies(jar, url, response.headers);
   return account;
 }
-function recover(system: System, session: BoundSession, version: number, url: string, expired: SchoolResponse) {
+function recover(system: System, session: BoundSession, version: number, url: string, expired?: SchoolResponse) {
   const controller = new AbortController();
   const { signal } = controller;
   let interrupt!: (error: Error) => void;
@@ -204,8 +203,19 @@ function recover(system: System, session: BoundSession, version: number, url: st
     if (system === 'lnt' && writes.size) await Promise.allSettled(writes);
     check(version, signal);
     const previous = system === 'lnt' ? schoolJarFrom(session.lnt!.serializeSync()) : undefined;
-    if (previous) setSchoolCookies(previous, url, expired.headers);
-    const jar = await openSession(system, () => recovery.foreground ? session.credentials : undefined, signal, previous);
+    if (previous && expired) setSchoolCookies(previous, url, expired.headers);
+    const exam = url === examQuery;
+    const { jar: renewed } = await openSession(system, () => recovery.foreground && !session.staged ? session.credentials : undefined, signal, previous, exam);
+    let jar = renewed;
+    if (system === 'jw') {
+      const current = session.jw!.serializeSync()!.cookies;
+      const fresh = renewed.serializeSync()!.cookies;
+      // Each application rotates its own path-scoped cookies.
+      const examCookie = ({ path }: { [key: string]: unknown }) => typeof path === 'string' && path.startsWith('/jwapp/');
+      jar = schoolJarFrom({ cookies: exam
+        ? [...current.filter(cookie => !examCookie(cookie)), ...fresh.filter(examCookie)]
+        : [...fresh.filter(cookie => !examCookie(cookie)), ...current.filter(examCookie)] });
+    }
     await persistSession(session, version, {
       signal, rotation: { system, jar }, beforeCommit: () => {
         if (Date.now() >= deadline) throw fail('TIMEOUT');
@@ -259,71 +269,65 @@ const examOrigin = 'https://jw.xmu.edu.cn';
 const examPath = '/jwapp/sys/studentWdksapApp/*default/index.do';
 const examEntry = examOrigin + examPath;
 const examQuery = examOrigin + '/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
-async function enterExam(jar: CookieJar, version: number) {
-  let url = examEntry;
-  let changed = false;
-  for (let hop = 0; hop < 10; hop++) {
-    const response = await request(url, version, { headers: { Accept: 'text/html' } }, { jar, read: 'navigation' });
-    const page = new URL(response.url);
-    if (response.httpStatus === 401) return { expired: response };
-    if (page.origin !== examOrigin && page.origin !== new URL(CAS_LOGIN).origin) throw fail('UNTRUSTED_LINK');
-    changed = setSchoolCookies(jar, response.url, response.headers) || changed;
-    if (redirects.has(response.httpStatus)) {
-      if (!response.location) throw fail('HTTP_ERROR', response.httpStatus);
-      const next = schoolHttpUrl(new URL(response.location, response.url).href);
-      if (next.origin !== examOrigin && next.origin + next.pathname !== CAS_LOGIN) throw fail('UNTRUSTED_LINK');
-      url = next.href;
-      continue;
-    }
-    schoolResult(response);
-    if (page.origin + page.pathname === CAS_LOGIN) return { expired: response };
-    if (page.origin !== examOrigin || page.pathname !== examPath || !response.contentType.includes('html')) throw fail('INVALID_RESPONSE');
-    return { changed };
-  }
-  throw fail('INVALID_RESPONSE');
+function hasExamSession(jar: CookieJar) {
+  return jar.getCookiesSync(examQuery).some(cookie => cookie.key === 'GS_SESSIONID' && cookie.path === '/jwapp/' && cookie.value);
 }
-type QueryContext = { version: number; account: Account; signal?: AbortSignal; binary?: boolean; renewed?: boolean };
-async function query(url: string, context: QueryContext, init: RequestInit = { headers: { Accept: context.binary ? '*/*' : 'application/json' } }): Promise<unknown> {
-  const { version, account, signal, binary } = context;
+type QueryContext = { version: number; account: Account; signal?: AbortSignal; binary?: boolean; operation: SchoolReadOperation };
+async function query(url: string, context: QueryContext, init: RequestInit = { headers: { Accept: context.binary ? '*/*' : 'application/json' } }, replayed = false): Promise<unknown> {
+  const { version, account, signal, binary, operation } = context;
   check(version, signal);
   const session = boundSession(version, account);
   const system = new URL(url).origin === lntOrigin ? 'lnt' : 'jw';
   // 同时发出的请求即使稍后才收到 401，也共享这一轮续登的失败结果。
   let observed = recovering.get(system);
-  if (observed && !observed.settled && await waitForRecovery(observed, version, signal)) context.renewed = true;
+  if (observed && !observed.settled && await waitForRecovery(observed, version, signal)) operation.renewed = true;
   const jar = session[system];
   if (!jar) throw fail('AUTH_REQUIRED');
-  const entry = url === examQuery ? await enterExam(jar, version) : undefined;
-  const response = entry?.expired ?? await request(url, version, init, { jar, signal, read: binary ? 'binary' : 'json' });
+  let entryChanged = false;
+  let authStatus: number | undefined;
+  if (url === examQuery && !hasExamSession(jar)) {
+    try { entryChanged = (await openSession('jw', undefined, signal, jar, true)).changed; }
+    catch (error) {
+      const failure = error as { code?: string; httpStatus?: number };
+      if (failure?.code !== 'AUTH_REQUIRED') throw error;
+      authStatus = failure.httpStatus;
+    }
+  }
+  const response = authStatus === undefined ? await request(url, version, init, { jar, signal, read: binary ? 'binary' : 'json' }) : undefined;
   check(version, signal);
-  if (entry?.expired || sessionExpired(response)) {
-    if (context.renewed) {
+  if (!response || sessionExpired(response)) {
+    if (replayed) {
       if (session[system] !== jar) throw fail('CANCELLED');
-      throw fail('AUTH_REQUIRED', response.httpStatus);
+      throw fail('AUTH_REQUIRED', response?.httpStatus ?? authStatus);
     }
     while (session[system] === jar) {
       const latest = recovering.get(system);
-      const recovery = latest && latest !== observed ? latest : recover(system, session, version, url, response);
+      let recovery = latest && latest !== observed ? latest : undefined;
+      if (!recovery) {
+        if (operation.renewed) throw fail('AUTH_REQUIRED', response?.httpStatus ?? authStatus);
+        operation.renewed = true;
+        recovery = recover(system, session, version, url, response);
+      }
       if (await waitForRecovery(recovery, version, signal)) break;
       observed = recovery;
     }
-    context.renewed = true;
-    return query(url, context, init);
+    operation.renewed = true;
+    return query(url, context, init, true);
   }
   if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
   if (binary && (!response.bytes || response.contentType.includes('json') || response.contentType.includes('html'))) throw fail('INVALID_RESPONSE');
   const data = binary ? response.bytes : jsonResponse(response);
   const latest = recovering.get(system);
-  if (session[system] === jar && (!latest || latest.settled) && (setSchoolCookies(jar, url, response.headers) || entry?.changed)) {
+  if (session[system] === jar && (!latest || latest.settled) && (setSchoolCookies(jar, url, response.headers) || entryChanged)) {
     await persistSession(session, version, { rotation: { system, jar } });
   }
   check(version, signal);
   return data;
 }
-async function read(...[action, params, account, signal]: Parameters<SchoolDevice['read']>): Promise<unknown> {
+async function read(...[action, params, account, signal, operation = {}]: Parameters<SchoolDevice['read']>): Promise<unknown> {
   const version = generation;
   check(version, signal);
-  const context = { version, account, signal };
+  const context = { version, account, signal, operation };
   if (action === 'homework') {
     if (!validId(params?.activityId) || !account) throw fail('INVALID_RESPONSE');
     return query(`${lntOrigin}/api/activities/${params.activityId}`, context);
@@ -506,43 +510,49 @@ async function restoreCache(data: LocalCache, version: number) {
 }
 
 
-async function openSession(system: System, getCredentials: () => Credentials | undefined, signal?: AbortSignal, previous?: CookieJar): Promise<CookieJar> {
+async function openSession(system: System, getCredentials?: () => Credentials | undefined, signal?: AbortSignal, previous?: CookieJar, exam = false) {
   const version = generation;
   const jar = previous ?? new CookieJar();
   const headers = { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36' };
   const lnt = system === 'lnt';
   const hosts = lnt ? renewalHosts : academicHosts;
-  let url = lnt ? LNT_HOME : JW_APP;
+  const trusted = (page: URL) => hosts.has(page.hostname)
+    && (!exam || page.origin === examOrigin || page.origin + page.pathname === CAS_LOGIN);
+  let url = lnt ? LNT_HOME : exam ? examEntry : JW_APP;
   let init: RequestInit = { headers };
   let submitted = false;
+  let changed = false;
   for (let hop = 0; hop < 15; hop++) {
     const response = await request(url, version, init, { jar, signal, read: 'navigation' });
     const page = schoolHttpUrl(response.url);
-    if (!hosts.has(page.hostname)) throw fail('UNTRUSTED_LINK');
-    setSchoolCookies(jar, page.href, response.headers);
+    if (!trusted(page)) throw fail('UNTRUSTED_LINK');
+    if (exam && response.httpStatus === 401) throw fail('AUTH_REQUIRED', 401);
+    changed = setSchoolCookies(jar, page.href, response.headers) || changed;
     if (redirects.has(response.httpStatus)) {
       if (!response.location) throw fail('INVALID_RESPONSE');
       let next: URL;
       try { next = schoolHttpUrl(new URL(response.location, page).href); }
       catch { throw fail('UNTRUSTED_LINK'); }
-      if (!hosts.has(next.hostname)) throw fail('UNTRUSTED_LINK');
+      if (!trusted(next)) throw fail('UNTRUSTED_LINK');
       url = next.href;
       init = { headers };
       continue;
     }
     if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
     const landed = lnt ? page.origin === lntOrigin && page.pathname === '/user/index'
-      : page.hostname === 'jw.xmu.edu.cn' && page.pathname === '/gsapp/sys/wdkbapp/*default/index.do';
-    if ((submitted || previous) && landed && jar.getCookiesSync(lnt ? endpoints.profile : endpoints.jwTerms)
-      .some(cookie => cookie.key === (lnt ? 'session' : 'GS_SESSIONID') && cookie.value)) return jar;
+      : page.origin === examOrigin && page.pathname === (exam ? examPath : '/gsapp/sys/wdkbapp/*default/index.do');
+    if ((submitted || previous) && landed && (exam
+      ? response.contentType.includes('html') && hasExamSession(jar)
+      : jar.getCookiesSync(lnt ? endpoints.profile : endpoints.jwTerms)
+        .some(cookie => cookie.key === (lnt ? 'session' : 'GS_SESSIONID') && cookie.value))) return { jar, changed };
     if (submitted && page.origin + page.pathname === CAS_LOGIN) throw fail('AUTH_FAILED', response.httpStatus);
     if (submitted || page.origin + page.pathname !== CAS_LOGIN) throw fail('INVALID_RESPONSE');
-    const credentials = getCredentials();
-    if (!credentials) throw fail('AUTH_REQUIRED');
+    const credentials = getCredentials?.();
+    if (!credentials) throw fail('AUTH_REQUIRED', response.httpStatus);
     const services = page.searchParams.getAll('service');
     if (services.length !== 1) throw fail('UNTRUSTED_LINK');
     const service = schoolHttpUrl(services[0]);
-    const target = lnt ? 'https://c-identity.xmu.edu.cn/auth/realms/xmu/broker/cas-client/endpoint' : 'https://jw.xmu.edu.cn/login';
+    const target = lnt ? 'https://c-identity.xmu.edu.cn/auth/realms/xmu/broker/cas-client/endpoint' : exam ? examEntry : 'https://jw.xmu.edu.cn/login';
     if (service.origin + service.pathname !== target) throw fail('UNTRUSTED_LINK');
     const { fields, salt } = extractSchoolLoginForm(response.text);
     const bytes = await Crypto.getRandomBytesAsync(80);
@@ -574,7 +584,7 @@ async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSession
 
 export const schoolDevice: SchoolDevice = {
   async openSession(system, credentials, signal) {
-    try { return await openSession(system, () => credentials, signal); }
+    try { return (await openSession(system, () => credentials, signal)).jar; }
     catch (error) { throw systemError(system, error); }
   },
   bindSessions,
@@ -584,13 +594,13 @@ export const schoolDevice: SchoolDevice = {
     await persistence;
     return restoreCache(await readCache(), version);
   },
-  async readExams(account, jwTermCode) {
+  async readExams(account, jwTermCode, operation = {}) {
     const version = generation;
     try {
       if (!boundSession(version, account).jw) throw fail('AUTH_REQUIRED');
-      const term = examTermCode(jwTermCode ?? (await readAcademicCalendar(schoolDevice, account)).jwTermCode);
+      const term = examTermCode(jwTermCode);
       check(version);
-      const result = await query(examQuery, { version, account }, {
+      const result = await query(examQuery, { version, account, operation }, {
         method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', Referer: examEntry },
         body: new URLSearchParams({ XNXQDM: term }).toString(),
       });

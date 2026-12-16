@@ -9,12 +9,13 @@ const credentials = { username: '001234', password: 'fixture-password' };
 const boundAccount = { lntId: 42, studentNumber: '001234', name: '测试同学' };
 const todo = { id: 7, course_id: 3, course_name: '测试课程', title: '学校待办', type: 'homework', end_time: '2026-11-10T12:00:00Z', is_locked: false };
 const course = { id: 3, course_code: '001-A', name: '学校课程', semester_id: 9 };
-const terms = { datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '2026 秋季学期' }] } } };
+const terms = { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '2026 秋季学期', XNXQYWMC: 'Fall' }] } } };
 const term = { id: 9, name: 'LNT 秋季' };
 const lntTerms = { semesters: [{ ...term, is_active: true }] };
 const weeks = { success: true, currentZc: '8', zcList: Array.from({ length: 18 }, (_, i) => ({ ZC: String(i + 1) })) };
 const scheduleRow = { WID: 'row-1', BJDM: '001-A', KCMC: '学校课程', JASMC: '教学楼 101', JSXM: '张老师', XQ: '1', KSJCDM: '1', JSJCDM: '2', KSSJ: '0800', JSSJ: '0940', ZCMC: '1-2,7-9周', JCFADM: 'plan-a' };
-const schoolData = action => ({ todos: { todo_list: [todo] }, rollcalls: { rollcalls: [] }, lntTerms, jwTerms: terms, jwWeek: weeks, courses: { courses: [{ ...course, timetables: ['unused'] }] }, history: { rollcalls: [] }, jwSchedule: { success: true, pkjgList: [scheduleRow] } })[action];
+const todoWithDetail = { ...todo, detail: { description: '', uploads: [] } };
+const schoolData = action => ({ todos: { todo_list: [todo] }, rollcalls: { rollcalls: [] }, lntTerms, jwTerms: terms, jwWeek: weeks, courses: { courses: [{ ...course, timetables: ['unused'] }] }, history: { rollcalls: [] }, homework: { ...todo, data: { description: '' }, uploads: [] }, jwSchedule: { success: true, pkjgList: [scheduleRow] } })[action];
 const previous = JSON.stringify({ version: 1, account: boundAccount, todos: [todo], todosAt: 1000, term, courses: [], coursesAt: 1000,
   schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], attendance: {}, refreshSchedule: false });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -255,7 +256,7 @@ test('attachment failures report the affected system and leave the account usabl
   const detail = { description: '正文', uploads: [upload] };
   const key = 'homework:3:7';
   const cached = JSON.stringify({ ...JSON.parse(previous), todos: [{ ...todo, detail }] });
-  for (const error of [{ code: 'AUTH_REQUIRED' }, { code: 'NETWORK' }, { code: 'INVALID_CREDENTIALS' }]) {
+  for (const error of [{ code: 'AUTH_REQUIRED' }, { code: 'NETWORK' }, { code: 'AUTH_FAILED' }]) {
     const f = fixture(cached);
     await f.learning.restore();
     f.device.read = async () => { throw Object.assign(Error('NETWORK'), { code: 'NETWORK' }); };
@@ -291,7 +292,7 @@ test('login expiry across learning, homework, history and reminders keeps the sa
       return read(action);
     };
     if (source === 'history') assert.equal(await f.learning.refreshHistory(), false);
-    else if (source === 'rollcalls') assert.deepEqual(await f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), []);
+    else if (source === 'rollcalls') await assert.rejects(f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), { code: 'AUTH_REQUIRED' });
     else assert.equal(await f.learning.refresh(), false);
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, true, source);
@@ -329,18 +330,18 @@ test('教务考试续登失败保留缓存且不打断畅课刷新', async () =>
   const pending = f.learning.refresh();
   await tick();
   try {
-    failure = { code: 'INVALID_CREDENTIALS', system: 'jw' };
+    failure = { code: 'AUTH_FAILED', system: 'jw' };
     assert.equal(await f.learning.refreshExams(), false);
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, true);
-    assert.match(after.examMessage, /教务.*退出账号.*新增账号/);
+    assert.match(after.examMessage, /教务.*统一认证未完成/);
     assert.equal(after.refreshing, true);
     assert.equal(after.examRefreshing, false);
     assert.strictEqual(after.exams, before.exams);
   } finally { gate.resolve(); }
   assert.equal(await pending, true);
   assert.deepEqual((await f.device.load()).exams, exams);
-  assert.match(f.learning.getSnapshot().examMessage, /教务.*退出账号/);
+  assert.match(f.learning.getSnapshot().examMessage, /教务.*统一认证未完成/);
 });
 test('首次登录后考试读取失败不撤销已保存的畅课账号，考试页提示具体原因', async () => {
   for (const [code, expected] of [['AUTH_REQUIRED', /教务.*登录失效/], ['TIMEOUT', /教务.*超时/],
@@ -366,7 +367,7 @@ test('background authentication expiry leaves concurrent refresh and cache usabl
   };
   const pending = f.learning.refresh();
   await tick();
-  assert.deepEqual(await f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), []);
+  await assert.rejects(f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), { code: 'AUTH_REQUIRED' });
   gate.resolve();
   assert.equal(await pending, false);
   const after = f.learning.getSnapshot();
@@ -395,7 +396,7 @@ test('a save already in progress keeps the committed cache visible after another
       return successfulRead(action);
     };
     try {
-      assert.deepEqual(await f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), []);
+      await assert.rejects(f.learning.refreshPendingRollcalls(boundAccount, new AbortController().signal, () => true), { code: 'AUTH_REQUIRED' });
       assert.equal(f.learning.getSnapshot().authenticated, true);
     } finally { gate.resolve(); }
     assert.equal(await pending, true);
@@ -529,7 +530,7 @@ test('login saves one account, preserves the school collection, and publishes on
   assert.equal(await login, true);
   assert.deepEqual(f.calls, ['load', 'lnt', 'jw', 'bind', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwTerms', 'jwWeek', 'jwSchedule', 'save']);
   assert.equal(JSON.parse(f.stored()).account.studentNumber, '001234');
-  assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
+  assert.deepEqual(f.learning.getSnapshot().todos, [todoWithDetail]);
   assert.equal(f.learning.getSnapshot().todosAt, 2000);
   assert.deepEqual(f.learning.getSnapshot().courses, [course]);
   assert.deepEqual(f.learning.getSnapshot().history, []);
@@ -550,8 +551,9 @@ test('todos are ordered by deadline for cached, login, and refreshed data withou
     f.device.read = async action => action === 'todos' ? { todo_list: items } : schoolData(action);
     await f.learning.restore();
     if (entry !== 'restore') assert.equal(await (entry === 'login' ? f.learning.login(credentials) : f.learning.refresh()), true);
-    assert.deepEqual(f.learning.getSnapshot().todos, ordered, entry);
-    if (entry !== 'restore') assert.deepEqual(JSON.parse(f.stored()).todos, ordered, entry + ' cache');
+    const fields = todos => todos.map(({ detail, ...item }) => item);
+    assert.deepEqual(fields(f.learning.getSnapshot().todos), ordered, entry);
+    if (entry !== 'restore') assert.deepEqual(fields(JSON.parse(f.stored()).todos), ordered, entry + ' cache');
     assert.deepEqual(items, original, 'sorting does not change the school response');
   }
 });
@@ -728,10 +730,10 @@ test('first login saves the account after identity is known even if business rea
     const saved = JSON.parse(f.stored());
     assert.deepEqual(saved.account, boundAccount);
     assert.equal(saved.todosAt, ['todos', 'all'].includes(failure) ? null : 2000);
-    assert.equal(saved.coursesAt, ['courses', 'all'].includes(failure) ? null : 2000);
+    assert.equal(saved.coursesAt, ['todos', 'rollcalls', 'courses', 'all'].includes(failure) ? null : 2000);
     assert.equal(saved.rollcallsAt, ['rollcalls', 'all'].includes(failure) ? null : 2000);
     assert.equal(saved.scheduleAt, failure.startsWith('jw') || failure === 'all' ? null : 2000);
-    assert.equal(saved.historyAt, ['courses', 'history', 'all'].includes(failure) ? null : 2000);
+    assert.equal(saved.historyAt, ['todos', 'rollcalls', 'courses', 'history', 'all'].includes(failure) ? null : 2000);
     assert.match(state.message, /失败/);
     const reopened = fixture(f.stored()); await reopened.learning.restore();
     assert.equal(reopened.learning.getSnapshot().authenticated, true);
@@ -749,7 +751,7 @@ test('invalid school data and failed storage retain the last saved page', async 
     assert.equal(await f.learning.refresh(), false);
     if (failure === 'save') assert.equal(f.stored(), saved);
     else assert.notEqual(f.stored(), saved);
-    assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
+    assert.deepEqual(f.learning.getSnapshot().todos.map(({ detail, ...item }) => item), [todo]);
     assert.equal(f.learning.getSnapshot().refreshing, false);
     assert.match(f.learning.getSnapshot().message, /失败/);
   }
@@ -810,10 +812,10 @@ test('the timetable selects its teaching term while LNT courses use their own se
     const f = fixture(), checked = [];
     const selected = [course, { ...course, id: 4, course_code: ' 001-A ', name: course.name }];
     f.device.read = async (action, params) => {
-      if (action === 'jwTerms') return { datas: { kfdxnxqcx: { rows: [
-        { XNXQDM: '20252', XNXQDM_DISPLAY: '旧学期' },
-        { XNXQDM: '20261', XNXQDM_DISPLAY: '授课学期' },
-        { XNXQDM: '20262', XNXQDM_DISPLAY: '未来学期' },
+      if (action === 'jwTerms') return { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [
+        { XNXQDM: '20252', XNXQDM_DISPLAY: '旧学期', XNXQYWMC: 'Spring' },
+        { XNXQDM: '20261', XNXQDM_DISPLAY: '授课学期', XNXQYWMC: 'Fall' },
+        { XNXQDM: '20262', XNXQDM_DISPLAY: '未来学期', XNXQYWMC: 'Spring' },
       ] } } };
       if (action === 'jwWeek') {
         checked.push(params.jwTermCode);
@@ -835,7 +837,7 @@ test('the timetable selects its teaching term while LNT courses use their own se
     assert.equal(snapshot.schedule.currentWeek, 8);
     assert.deepEqual(snapshot.courses, selected, 'ids, exact class codes, duplicate names, and school fields survive');
     assert.equal(snapshot.coursesAt, 2000);
-    assert.deepEqual(snapshot.todos, [todo]);
+    assert.deepEqual(snapshot.todos, [todoWithDetail]);
   }
 });
 
@@ -854,7 +856,7 @@ test('courses and todos reopen from the current batch before any new requests', 
   assert.equal(await reopened.learning.refresh(), false);
   assert.equal(reopened.stored(), saved);
   assert.deepEqual(reopened.learning.getSnapshot().courses, [course]);
-  assert.deepEqual(reopened.learning.getSnapshot().todos, [todo]);
+  assert.deepEqual(reopened.learning.getSnapshot().todos, [todoWithDetail]);
 });
 
 test('invalid term, week, and course responses retain the entire saved batch', async () => {
@@ -865,8 +867,8 @@ test('invalid term, week, and course responses retain the entire saved batch', a
     ['lntTerms', { semesters: [{ id: '9', name: '当前', is_active: true }] }],
     ['lntTerms', { semesters: [{ id: 9, is_active: true }] }],
     ['lntTerms', { success: false, ...lntTerms }],
-    ['jwTerms', { datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261&XH=other', XNXQDM_DISPLAY: '无效' }] } } }],
-    ['jwTerms', { datas: { kfdxnxqcx: { rows: [] } } }],
+    ['jwTerms', { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261&XH=other', XNXQDM_DISPLAY: '无效' }] } } }],
+    ['jwTerms', { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [] } } }],
     ['jwWeek', { ...weeks, success: false }], ['jwWeek', { zcList: weeks.zcList, success: true }],
     ['jwWeek', { ...weeks, currentZc: '1.5' }], ['jwWeek', { ...weeks, zcList: [{ ZC: 'not-week' }] }],
     ['jwWeek', { ...weeks, currentZc: '19' }], ['jwWeek', { ...weeks, currentZc: 0 }],
@@ -1536,7 +1538,7 @@ test('timetable stays cached across terms and when the device rejects a session'
     if (rejected) {
       assert.equal(f.learning.getSnapshot().authenticated, true);
       assert.match(f.learning.getSnapshot().message, /畅课登录失效/);
-      assert.ok(f.calls.includes('courses'));
+      assert.ok(!f.calls.includes('courses'));
       continue;
     }
     failCourses = false;
@@ -1726,13 +1728,14 @@ test('todo details resolve the selected account cache and show the full school d
   assert.equal(todoDetail({ ...snapshot, todos: [{ ...item, end_time: null, is_locked: false }] }, 'homework:3:7', '42').deadline, null);
 });
 
-test('明确错密时仍尝试两个系统，无法完成首登才提示重填', async () => {
+test('统一认证无法完成时仍尝试两个系统，可保留缓存并重试', async () => {
   for (const [raw, codes] of [
-    [previous, { lnt: 'INVALID_CREDENTIALS', jw: 'NETWORK' }],
-    [previous, { lnt: 'NETWORK', jw: 'INVALID_CREDENTIALS' }],
-    [null, { lnt: 'INVALID_CREDENTIALS' }],
+    [previous, { lnt: 'AUTH_FAILED', jw: 'NETWORK' }],
+    [previous, { lnt: 'NETWORK', jw: 'AUTH_FAILED' }],
+    [null, { lnt: 'AUTH_FAILED' }],
   ]) {
     const f = fixture(raw);
+    await f.learning.restore();
     const { openSession } = f.device;
     const attempted = [];
     f.device.openSession = async (system, input) => {
@@ -1742,25 +1745,26 @@ test('明确错密时仍尝试两个系统，无法完成首登才提示重填',
     };
     assert.equal(await f.learning.login(credentials), false);
     assert.deepEqual(attempted, ['lnt', 'jw']);
-    assert.equal(f.learning.getSnapshot().loginError, '账号或密码错误，请重新输入');
+    assert.match(f.learning.getSnapshot().message, /统一认证未完成，请重试/);
+    if (raw) assert.match(f.learning.getSnapshot().message, /已保留可用数据/);
     assert.equal(f.learning.getSnapshot().loggingIn, false);
     assert.equal(f.learning.getSnapshot().loginProgress, null);
     assert.equal(f.stored(), raw);
 
     f.device.openSession = openSession;
     assert.equal(await f.learning.login(credentials), true);
-    assert.equal(f.learning.getSnapshot().loginError, null);
+    assert.equal(f.learning.getSnapshot().message, null);
   }
 });
 
-test('一个系统明确错密时保存可用系统，已有账号支持两种方向', async () => {
+test('一个系统无法完成统一认证时保存可用系统，已有账号支持两种方向', async () => {
   for (const [raw, failed] of [[previous, 'lnt'], [previous, 'jw'], [null, 'jw']]) {
     const f = fixture(raw);
     const { openSession, bindSessions } = f.device;
     const attempted = [];
     f.device.openSession = async (system, input) => {
       attempted.push(system);
-      if (system === failed) throw { code: 'INVALID_CREDENTIALS' };
+      if (system === failed) throw { code: 'AUTH_FAILED' };
       return openSession(system, input);
     };
     f.device.bindSessions = async (input, sessions) => {
@@ -1769,8 +1773,7 @@ test('一个系统明确错密时保存可用系统，已有账号支持两种�
     };
     assert.equal(await f.learning.login(credentials), true);
     assert.deepEqual(attempted, ['lnt', 'jw']);
-    const { loginError, message, scheduleAt, todosAt } = f.learning.getSnapshot();
-    assert.equal(loginError, null);
+    const { message, scheduleAt, todosAt } = f.learning.getSnapshot();
     assert.match(message, failed === 'lnt' ? /畅课登录失败/ : /教务登录失败/);
     assert.equal(scheduleAt, failed === 'lnt' ? 2000 : null);
     assert.equal(todosAt, failed === 'jw' ? 2000 : 1000);
@@ -1814,8 +1817,8 @@ test('只有教务会话且没有畅课学期时，已有账号仍更新考试�
       return openSession(system, input);
     };
     const exams = { term: '2026-2027-1', rows: [] };
-    f.device.readExams = async (...args) => {
-      assert.deepEqual(args, [boundAccount, '20261']);
+    f.device.readExams = async (owner, jwTermCode) => {
+      assert.deepEqual([owner, jwTermCode], [boundAccount, '20261']);
       f.calls.push('exams');
       return exams;
     };
@@ -1890,6 +1893,9 @@ test('首登响应格式异常时提示数据异常，教务仍保存可用数�
   assert.match(message, /畅课待办更新失败（学校返回的数据异常）/);
   assert.equal(todosAt, null);
   assert.equal(scheduleAt, 2000);
+  assert.ok(f.calls.includes('lntTerms'), 'the in-flight term read may complete');
+  assert.ok(!f.calls.includes('courses'), 'format failure stops new course requests');
+  assert.ok(!f.calls.includes('history'), 'format failure stops new history requests');
 });
 
 test('已有账号重新登录保存失败时保留原账号和学习数据', async () => {
@@ -1910,21 +1916,21 @@ test('畅课续登失败立即提示，教务仍能完成刷新并保存课表',
   await f.learning.setSettings({ refreshSchedule: true });
   const gate = deferred();
   f.device.read = async action => {
-    if (action === 'todos') throw { system: 'lnt', code: 'INVALID_CREDENTIALS' };
+    if (action === 'todos') throw { system: 'lnt', code: 'AUTH_FAILED' };
     if (action === 'jwSchedule') await gate.promise;
     return schoolData(action);
   };
   const pending = f.learning.refresh();
   await tick();
   try {
-    assert.match(f.learning.getSnapshot().message, /畅课.*退出账号.*新增账号/);
+    assert.match(f.learning.getSnapshot().message, /畅课.*统一认证未完成/);
   } finally { gate.resolve(); }
   assert.equal(await pending, false);
   const snapshot = f.learning.getSnapshot();
   assert.equal(snapshot.authenticated, true);
   assert.equal(snapshot.todosAt, 1000);
   assert.equal(snapshot.scheduleAt, 2000);
-  assert.match(snapshot.message, /畅课.*退出账号.*新增账号/);
+  assert.match(snapshot.message, /畅课.*统一认证未完成/);
   assert.equal((await f.device.load()).learning.scheduleAt, 2000);
 });
 

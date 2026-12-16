@@ -1,17 +1,18 @@
 import { useState } from 'react';
 import { Keyboard, Text, TextInput, View } from 'react-native';
-import { router, useNavigation } from 'expo-router';
+import { router, useNavigation, usePreventRemove } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { Button, Glass, Note, Screen, c, s } from '@/ui';
 
 export default function Login() {
   const { data, login } = useLearning();
   const navigation = useNavigation();
+  const allowRemove = usePreventRemove(data.loggingIn);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [result, setResult] = useState<boolean | null>(null);
   const disabled = !data.ready || !username.trim() || !password || result === true;
-  const error = result === false ? data.loginError ?? data.message ?? '学校登录失败，请重试' : null;
+  const error = result === false ? data.message ?? '学校登录失败，请重试' : null;
   async function submit() {
     if (disabled || data.loggingIn) return;
     Keyboard.dismiss();
@@ -20,6 +21,7 @@ export default function Login() {
     setResult(ok);
     if (ok) {
       setPassword('');
+      allowRemove();
       if (navigation.isFocused()) router.dismissTo('/');
     }
   }

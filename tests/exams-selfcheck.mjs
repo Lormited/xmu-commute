@@ -47,7 +47,7 @@ test('exam refresh is independent, persists the selected account and retains cac
   const device = {
     load: async () => ({ learning: { version: 1, account, todos: [], todosAt: 1000, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, history: [], historyAt: null, rollcalls: [], rollcallsAt: null, attendance: {} }, account, selected: account, accounts: [account], settings: defaultSettings(), exams: cached }),
     read: async action => {
-      if (action === 'jwTerms') return { datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季' }] } } };
+      if (action === 'jwTerms') return { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: '秋季', XNXQYWMC: 'Fall' }] } } };
       assert.equal(action, 'jwWeek');
       return { success: true, currentZc: '8', zcList: [{ ZC: 8 }] };
     },

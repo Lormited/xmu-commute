@@ -9,6 +9,7 @@ const signedOut = { account: null, selected: null, learning: null, accounts: [],
 
 function page(path, learning) {
   const routes = [];
+  let preventRemove;
   const hooks = [];
   let cursor;
   const router = {
@@ -28,7 +29,13 @@ function page(path, learning) {
     },
     'react/jsx-runtime': { jsx, jsxs },
     'react-native': { Platform: { OS: 'android' }, StyleSheet: { create: styles => styles }, Keyboard: { dismiss() {} }, Text: 'Text', TextInput: 'TextInput', View: 'View' },
-    'expo-router': { router, useLocalSearchParams: () => ({}), useNavigation: () => ({ isFocused: () => true }) },
+    'expo-router': {
+      router, useLocalSearchParams: () => ({}), useNavigation: () => ({ isFocused: () => true }),
+      usePreventRemove(value) {
+        preventRemove = value;
+        return () => { preventRemove = false; };
+      },
+    },
     '@/learning-context': context, './learning-context': context,
   };
   const load = file => loadInCurrentRealm(file, name => dependencies[name] ?? {});
@@ -41,7 +48,7 @@ function page(path, learning) {
   const button = label => findElement(render(), node => node.props.label === label)?.props;
   const input = label => findElement(render(), node => node.type === 'TextInput' && node.props.accessibilityLabel === label)?.props;
   const visible = text => !!findElement(render(), node => node.props.children === text && node.props.style?.opacity !== 0);
-  return { routes, render, button, input, visible, ui };
+  return { routes, render, button, input, visible, ui, blocksBack: () => { render(); return preventRemove; } };
 }
 
 test('切换账号页的新增账号打开独立登录页', async () => {
@@ -69,12 +76,12 @@ async function loginPage(device) {
   return { ...page('../app/login.tsx', learning), learning };
 }
 
-test('学号和密码都填好才能登录，错密仅在登录页提示并允许更正', async () => {
+test('学号和密码都填好才能登录，认证未完成后可更正输入并重试', async () => {
   const submitted = [];
   const app = await loginPage({
     async openSession(system, credentials) {
       submitted.push([system, credentials]);
-      throw { code: 'INVALID_CREDENTIALS', system };
+      throw { code: 'AUTH_FAILED', system };
     },
   });
   assert.ok(app.input('密码')?.secureTextEntry);
@@ -84,11 +91,10 @@ test('学号和密码都填好才能登录，错密仅在登录页提示并允�
   app.input('密码').onChangeText(' fixture ');
   await app.button('登录').onPress();
   assert.deepEqual(submitted, ['lnt', 'jw'].map(system => [system, { username: '001234', password: ' fixture ' }]));
-  assert.ok(app.visible('账号或密码错误，请重新输入'));
-  assert.equal(app.learning.getSnapshot().message, null);
+  assert.ok(app.visible('畅课登录失败（统一认证未完成，请重试）；教务登录失败（统一认证未完成，请重试）'));
   assert.deepEqual(app.routes, []);
   app.input('密码').onChangeText('corrected');
-  assert.ok(!app.visible('账号或密码错误，请重新输入'));
+  assert.ok(!app.visible('畅课登录失败（统一认证未完成，请重试）；教务登录失败（统一认证未完成，请重试）'));
   await app.button('登录').onPress();
   assert.equal(submitted.at(-1)[1].password, 'corrected');
 });
@@ -121,7 +127,9 @@ test('登录时锁定表单并依次展示两套登录、数据读取和保存�
   const pending = submit(app);
   assert.equal(app.input('密码').editable, false);
   assert.ok(app.button('登录').busy);
+  assert.equal(app.blocksBack(), true);
   await pending;
+  assert.equal(app.blocksBack(), false);
   assert.deepEqual([...seen], stages);
   assert.ok(app.visible('登录成功'));
   assert.deepEqual(app.routes, [{ method: 'dismissTo', href: '/' }]);
