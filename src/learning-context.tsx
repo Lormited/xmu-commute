@@ -74,7 +74,6 @@ function useLearningValue() {
     return examSynced && classSynced;
   }
   const changeExamReminders = (enabled: boolean) => setSettings({ examReminders: enabled });
-  const [learningPage, selectLearningPage] = useState(0);
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
   const scheduleDay = historyDate(demo ? now : new Date());
   const [previousScheduleDay, setScheduleDay] = useState(scheduleDay);
@@ -171,7 +170,7 @@ function useLearningValue() {
     refreshing: syncFeedback.refreshing, syncResult: data.message ? 'offline' as const : syncFeedback.result,
     historyRefreshing: data.historyRefreshing || historyFeedback.refreshing, historySyncResult: historyFeedback.result,
   };
-  return { data, setDemo: switchDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos, learningPage, selectLearningPage,
+  return { data, setDemo: switchDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,
     schoolRemindersAvailable,
     simulation: activeSimulation, startSimulation, endSimulation };
 }

@@ -1823,7 +1823,11 @@ function pages(f, { development = true, reminders = null } = {}) {
     'react-native-worklets': { scheduleOnRN: callback => callback() },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
   });
-  const router = Object.fromEntries(['push', 'back', 'navigate', 'replace', 'dismissTo'].map(name => [name, value => navigations.push([name, value])]));
+  let learningParams = {};
+  const router = Object.fromEntries(['push', 'back', 'navigate', 'replace', 'dismissTo'].map(name => [name, value => {
+    navigations.push([name, value]);
+    if (name === 'navigate' && value?.pathname === '/learning') learningParams = value.params;
+  }]));
   const haptics = loadPage('../src/haptics.ts', { 'react-native': native, 'expo-haptics': {
     AndroidHaptics: { Virtual_Key: 'virtual-key' },
     performAndroidHapticsAsync: async type => { assert.equal(type, 'virtual-key'); pulses++; },
@@ -1883,6 +1887,9 @@ function pages(f, { development = true, reminders = null } = {}) {
     './learning-model': model, './ui': ui };
   const courseList = loadPage('../src/course-list.tsx', learningMocks);
   const learningPage = loadPage('../app/(tabs)/learning.tsx', { ...pageMocks,
+    'expo-router': { useLocalSearchParams: () => learningParams, useNavigation: () => ({
+      setParams: params => { learningParams = { ...learningParams, ...params }; },
+    }) },
     '@/course-list': courseList, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   const styleSheet = loadPage('../src/style-sheet.tsx', {
     ...learningMocks, './course-list': courseList, './style-options': styleOptions,
@@ -1991,7 +1998,7 @@ test('home content navigation, settings switches and valid pulls each vibrate on
     tap.type(tap.props).props.onPress();
     assert.equal(app.pulses, before + 1);
   }
-  assert.deepEqual(app.navigations, [['navigate', '/schedule'], ['navigate', '/learning']]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.navigations)), [['navigate', '/schedule'], ['navigate', { pathname: '/learning', params: { section: 'homework' } }]]);
   const before = app.pulses;
   app.pullToRefresh('today', 80);
   app.pullToRefresh('today', 200, true);
@@ -3650,20 +3657,19 @@ test('today limits existing homework in order and opens the complete learning li
   const learning = () => app.find(app.learningPage(), props => props?.max === 1).props;
   const segments = () => app.find(app.learningPage(), props => props?.labels?.includes('课程')).props;
   assert.equal(learning().index, 0);
+  const stateUpdates = app.stateUpdates;
   segments().onChange(1);
-  app.render();
   assert.equal(learning().index, 1);
   app.today();
   assert.equal(segments().index, 1, 'ordinary tab visits remember the course segment');
   app.find(app.today(), props => props?.action === '查看全部').props.onPress();
-  assert.deepEqual(app.navigations, [['navigate', '/learning']]);
-  app.render();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.navigations)), [['navigate', { pathname: '/learning', params: { section: 'homework' } }]]);
   const selected = learning();
   assert.equal(selected.index, 0);
   assert.equal(rows(selected.children(selected.index)).length, 12);
   learning().onChange(1);
-  app.render();
   assert.equal(segments().index, 1, 'swiping still selects the course segment');
+  assert.equal(app.stateUpdates, stateUpdates, 'learning navigation does not write to the learning provider');
   assert.deepEqual(f.calls, []);
 });
 
@@ -3933,7 +3939,7 @@ test('T38/T39 demo applies the saved Today homework limit and keeps the full Lea
       app.render();
       assert.equal(pager().index, 1);
       app.find(app.today(), props => props?.action === '查看全部').props.onPress();
-      assert.deepEqual(app.navigations.at(-1), ['navigate', '/learning']);
+      assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['navigate', { pathname: '/learning', params: { section: 'homework' } }]);
       app.render();
       const selected = pager();
       assert.equal(selected.index, 0, label);
