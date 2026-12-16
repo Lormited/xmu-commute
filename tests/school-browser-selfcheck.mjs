@@ -3855,6 +3855,44 @@ function switchDemo(app, enabled) {
   return app.render();
 }
 
+test('T38/T39 demo applies the saved Today homework limit and keeps the full Learning list', async () => {
+  const f = await boundFixture();
+  await f.learning.restore();
+  await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true });
+  const app = pages(f);
+  app.render();
+  const slider = () => app.find(app.expand(app.settings()), props => props?.accessibilityLabel === '作业显示数量').props;
+  const homework = page => app.find(page, props => props?.children?.[0]?.props?.todo).props.children.map(row => row.props.todo);
+
+  for (const [limit, label, locationX, count] of [[10, '10 条', 282, 10], ['all', '全部', 312, 12]]) {
+    const track = slider();
+    track.onLayout({ nativeEvent: { layout: { width: 324 } } });
+    track.onResponderGrant({ nativeEvent: { locationX } });
+    track.onResponderRelease({ nativeEvent: { locationX } });
+    await tick();
+    app.render();
+    assert.equal(slider().accessibilityValue.text, label);
+    assert.equal(envelope(f).settings.homeworkLimit, limit);
+    const saved = new Map(f.files);
+
+    switchDemo(app, true);
+    const today = app.today();
+    const preview = homework(today);
+    assert.equal(preview.length, count, label);
+    app.find(today, props => props?.action === '查看全部').props.onPress();
+    assert.deepEqual(app.navigations.at(-1), ['navigate', '/learning']);
+    const pager = app.find(app.learningPage(), props => props?.max === 1);
+    const fullList = homework(pager.props.children(0));
+    assert.equal(fullList.length, 12, label);
+    assert.deepEqual(preview, fullList.slice(0, count));
+
+    switchDemo(app, false);
+    assert.deepEqual(homework(app.today()).map(item => item.title), [todo.title]);
+    assert.equal(slider().accessibilityValue.text, label);
+    assert.deepEqual(f.files, saved);
+  }
+});
+
 test('T39 logged-out demo opens Today, uses saved appearance and closes without persisting a user', async () => {
   const f = fixture();
   await f.learning.restore();
