@@ -86,7 +86,6 @@ export type SchoolDevice = {
   save(learning: SavedLearning, exams?: ExamCache): Promise<void>;
   discardLogin(): ReturnType<SchoolDevice['load']>;
   clear(): Promise<void>;
-  authenticate(): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings; exams?: ExamCache | null }>;
   read(...args: [...SchoolRead, account: Account, signal?: AbortSignal]): Promise<unknown>;
   readExams?(account: Account, term?: SchoolTerm): Promise<ExamCache>;
   saveExams?(account: Account, exams: ExamCache): Promise<void>;

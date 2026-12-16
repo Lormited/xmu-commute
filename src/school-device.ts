@@ -3,9 +3,9 @@ import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
-import { CALLBACK, CAS_LOGIN, IDENTITY, JW_APP, LNT_HOME, createSchoolBrowser } from './school-browser';
+import { CAS_LOGIN, IDENTITY, JW_APP, LNT_HOME, createSchoolBrowser } from './school-browser';
 import { defaultSettings, settingsFrom, lntTermFrom, type GlobalSettings, type Account, type SchoolDevice, type Credentials, type SchoolSessions } from './learning';
-import { captureSchoolCookies, schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
+import { schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
 import { credentialError, extractSchoolLoginForm, encryptSchoolPassword } from './school-auth.ts';
 import { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
@@ -42,7 +42,6 @@ async function clearUnownedReminderData(accounts: Account[] = []) {
   if (failed) throw fail('CLEANUP_FAILED');
 }
 const requestTimeout = 30000;
-const academicProfileUrl = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/initXsxx.do?XH=';
 const endpoints = {
   profile: 'https://lnt.xmu.edu.cn/api/profile',
   todos: 'https://lnt.xmu.edu.cn/api/todos?no-intercept=true',
@@ -52,7 +51,6 @@ const endpoints = {
   jwTerms: 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do',
 };
 let generation = 0;
-let authenticating: ReturnType<SchoolDevice['authenticate']> | null = null;
 let clearing: Promise<void> | null = null;
 let mustClear = false;
 type System = keyof SchoolSessions;
@@ -89,7 +87,7 @@ function assertLntAccount(expected: Account, actual: Account) {
 }
 function boundSession(version: number, account: Account) {
   check(version);
-  if (!active || authenticating) throw Object.assign(fail(sessionFailure), { needsLogin: true });
+  if (!active) throw Object.assign(fail(sessionFailure), { needsLogin: true });
   if (!account) throw fail('AUTH_REQUIRED');
   assertLntAccount(account, active.account);
   return active;
@@ -377,74 +375,6 @@ function jsonResponse(response: { contentType: string; text: string }): unknown 
   if (!response.contentType.includes('json')) throw fail('INVALID_RESPONSE');
   try { return JSON.parse(response.text); } catch { throw fail('INVALID_RESPONSE'); }
 }
-async function authenticate(version: number) {
-  check(version);
-  let stage = 'native';
-  try {
-    const { default: cookies } = await import('@preeternal/react-native-cookie-manager');
-    if (!await cookies.clearAllStores()) throw fail('COOKIE_STORAGE');
-    stage = 'pkce';
-    const random = await Crypto.getRandomBytesAsync(48);
-    const state = Array.from(random.slice(0, 16), value => value.toString(16).padStart(2, '0')).join('');
-    const verifier = Array.from(random.slice(16), value => value.toString(16).padStart(2, '0')).join('');
-    const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 });
-    const challenge = digest.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    check(version);
-    const params = new URLSearchParams({ client_id: 'TronClassH5', response_type: 'code', scope: 'openid',
-      redirect_uri: CALLBACK, state, code_challenge: challenge, code_challenge_method: 'S256' });
-    stage = 'authorize';
-    const code = await schoolBrowser.authenticate(`${IDENTITY}/auth?${params}`);
-    check(version);
-    stage = 'token';
-    const tokenUrl = `${IDENTITY}/token`;
-    const tokenResponse = schoolResult(tokenUrl, await request(tokenUrl, version, {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: 'TronClassH5', grant_type: 'authorization_code', code,
-        redirect_uri: CALLBACK, code_verifier: verifier, scope: 'openid' }).toString(),
-    }));
-    let token: unknown;
-    try { token = JSON.parse(tokenResponse.text).access_token; } catch { throw fail('INVALID_TOKEN'); }
-    if (typeof token !== 'string' || !token.trim()) throw fail('INVALID_TOKEN');
-    stage = 'academic';
-    await schoolBrowser.initializeAcademic();
-    check(version);
-    stage = 'flush';
-    let jar: CookieJar;
-    try {
-      jar = await captureSchoolCookies(url => cookies.getAsArray(url));
-    } catch {
-      check(version);
-      throw fail('COOKIE_STORAGE');
-    }
-    check(version);
-    stage = 'lnt';
-    const loginUrl = LNT_HOME + 'api/login?login=access_token';
-    const login = schoolResult(loginUrl, await request(loginUrl, version, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ access_token: token, org_id: 1 }),
-    }, { jar }));
-    setSchoolCookies(jar, loginUrl, login.headers);
-    const account = await verifyProfile(jar, version);
-    stage = 'academic-probe';
-    const identityResponse = schoolResult(academicProfileUrl, await request(academicProfileUrl, version, { headers: { Accept: 'application/json' } }, { jar }));
-    const academicIdentity = jsonResponse(identityResponse) as { success?: boolean; data?: { XH?: unknown }[] } | null;
-    if (academicIdentity?.success === false || !Array.isArray(academicIdentity?.data)
-      || academicIdentity.data[0]?.XH !== account.studentNumber) throw fail('INVALID_ACADEMIC_SESSION');
-    setSchoolCookies(jar, academicProfileUrl, identityResponse.headers);
-    stage = 'flush';
-    return await bindAccount({ account, lnt: jar, jw: jar }, version, schoolBrowser.beginCommit);
-  } catch (cause) {
-    const { code: rawCode, httpStatus, nativeCode } = (cause as { code?: string; httpStatus?: number; nativeCode?: number }) ?? {};
-    // Only known codes and numeric statuses may leave the authentication boundary.
-    const code = rawCode && ['CANCELLED', 'AUTH_REQUIRED', 'HTTP_ERROR', 'NETWORK', 'TIMEOUT', 'INVALID_RESPONSE', 'INVALID_TOKEN',
-      'INVALID_ACADEMIC_SESSION', 'INVALID_CALLBACK', 'AUTH_FAILED', 'BUSY', 'UNTRUSTED_LINK', 'INVALID_AUTHORIZATION',
-      'WEBVIEW_PROCESS_GONE', 'COOKIE_STORAGE'].includes(rawCode) ? rawCode : 'UNEXPECTED';
-    const diagnostic = { stage, code,
-      ...(typeof httpStatus === 'number' && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? { httpStatus } : {}),
-      ...(Number.isSafeInteger(nativeCode) ? { nativeCode } : {}) };
-    if (code !== 'CANCELLED') console.warn('[school-login]', diagnostic);
-    throw Object.assign(Error(code), { ...diagnostic, loginStage: stage });
-  }
-}
 type CachedAccount = { account: Account; learning: CachedLearning | null; session: CachedSession | null; exams?: ExamCache | null };
 type LocalCache = { version: 6; selectedId: number | null; settings: GlobalSettings; accounts: CachedAccount[]; pending?: CachedAccount };
 const emptyCache = (): LocalCache => ({ version: 6, selectedId: null, settings: defaultSettings(), accounts: [] });
@@ -521,7 +451,7 @@ function clear(): Promise<void> {
   const drains = cancelRecoveries();
   const browserClosed = schoolBrowser.close();
   for (const controller of requests.keys()) controller.abort();
-  const pending = [...requests.values(), authenticating, ...drains, persistence, browserClosed];
+  const pending = [...requests.values(), ...drains, persistence, browserClosed];
   clearing = (async () => {
     const marker = logoutMarker();
     // An interrupted logout must never restore the previous account on the next launch.
@@ -574,7 +504,7 @@ async function restoreCache(data: LocalCache, version: number) {
   check(version);
   const entry = selectedEntry(data);
   const session = entry?.session;
-  if (!restored && !authenticating) {
+  if (!restored) {
     if (session && entry?.learning) {
       try {
         active = { account: session.account, credentials: session.credentials, lnt: session.lnt ? schoolJarFrom(session.lnt) : undefined,
@@ -648,17 +578,6 @@ async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSession
   restored = true;
   return { account, exams: entry?.exams ?? null, learning: entry?.learning ?? null,
     accounts: cache.accounts.map(item => item.account), settings: cache.settings };
-}
-
-async function bindAccount(session: BoundSession, version: number, beforeCommit?: () => void) {
-  const saved = (await persistSession(session, version, { login: true, beforeCommit }))!;
-  check(version);
-  active = session;
-  restored = true;
-  sessionFailure = 'AUTH_REQUIRED';
-  const entry = saved.pending ?? selectedEntry(saved);
-  return { account: session.account, exams: entry?.exams ?? null, learning: entry?.learning ?? null,
-    accounts: saved.accounts.map(item => item.account), settings: saved.settings };
 }
 
 export const schoolDevice: SchoolDevice = {
@@ -779,28 +698,5 @@ export const schoolDevice: SchoolDevice = {
   async submitQr(rollcallId, data, account) {
     if (data === undefined) throw fail('INVALID_ATTENDANCE');
     return answerRollcall(rollcallId, 'qr', { data }, qrReceipt, account).catch(error => { throw systemError('lnt', error); });
-  },
-  authenticate() {
-    if (clearing || mustClear) return Promise.reject(fail('CLEANUP_REQUIRED'));
-    authenticating ??= trackRuntime('login', async () => {
-      if (logoutMarker().exists) throw fail('CLEANUP_REQUIRED');
-      if (Array.from(recovering.values()).some(recovery => !recovery.settled && recovery.signal.aborted)) throw fail('SESSION_DRAINING');
-      const version = ++generation;
-      const browserReady = schoolBrowser.prepare();
-      const drains = cancelRecoveries();
-      for (const controller of requests.keys()) controller.abort();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          Promise.allSettled([browserReady, ...drains, persistence, ...requests.values()]),
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(fail('SESSION_DRAINING')), requestTimeout); }),
-        ]);
-      } finally { clearTimeout(timer); }
-      check(version);
-      const binding = await authenticate(version);
-      check(version);
-      return binding;
-    }).finally(() => { schoolBrowser.close(); authenticating = null; });
-    return authenticating;
   },
 };
