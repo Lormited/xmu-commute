@@ -705,16 +705,17 @@ test('an account without a learning cache requires explicit login', async () => 
   assert.deepEqual([todosAt, coursesAt, scheduleAt, historyAt], [2000, 2000, 2000, 2000]);
 });
 
-test('first login saves available resources, and rejects an account if nothing can be saved', async () => {
+test('first login saves the account after identity is known even if business reads fail', async () => {
   for (const failure of ['todos', 'rollcalls', 'jwTerms', 'jwWeek', 'courses', 'jwSchedule', 'history', 'save', 'all']) {
     const f = fixture();
     const { read } = f.device;
     if (failure === 'save') f.device.save = async () => { throw Error('DISK'); };
     else f.device.read = async action => {
-      if (action === failure || failure === 'all') throw Error('NETWORK');
+      if (failure === 'all') throw { code: 'NETWORK' };
+      if (action === failure) throw Error('INVALID_RESPONSE');
       return read(action);
     };
-    const success = failure !== 'save' && failure !== 'all';
+    const success = failure !== 'save';
     assert.equal(await f.learning.login(credentials), success);
     const state = f.learning.getSnapshot();
     assert.equal(state.loggingIn, false);
@@ -725,11 +726,12 @@ test('first login saves available resources, and rejects an account if nothing c
       continue;
     }
     const saved = JSON.parse(f.stored());
-    assert.equal(saved.todosAt, failure === 'todos' ? null : 2000);
-    assert.equal(saved.coursesAt, failure === 'courses' ? null : 2000);
-    assert.equal(saved.rollcallsAt, failure === 'rollcalls' ? null : 2000);
-    assert.equal(saved.scheduleAt, failure.startsWith('jw') ? null : 2000);
-    assert.equal(saved.historyAt, ['courses', 'history'].includes(failure) ? null : 2000);
+    assert.deepEqual(saved.account, boundAccount);
+    assert.equal(saved.todosAt, ['todos', 'all'].includes(failure) ? null : 2000);
+    assert.equal(saved.coursesAt, ['courses', 'all'].includes(failure) ? null : 2000);
+    assert.equal(saved.rollcallsAt, ['rollcalls', 'all'].includes(failure) ? null : 2000);
+    assert.equal(saved.scheduleAt, failure.startsWith('jw') || failure === 'all' ? null : 2000);
+    assert.equal(saved.historyAt, ['courses', 'history', 'all'].includes(failure) ? null : 2000);
     assert.match(state.message, /失败/);
     const reopened = fixture(f.stored()); await reopened.learning.restore();
     assert.equal(reopened.learning.getSnapshot().authenticated, true);
@@ -1724,22 +1726,56 @@ test('todo details resolve the selected account cache and show the full school d
   assert.equal(todoDetail({ ...snapshot, todos: [{ ...item, end_time: null, is_locked: false }] }, 'homework:3:7', '42').deadline, null);
 });
 
-test('统一认证明确拒绝输入时停止登录，保留当前账号并允许重试', async () => {
-  for (const failed of ['lnt', 'jw']) {
-    const f = fixture(previous);
+test('明确错密时仍尝试两个系统，无法完成首登才提示重填', async () => {
+  for (const [raw, codes] of [
+    [previous, { lnt: 'INVALID_CREDENTIALS', jw: 'NETWORK' }],
+    [previous, { lnt: 'NETWORK', jw: 'INVALID_CREDENTIALS' }],
+    [null, { lnt: 'INVALID_CREDENTIALS' }],
+  ]) {
+    const f = fixture(raw);
     const { openSession } = f.device;
+    const attempted = [];
     f.device.openSession = async (system, input) => {
-      if (system === failed) throw { code: 'INVALID_CREDENTIALS' };
+      attempted.push(system);
+      if (codes[system]) throw { code: codes[system] };
       return openSession(system, input);
     };
     assert.equal(await f.learning.login(credentials), false);
+    assert.deepEqual(attempted, ['lnt', 'jw']);
     assert.equal(f.learning.getSnapshot().loginError, '账号或密码错误，请重新输入');
     assert.equal(f.learning.getSnapshot().loggingIn, false);
     assert.equal(f.learning.getSnapshot().loginProgress, null);
-    assert.equal(f.stored(), previous);
-    assert.deepEqual(f.calls, failed === 'lnt' ? ['load'] : ['load', 'lnt']);
+    assert.equal(f.stored(), raw);
+
     f.device.openSession = openSession;
     assert.equal(await f.learning.login(credentials), true);
+    assert.equal(f.learning.getSnapshot().loginError, null);
+  }
+});
+
+test('一个系统明确错密时保存可用系统，已有账号支持两种方向', async () => {
+  for (const [raw, failed] of [[previous, 'lnt'], [previous, 'jw'], [null, 'jw']]) {
+    const f = fixture(raw);
+    const { openSession, bindSessions } = f.device;
+    const attempted = [];
+    f.device.openSession = async (system, input) => {
+      attempted.push(system);
+      if (system === failed) throw { code: 'INVALID_CREDENTIALS' };
+      return openSession(system, input);
+    };
+    f.device.bindSessions = async (input, sessions) => {
+      assert.deepEqual(Object.keys(sessions), [failed === 'lnt' ? 'jw' : 'lnt']);
+      return bindSessions(input, sessions);
+    };
+    assert.equal(await f.learning.login(credentials), true);
+    assert.deepEqual(attempted, ['lnt', 'jw']);
+    const { loginError, message, scheduleAt, todosAt } = f.learning.getSnapshot();
+    assert.equal(loginError, null);
+    assert.match(message, failed === 'lnt' ? /畅课登录失败/ : /教务登录失败/);
+    assert.equal(scheduleAt, failed === 'lnt' ? 2000 : null);
+    assert.equal(todosAt, failed === 'jw' ? 2000 : 1000);
+    assert.equal(JSON.parse(f.stored()).scheduleAt, scheduleAt);
+    assert.equal(JSON.parse(f.stored()).todosAt, todosAt);
   }
 });
 
@@ -1768,8 +1804,9 @@ test('教务登录失败时整组跳过课表和考试，新账号仍可建立�
   }
 });
 
-test('只有教务会话时已有账号使用缓存学期更新考试和课表，新账号不能创建', async () => {
-  for (const raw of [previous, null]) {
+test('只有教务会话且没有畅课学期时，已有账号仍更新考试和课表', async () => {
+  const withoutTerm = JSON.stringify({ ...JSON.parse(previous), term: null, coursesAt: null });
+  for (const raw of [withoutTerm, null]) {
     const f = fixture(raw);
     const { openSession } = f.device;
     f.device.openSession = async (system, input) => {
@@ -1777,19 +1814,82 @@ test('只有教务会话时已有账号使用缓存学期更新考试和课表�
       return openSession(system, input);
     };
     const exams = { term: '2026-2027-1', rows: [] };
-    f.device.readExams = async (account, currentTerm) => {
-      assert.deepEqual(currentTerm, term);
+    f.device.readExams = async (...args) => {
+      assert.deepEqual(args, [boundAccount]);
+      f.calls.push('exams');
       return exams;
     };
     assert.equal(await f.learning.login(credentials), !!raw);
     const snapshot = f.learning.getSnapshot();
+    assert.equal(snapshot.term, null);
+    assert.equal(f.calls.includes('exams'), !!raw);
     assert.match(snapshot.message, /畅课.*网络/);
     assert.ok(!f.calls.some(action => ['todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'history'].includes(action)));
     assert.equal(snapshot.scheduleAt, raw ? 2000 : null);
     assert.equal(snapshot.todosAt, raw ? 1000 : null);
     assert.deepEqual(snapshot.exams, raw ? exams : null);
-    assert.deepEqual((await f.device.load()).accounts, raw ? [boundAccount] : []);
+    const saved = await f.device.load();
+    assert.deepEqual(saved.exams, raw ? exams : null);
+    assert.deepEqual(saved.accounts, raw ? [boundAccount] : []);
   }
+});
+
+test('首登遇到请求失败时保存已发出的成功结果，只停止该系统后续请求', async () => {
+  const exams = { term: '2026-2027-1', rows: [] };
+  for (const [code, label] of [
+    ['HTTP_ERROR', '学校服务异常'],
+    ['NETWORK', '网络连接失败'],
+    ['TIMEOUT', '连接超时'],
+  ]) {
+    for (const system of ['lnt', 'jw']) {
+      const f = fixture();
+      const gate = deferred();
+      const { read } = f.device;
+      f.device.read = async action => {
+        if (system === 'lnt' && action === 'rollcalls') throw { code };
+        if (system === 'lnt' && ['todos', 'lntTerms'].includes(action) || system === 'jw' && action === 'jwTerms') {
+          f.calls.push(action);
+          await gate.promise;
+          return schoolData(action);
+        }
+        return read(action);
+      };
+      f.device.readExams = async () => {
+        f.calls.push('exams');
+        if (system === 'jw') throw { code };
+        return exams;
+      };
+      const pending = f.learning.login(credentials);
+      await tick();
+      try {
+        const issued = system === 'lnt' ? ['todos', 'lntTerms'] : ['jwTerms', 'exams'];
+        assert.ok(issued.every(action => f.calls.includes(action)));
+        assert.ok(f.learning.getSnapshot().message?.includes(label));
+      } finally {
+        gate.resolve();
+      }
+      assert.equal(await pending, true);
+      const { todosAt, coursesAt, scheduleAt, exams: savedExams, message } = f.learning.getSnapshot();
+      assert.match(message, new RegExp((system === 'lnt' ? '畅课' : '教务') + '.*' + label));
+      assert.equal(todosAt, 2000);
+      assert.equal(coursesAt, system === 'lnt' ? null : 2000);
+      assert.equal(scheduleAt, system === 'jw' ? null : 2000);
+      assert.deepEqual(savedExams, system === 'jw' ? null : exams);
+      const blocked = system === 'lnt' ? ['homework', 'courses', 'history'] : ['jwWeek', 'jwSchedule'];
+      assert.ok(blocked.every(action => !f.calls.includes(action)));
+    }
+  }
+});
+
+test('首登响应格式异常时提示数据异常，教务仍保存可用数据', async () => {
+  const f = fixture();
+  const { read } = f.device;
+  f.device.read = async action => action === 'todos' ? { todo_list: null } : read(action);
+  assert.equal(await f.learning.login(credentials), true);
+  const { message, todosAt, scheduleAt } = f.learning.getSnapshot();
+  assert.match(message, /畅课待办更新失败（学校返回的数据异常）/);
+  assert.equal(todosAt, null);
+  assert.equal(scheduleAt, 2000);
 });
 
 test('已有账号重新登录保存失败时保留原账号和学习数据', async () => {
@@ -1845,11 +1945,11 @@ test('畅课身份读取失败时仅已有账号可以继续教务，提示保�
   }
 });
 
-test('考试刷新在畅课学期请求超时时指出畅课，考试缓存不变', async () => {
+test('考试刷新超时时指出教务并保留考试缓存', async () => {
   const f = fixture(previous);
   await f.learning.restore();
-  f.device.readExams = async () => { throw { system: 'lnt', code: 'TIMEOUT' }; };
+  f.device.readExams = async () => { throw { system: 'jw', code: 'TIMEOUT' }; };
   f.device.saveExams = async () => assert.fail('未取得考试数据');
   assert.equal(await f.learning.refreshExams(), false);
-  assert.match(f.learning.getSnapshot().examMessage, /畅课.*超时/);
+  assert.match(f.learning.getSnapshot().examMessage, /教务.*超时/);
 });
