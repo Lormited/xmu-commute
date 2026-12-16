@@ -18,7 +18,8 @@ export type GlobalSettings = {
   classReminders: boolean; classReminderMinutes: number;
   developerModeUnlocked: boolean; developerMode: boolean; attendanceCodeQuery: boolean;
 };
-export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false, homeworkLimit: 3,
+const defaultHomeworkLimit = 3;
+export const defaultSettings = (): GlobalSettings => ({ refreshSchedule: false, reminders: false, showWeekends: false, homeworkLimit: defaultHomeworkLimit,
   listStyle: 'space', courseStyle: 'list', accountCardStyle: 'stacked', conflictStyle: 'fold',
   autoCheckUpdates: true, examReminders: false, examOffsets: [...defaultExamOffsets], classReminders: false, classReminderMinutes: 10,
   developerModeUnlocked: false, developerMode: false, attendanceCodeQuery: false });
@@ -30,7 +31,7 @@ export function settingsFrom(value: unknown): GlobalSettings {
     || !['original', 'stacked'].includes(settings.accountCardStyle) || !['stack', 'fold'].includes(settings.conflictStyle)
     || !Array.isArray(settings.examOffsets) || !settings.examOffsets.length || settings.examOffsets.some(offset => !examOffsets.includes(offset))
     || !Number.isInteger(settings.classReminderMinutes) || settings.classReminderMinutes < 1 || settings.classReminderMinutes > 999) throw Error('INVALID_SETTINGS');
-  const { homeworkLimit = 3, refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
+  const { homeworkLimit = defaultHomeworkLimit, refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,
     examReminders, classReminders, classReminderMinutes, developerModeUnlocked, developerMode, attendanceCodeQuery } = settings;
   if (!homeworkLimits.includes(homeworkLimit)) throw Error('INVALID_SETTINGS');
   return { homeworkLimit, refreshSchedule, reminders, showWeekends, autoCheckUpdates, listStyle, courseStyle, accountCardStyle, conflictStyle,

@@ -9,7 +9,7 @@ import { TodayCourseCard, todayCardHeight } from '@/today-course-card';
 import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
 
 export default function Today() {
-  const { data, simulation, todayDate, todos: list, login, timetable } = useLearning();
+  const { data, simulation, todayDate, todos: list, login, timetable, selectLearningPage } = useLearning();
   const { width } = useWindowDimensions();
   const [carouselWidth, setCarouselWidth] = useState(width);
   const carousel = useRef<ScrollViewInstance>(null);
@@ -69,7 +69,12 @@ export default function Today() {
       </ScrollView> : <StateCard icon="sunny-outline" title="今天没有课程" style={{ alignSelf: 'center', width: cardWidth, minHeight: todayCardHeight, marginBottom: 20 }} />}
     </ResourceBlock>
     {attendanceCards}
-    <View style={{ marginTop: (list.length || hasAttendance) ? 23 : 43 }}><Section title="作业" action="查看全部" onPress={() => router.navigate('/learning')} /></View>
+    <View style={{ marginTop: (list.length || hasAttendance) ? 23 : 43 }}>
+      <Section title="作业" action="查看全部" onPress={() => {
+        selectLearningPage(0);
+        router.navigate('/learning');
+      }} />
+    </View>
     <ResourceBlock resource="lnt" emptyTitle="暂无作业">
       <View style={{ marginHorizontal: 24 }}><RowGroup>{preview.map((todo, index) => <TodoRow key={todo.id} todo={todo} flushTop={index === 0} last={index === preview.length - 1} />)}</RowGroup></View>
     </ResourceBlock>

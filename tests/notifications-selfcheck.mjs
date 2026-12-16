@@ -1232,7 +1232,7 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-switc
   });
 }
 
-async function foregroundFixture(rows = []) {
+async function foregroundFixture(rows = [], { examCache = null } = {}) {
   const reads = [], planned = new Map(), shown = new Map();
   const api = {
     AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
@@ -1249,23 +1249,69 @@ async function foregroundFixture(rows = []) {
   const other = await schoolFixture(new Map(), 42, []).loadLearning();
   const loadAccount = fixture.loadLearning;
   const accounts = [fixture.account, other.account];
-  fixture.loadLearning = async () => ({ ...await loadAccount(), accounts });
+  fixture.loadLearning = async () => ({ ...await loadAccount(), accounts, exams: examCache });
   fixture.selectAccount = async () => ({ ...other, accounts });
   await fixture.schoolLearning.restore();
-  let change;
+  const listeners = new Set();
+  const states = [];
+  const effects = [];
+  let stateIndex, effectIndex;
   const provider = load('../src/learning-context.tsx', {
     './demo': demo,
     './school-reminder-device': fixture, './learning': learning, './learning-model': learningModel, './schedule': schedule,
-    react: { createContext: () => ({}), useMemo: fn => fn(), useEffect: fn => fn(), useCallback: fn => fn,
-      useState: value => [value, () => {}], useRef: current => ({ current }), useSyncExternalStore: (_, get) => get() },
-    'react-native': { AppState: { addEventListener: (_, fn) => { change = fn; return { remove() {} }; } },
+    react: { createContext: () => ({}), useMemo: fn => fn(), useCallback: fn => fn,
+      useEffect(fn, deps) {
+        const index = effectIndex++, previous = effects[index];
+        if (previous && deps.every((value, i) => Object.is(value, previous.deps[i]))) return;
+        previous?.cleanup?.();
+        effects[index] = { deps, cleanup: fn() };
+      },
+      useState(value) {
+        const slot = states[stateIndex++] ??= { value, set: next => { slot.value = next; } };
+        return [slot.value, slot.set];
+      },
+      useRef: current => ({ current }), useSyncExternalStore: (_, get) => get() },
+    'react-native': { AppState: { addEventListener: (_, fn) => { listeners.add(fn); return { remove: () => listeners.delete(fn) }; } },
       AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) } },
   });
-  const context = provider.LearningProvider({ children: null }).props.value;
+  function render() {
+    stateIndex = effectIndex = 0;
+    return provider.LearningProvider({ children: null }).props.value;
+  }
+  const context = render();
   await flush();
   reads.length = 0;
-  return { fixture, api, reads, planned, shown, context, active: () => change('active') };
+  return { fixture, api, reads, planned, shown, context, render,
+    active: () => { for (const listener of listeners) listener('active'); } };
 }
+
+test('T39 foreground after permission recovery schedules the real exam and class during demo', async () => {
+  const examCache = { term: '2026-2027-1', rows: [{
+    id: 'real-exam', course: '学校考试', date: '2026-11-16', time: '14:00-16:00', room: 'B101', startAt: monday(14),
+  }] };
+  const f = await foregroundFixture([lesson('course', '10:00', '10:50')], { examCache });
+  let granted = false;
+  f.api.getPermissionsAsync = async () => ({ granted });
+  assert.equal(await f.context.setSettings({ examReminders: true, examOffsets: [60] }), false);
+  assert.equal(await f.context.setSettings({ classReminders: true, classReminderMinutes: 10 }), false);
+  f.context.setDemo(true);
+  const context = f.render();
+  await flush();
+  assert.equal(context.demo, true);
+  assert.notEqual(context.data.account.lntId, 41);
+  assert.equal(f.planned.size, 0);
+  f.fixture.calls.length = 0;
+
+  granted = true;
+  f.active();
+  await flush();
+  assert.deepEqual([...f.planned.values()].map(({ content, trigger }) =>
+    [content.data.source, content.data.accountId, trigger.date]).sort(), [
+    ['school-class', 41, monday(9, 50)],
+    ['school-exam', 41, monday(13)],
+  ]);
+  assert.deepEqual(f.fixture.calls, []);
+});
 
 function delayNextPermission(api) {
   const gate = Promise.withResolvers();

@@ -45,10 +45,10 @@ function useSchoolData(demo: boolean) {
     void syncClassReminders();
   }, [data.ready, data.account?.lntId, data.loggingIn, data.schedule]);
   useEffect(() => {
-    if (demo || !data.ready) return;
+    if (!data.ready) return;
     const subscription = AppState.addEventListener('change', status => {
       if (status !== 'active') return;
-      void refreshAttendanceNotices();
+      if (!demo) void refreshAttendanceNotices();
       void syncExamReminders();
       void syncClassReminders();
     });
@@ -74,6 +74,7 @@ function useLearningValue() {
     return examSynced && classSynced;
   }
   const changeExamReminders = (enabled: boolean) => setSettings({ examReminders: enabled });
+  const [learningPage, selectLearningPage] = useState(0);
   const [selectedWeek, setSelectedWeek] = useState<{ term: string; week: number } | null>(null);
   const scheduleDay = historyDate(demo ? now : new Date());
   const [previousScheduleDay, setScheduleDay] = useState(scheduleDay);
@@ -170,7 +171,7 @@ function useLearningValue() {
     refreshing: syncFeedback.refreshing, syncResult: data.message ? 'offline' as const : syncFeedback.result,
     historyRefreshing: data.historyRefreshing || historyFeedback.refreshing, historySyncResult: historyFeedback.result,
   };
-  return { data, setDemo: switchDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos,
+  return { data, setDemo: switchDemo, ...actions, reducedMotion, timetable, week, selectWeek, currentScheduleWeek, scheduleDay, syncScheduleDay, todayDate: now, todos, learningPage, selectLearningPage,
     schoolRemindersAvailable,
     simulation: activeSimulation, startSimulation, endSimulation };
 }

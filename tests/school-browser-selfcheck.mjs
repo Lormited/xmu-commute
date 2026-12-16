@@ -1750,7 +1750,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   let effectIndex = 0;
   const providerEffects = [];
 
-  const slots = [], navigations = [], focusEffects = [], effects = [];
+  const slots = [], navigations = [], alerts = [], focusEffects = [], effects = [];
   const todayEffects = [], todayFocusEffects = [], settingsFocusEffects = [], scheduleFocusEffects = [];
   const derivations = { timetable: 0, history: 0 };
   const schedule = { ...scheduleModule, schoolScheduleView(...args) {
@@ -1779,7 +1779,7 @@ function pages(f, { development = true, reminders = null } = {}) {
       }];
     },
   };
-  const native = { Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { addEventListener(_event, listener) {
+  const native = { Alert: { alert: message => alerts.push(message) }, Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { addEventListener(_event, listener) {
     todoClock.listeners.add(listener);
     return { remove() { todoClock.listeners.delete(listener); } };
   } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
@@ -1909,7 +1909,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     return root.type(root.props);
   }
   return {
-    navigations, find, expand, todoClock, derivations,
+    navigations, alerts, find, expand, todoClock, derivations,
     get pulses() { return pulses; },
     get stateUpdates() { return stateUpdates; },
     focusToday() { const cleanups = todayFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
@@ -2653,6 +2653,7 @@ test('learning tabs use independent school collections, preserve switching, and 
       assert.match(JSON.stringify(app.courseDetail('unknown')), /当前课程不可用/);
     }
     pager.props.onChange(0);
+    app.render();
     assert.equal(app.find(app.learningPage(), props => props?.labels?.[0] === '作业').props.index, 0, 'the pager callback and segment callback keep one selection');
     await f.learning.logout(); app.render();
     page = app.learningPage(); pager = app.find(page, props => typeof props?.children === 'function');
@@ -3084,6 +3085,40 @@ test('the homework settings sheet opens at the inline value and updates both row
   assert.equal(row().props.value, '全部');
   assert.equal(app.find(app.expand(app.settings()), p => p?.accessibilityRole === 'adjustable').props.accessibilityValue.text, '全部');
 });
+
+for (const inline of [true, false]) {
+  test(`the ${inline ? 'inline' : 'sheet'} homework slider reports a failed save and can retry`, async () => {
+    const f = fixture(), app = pages(f);
+    await f.learning.restore();
+    await app.render().setSettings({ homeworkLimit: 10 });
+    app.render();
+    const slider = () => app.find(inline ? app.expand(app.settings()) : app.homeworkSheet(),
+      props => props?.accessibilityRole === 'adjustable').props;
+    function dragToAll() {
+      const track = slider();
+      const event = { nativeEvent: { locationX: 324 } };
+      track.onLayout({ nativeEvent: { layout: { width: 324 } } });
+      track.onResponderGrant(event);
+      track.onResponderRelease(event);
+    }
+
+    f.failMove = true;
+    dragToAll();
+    await tick();
+    app.render();
+    assert.deepEqual(app.alerts, ['设置保存失败，请重试']);
+    assert.equal(slider().accessibilityValue.text, '10 条');
+    assert.equal(envelope(f).settings.homeworkLimit, 10);
+
+    f.failMove = false;
+    dragToAll();
+    await tick();
+    app.render();
+    assert.deepEqual(app.alerts, ['设置保存失败，请重试']);
+    assert.equal(slider().accessibilityValue.text, '全部');
+    assert.equal(envelope(f).settings.homeworkLimit, 'all');
+  });
+}
 
 test('settings timetable switch persists across reopening', async () => {
   const f = fixture(); await f.learning.restore();
@@ -3612,10 +3647,23 @@ test('today limits existing homework in order and opens the complete learning li
   }
   await context.setSettings({ homeworkLimit: 1 });
   app.render();
+  const learning = () => app.find(app.learningPage(), props => props?.max === 1).props;
+  const segments = () => app.find(app.learningPage(), props => props?.labels?.includes('课程')).props;
+  assert.equal(learning().index, 0);
+  segments().onChange(1);
+  app.render();
+  assert.equal(learning().index, 1);
+  app.today();
+  assert.equal(segments().index, 1, 'ordinary tab visits remember the course segment');
   app.find(app.today(), props => props?.action === '查看全部').props.onPress();
   assert.deepEqual(app.navigations, [['navigate', '/learning']]);
-  const pager = app.find(app.learningPage(), props => typeof props?.children === 'function');
-  assert.equal(rows(pager.props.children(0)).length, 12);
+  app.render();
+  const selected = learning();
+  assert.equal(selected.index, 0);
+  assert.equal(rows(selected.children(selected.index)).length, 12);
+  learning().onChange(1);
+  app.render();
+  assert.equal(segments().index, 1, 'swiping still selects the course segment');
   assert.deepEqual(f.calls, []);
 });
 
@@ -3879,12 +3927,20 @@ test('T38/T39 demo applies the saved Today homework limit and keeps the full Lea
     const today = app.today();
     const preview = homework(today);
     assert.equal(preview.length, count, label);
-    app.find(today, props => props?.action === '查看全部').props.onPress();
-    assert.deepEqual(app.navigations.at(-1), ['navigate', '/learning']);
-    const pager = app.find(app.learningPage(), props => props?.max === 1);
-    const fullList = homework(pager.props.children(0));
-    assert.equal(fullList.length, 12, label);
-    assert.deepEqual(preview, fullList.slice(0, count));
+    const pager = () => app.find(app.learningPage(), props => props?.max === 1).props;
+    for (let visit = 0; visit < 2; visit++) {
+      pager().onChange(1);
+      app.render();
+      assert.equal(pager().index, 1);
+      app.find(app.today(), props => props?.action === '查看全部').props.onPress();
+      assert.deepEqual(app.navigations.at(-1), ['navigate', '/learning']);
+      app.render();
+      const selected = pager();
+      assert.equal(selected.index, 0, label);
+      const fullList = homework(selected.children(selected.index));
+      assert.equal(fullList.length, 12, label);
+      assert.deepEqual(preview, fullList.slice(0, count));
+    }
 
     switchDemo(app, false);
     assert.deepEqual(homework(app.today()).map(item => item.title), [todo.title]);
@@ -3997,7 +4053,7 @@ test('T39 profile prevents changes and private log access while keeping the exit
   assert.equal(switchDemo(app, false).data.account.lntId, recoveryAccount.lntId);
 });
 
-test('T39 foreground keeps demo day without checking school attendance or changing real reminder plans', async () => {
+test('T39 foreground keeps demo day and replans local reminders without checking school attendance', async () => {
   const f = await boundFixture();
   let reads = 0, syncs = 0;
   f.refreshAttendanceNotices = async () => { reads++; };
@@ -4011,6 +4067,7 @@ test('T39 foreground keeps demo day without checking school attendance or changi
   const calls = f.calls.length;
   switchDemo(app, true);
   app.runStartupEffects();
+  assert.equal(app.todoClock.listeners.size, 1);
   app.schedulePage();
   const leave = app.focusSchedule();
   app.todoClock.emit('background');
@@ -4019,7 +4076,7 @@ test('T39 foreground keeps demo day without checking school attendance or changi
   app.render();
   leave();
   assert.equal(reads, 0);
-  assert.equal(syncs, before);
+  assert.equal(syncs, before + 2);
   assert.equal(f.calls.length, calls);
   assert.equal(app.schedulePage().props.title, '第 15 周');
   assert.ok(app.find(app.today(), props => props?.todo?.deadline === '今天 23:59'));
@@ -4027,5 +4084,5 @@ test('T39 foreground keeps demo day without checking school attendance or changi
   app.runStartupEffects();
   app.todoClock.emit('active');
   assert.equal(reads, 1);
-  assert.equal(syncs, before + 2);
+  assert.equal(syncs, before + 4);
 });
