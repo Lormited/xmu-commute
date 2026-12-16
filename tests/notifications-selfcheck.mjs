@@ -361,41 +361,87 @@ test('stopping a starting Job releases its shared wait while foreground keeps it
   }
 });
 
-test('a reminder renewal failure stops the current Job and a new Job can notify', async () => {
-  const fixture = schoolFixture(new Map(), 41, [lesson('first', '10:00', '10:50'), lesson('later', '14:00', '15:00')]);
-  await fixture.schoolLearning.restore();
-  await fixture.setSchoolReminders(true);
-  await fixture.advance(monday(10));
-  const read = fixture.read, before = fixture.schoolLearning.getSnapshot();
-  fixture.read = async () => { throw Object.assign(Error('renewal failed'), { code: 'AUTH_REQUIRED', system: 'lnt' }); };
-  const first = fixture.runSchoolReminderJob('job-1');
-  await flush();
-  assert.deepEqual(fixture.finished, [['job-1', null]]);
-  await first;
-
-  const failed = fixture.schoolLearning.getSnapshot();
-  assert.equal(failed.authenticated, true);
-  assert.match(failed.message, /畅课登录失效/);
-  assert.strictEqual(failed.account, before.account);
-  assert.strictEqual(failed.schedule, before.schedule);
-  assert.strictEqual(failed.rollcalls, before.rollcalls);
-  assert.equal(failed.rollcallsAt, before.rollcallsAt);
-  assert.deepEqual(fixture.notices, []);
-
-  fixture.read = read;
-  await fixture.advance(monday(10, 1));
-  assert.deepEqual(fixture.calls.map(([action]) => action), ['rollcalls']);
-  const next = fixture.startJob('job-2');
-  try {
+for (const [code, message] of [
+  ['AUTH_REQUIRED', /畅课登录失效/],
+  ['AUTH_FAILED', /畅课进行中签到更新失败（统一认证未完成/],
+]) {
+  test('reminder renewal failure ' + code + ' stops polling and schedules the next lesson', async () => {
+    const fixture = schoolFixture(new Map(), 41, [lesson('first', '10:00', '10:50'), lesson('later', '14:00', '15:00')]);
+    await fixture.schoolLearning.restore();
+    await fixture.setSchoolReminders(true);
+    assert.deepEqual(fixture.scheduled, [monday(9, 50)]);
+    await fixture.advance(fixture.scheduled[0]);
+    const read = fixture.read, before = fixture.schoolLearning.getSnapshot();
+    fixture.read = async () => { throw Object.assign(Error('renewal failed'), { code, system: 'lnt' }); };
+    const first = fixture.runSchoolReminderJob('job-1');
     await flush();
-    assert.deepEqual(fixture.calls.map(([action]) => action), ['rollcalls', 'rollcalls']);
-    assert.equal(fixture.schoolLearning.getSnapshot().message, null);
-    assert.deepEqual(fixture.notices, ['school-attendance:41:81']);
+    assert.deepEqual(fixture.finished, [['job-1', monday(13, 50)]]);
+    await first;
+    const [[, nextAt]] = fixture.finished;
+
+    const failed = fixture.schoolLearning.getSnapshot();
+    assert.equal(failed.authenticated, true);
+    assert.match(failed.message, message);
+    assert.strictEqual(failed.account, before.account);
+    assert.strictEqual(failed.schedule, before.schedule);
+    assert.strictEqual(failed.rollcalls, before.rollcalls);
+    assert.equal(failed.rollcallsAt, before.rollcallsAt);
+    assert.deepEqual(fixture.notices, []);
+
+    fixture.read = read;
+    await fixture.advance(monday(10));
     await fixture.advance(monday(11));
-    await next;
-    assert.deepEqual(fixture.finished, [['job-1', null], ['job-2', monday(13, 50)]]);
-  } finally { fixture.stop(); await next; }
-});
+    assert.equal(fixture.calls.length, 1);
+    assert.deepEqual(fixture.scheduled, [monday(9, 50)]);
+    await fixture.advance(nextAt);
+    const next = fixture.startJob('job-2');
+    try {
+      await flush();
+      assert.deepEqual(fixture.calls.map(([action, owner, signal]) => [action, owner.lntId, signal instanceof AbortSignal]),
+        [['rollcalls', 41, true], ['rollcalls', 41, true]]);
+      assert.equal(fixture.schoolLearning.getSnapshot().message, null);
+      assert.deepEqual(fixture.notices, ['school-attendance:41:81']);
+      await fixture.advance(monday(15, 10));
+      await next;
+      assert.deepEqual(fixture.finished, [['job-1', nextAt], ['job-2', null]]);
+    } finally { fixture.stop(); await next; }
+  });
+}
+
+for (const action of ['switching accounts', 'disabling reminders']) {
+  test('a failing attendance Job does not schedule the next lesson after ' + action, async () => {
+    const fixture = schoolFixture(new Map(), 41, [lesson('first', '10:00', '10:50'), lesson('later', '14:00', '15:00')]);
+    if (action === 'switching accounts') {
+      const target = await schoolFixture(new Map(), 42).loadLearning();
+      const loadLearning = fixture.loadLearning;
+      const accounts = [fixture.account, target.account];
+      fixture.loadLearning = async () => ({ ...await loadLearning(), accounts });
+      fixture.selectAccount = async () => ({ ...target, accounts, settings: (await fixture.loadLearning()).settings });
+    }
+    await fixture.schoolLearning.restore();
+    await fixture.setSchoolReminders(true);
+    await fixture.advance(fixture.scheduled[0]);
+
+    const reading = Promise.withResolvers();
+    const read = fixture.read;
+    fixture.read = signal => signal ? reading.promise : read();
+    const running = fixture.runSchoolReminderJob('job-1');
+    await flush();
+    assert.equal(fixture.calls[0][1].lntId, 41);
+
+    if (action === 'switching accounts') {
+      assert.equal(await fixture.schoolLearning.selectAccount(42), true);
+      assert.equal(fixture.schoolLearning.getSnapshot().account.lntId, 42);
+    } else {
+      // The setting has been stored, before the native cancellation is sent.
+      assert.equal(await fixture.schoolLearning.setSettings({ reminders: false }), true);
+    }
+    reading.reject(Object.assign(Error('renewal failed'), { code: 'AUTH_REQUIRED', system: 'lnt' }));
+    await running;
+    assert.deepEqual(fixture.finished, [['job-1', null]]);
+    assert.deepEqual(fixture.notices, []);
+  });
+}
 
 test('history and a live receipt preserve an empty Job result when saving', async () => {
   const fixture = schoolFixture();

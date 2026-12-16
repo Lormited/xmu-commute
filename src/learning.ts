@@ -85,7 +85,7 @@ export type SchoolReadOperation = { renewed?: boolean };
 
 export type SchoolDevice = {
   openSession(system: 'lnt' | 'jw', credentials: Credentials, signal?: AbortSignal): Promise<import('tough-cookie').CookieJar>;
-  bindSessions(credentials: Credentials, sessions: SchoolSessions): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings; exams?: ExamCache | null }>;
+  bindSessions(credentials: Credentials, sessions: SchoolSessions, retainSession?: keyof SchoolSessions): Promise<{ learning: unknown; account: Account; accounts: Account[]; settings: GlobalSettings; exams?: ExamCache | null }>;
   load(): Promise<{ learning: unknown; account: Account | null; selected: Account | null; accounts: Account[]; settings: GlobalSettings; reminderCleanupFailed?: boolean; exams?: ExamCache | null }>;
   select(id: number): ReturnType<SchoolDevice['load']>;
   remove(ids: number[]): ReturnType<SchoolDevice['load']>;
@@ -229,13 +229,14 @@ const refreshFailureLabels = {
 type RefreshResource = keyof typeof refreshFailureLabels;
 type ReadResource = <T>(kind: RefreshResource, read: () => Promise<T>) => Promise<T | undefined>;
 
-type SchoolFailure = { code?: string; system?: 'lnt' | 'jw' };
+type SchoolFailure = { code?: string; system?: 'lnt' | 'jw'; missingSession?: boolean };
 const retainedSchoolData = '，已保留可用数据';
 function failureLabel({ kind, error }: { kind: RefreshResource; error: unknown }) {
-  const { code, system } = (error as SchoolFailure) ?? {};
+  const { code, system, missingSession } = (error as SchoolFailure) ?? {};
   const source = system ?? (kind === 'schedule' || kind === 'exams' || kind === 'jw' ? 'jw' : 'lnt');
   const school = source === 'jw' ? '教务' : '畅课';
   const label = school + refreshFailureLabels[kind];
+  if (missingSession) return school + '尚未建立会话，请到「我的 → 切换账号 → 新增账号」重新登录同一账号';
   if (code === 'INVALID_CREDENTIALS') return school + '登录失效，请退出账号后新增账号';
   if (code === 'AUTH_FAILED') return label + '（统一认证未完成，请重试）';
   if (code === 'AUTH_REQUIRED') return school + '登录失效，请稍后重试';
@@ -247,6 +248,9 @@ function failureLabel({ kind, error }: { kind: RefreshResource; error: unknown }
 function authFailure(error: unknown) {
   const code = (error as SchoolFailure)?.code;
   return code === 'AUTH_REQUIRED' || code === 'AUTH_FAILED' || code === 'INVALID_CREDENTIALS';
+}
+function serviceFailure(code?: string) {
+  return code === 'HTTP_ERROR' || code === 'NETWORK' || code === 'TIMEOUT';
 }
 function readFailure(responses: PromiseSettledResult<unknown>[]) {
   const failures = responses.filter(result => result.status === 'rejected');
@@ -371,6 +375,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
   let operation: { task: Promise<boolean>; historySaved: boolean } | null = null;
   let historyOperation: Promise<boolean> | null = null;
   let examOperation: Promise<boolean> | null = null;
+  let calendarRead: {
+    owner: number;
+    task: Promise<{ calendar: Awaited<ReturnType<typeof readAcademicCalendar>>; renewed?: boolean }>;
+  } | null = null;
   let restoring: Promise<boolean> | null = null;
   let initialLogin: Promise<boolean> | null = null;
   let changingAccount = false;
@@ -534,6 +542,18 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     if (failure) throw failure.reason;
     return responses.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   }
+  async function refreshAcademicCalendar(account: Account, cached: SchoolSchedule | null, operation: SchoolReadOperation) {
+    const owner = identity;
+    if (calendarRead?.owner !== owner) {
+      const task = readAcademicCalendar(device, account, now, cached, operation)
+        .then(calendar => ({ calendar, renewed: operation.renewed }))
+        .finally(() => { if (calendarRead?.task === task) calendarRead = null; });
+      calendarRead = { owner, task };
+    }
+    const { calendar, renewed } = await calendarRead.task;
+    if (renewed) operation.renewed = true;
+    return calendar;
+  }
   function update(credentials?: Credentials): Promise<boolean> {
     const login = !!credentials;
     if (changingAccount) return Promise.resolve(false);
@@ -570,6 +590,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         if (login) {
           await settleReminderAccount();
           if (!current(version)) return false;
+          let retainSession: keyof SchoolSessions | undefined;
           for (const system of ['lnt', 'jw'] as const) {
             progress(system === 'lnt' ? '正在登录畅课' : '正在登录教务');
             try { sessions[system] = await device.openSession(system, credentials); }
@@ -577,6 +598,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
               const code = (error as SchoolFailure)?.code;
               if (code === 'CANCELLED') throw error;
               failures.push({ kind: system, error });
+              if (serviceFailure(code)) retainSession = system;
               if (code === 'INVALID_CREDENTIALS') {
                 if (sessions.lnt || sessions.jw) break;
                 failure = '账号或密码错误，请重新输入';
@@ -587,13 +609,13 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
           if (failures.length) failure = failures.map(failureLabel).join('；');
           if (!sessions.lnt && !sessions.jw) throw failures[0].error;
           if (sessions.lnt) progress('正在读取畅课数据');
-          const { account, learning, accounts, settings, exams = null } = await device.bindSessions(credentials, sessions).catch(error => {
+          const { account, learning, accounts, settings, exams = null } = await device.bindSessions(credentials, sessions, retainSession).catch(error => {
             if (!sessions.lnt || error?.system !== 'lnt' || error.code === 'CANCELLED') throw error;
             failures.push({ kind: 'profile', error });
             failure = failures.map(failureLabel).join('；');
             if (!sessions.jw) throw error;
             delete sessions.lnt;
-            return device.bindSessions(credentials, sessions);
+            return device.bindSessions(credentials, sessions, serviceFailure(error.code) ? 'lnt' : undefined);
           });
           if (!current(version)) return false;
           let saved: ReturnType<typeof cacheFrom> = null;
@@ -624,7 +646,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             if (error === skippedRequest) return;
             const code = (error as SchoolFailure)?.code;
             const detail = code ?? (error instanceof Error ? error.message : '');
-            if (detail.startsWith('INVALID_') || ['HTTP_ERROR', 'NETWORK', 'TIMEOUT'].includes(code ?? '') || authFailure(error)) {
+            if (detail.startsWith('INVALID_') || serviceFailure(code) || authFailure(error)) {
               stoppedSystems.add(system);
             }
             failures.push({ kind, error });
@@ -703,8 +725,9 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
         }
         if (!current(version)) return false;
         if (sessions.jw) progress('正在读取教务数据');
-        const calendar = (login ? sessions.jw : includeSchedule)
-          ? readAcademicCalendar({ read }, account, now, base.schedule) : undefined;
+        const calendar = login
+          ? sessions.jw && readAcademicCalendar({ read }, account, now, base.schedule)
+          : includeSchedule ? refreshAcademicCalendar(account, base.schedule, readOperations.jw) : undefined;
         const [schedule, exams] = await Promise.all([
           calendar ? resource('schedule', async () => readSchedule({ read }, account, await calendar)) : undefined,
           calendar && sessions.jw && device.readExams
@@ -881,7 +904,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     const task = (async () => {
       try {
         const operation: SchoolReadOperation = {};
-        const { jwTermCode } = await readAcademicCalendar(device, account, now, state.schedule, operation);
+        const { jwTermCode } = await refreshAcademicCalendar(account, state.schedule, operation);
         if (!valid()) return false;
         const exams = await device.readExams!(account, jwTermCode, operation);
         if (!valid()) return false;

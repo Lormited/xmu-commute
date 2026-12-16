@@ -51,12 +51,12 @@ function page(path, learning) {
   return { routes, render, button, input, visible, ui, blocksBack: () => { render(); return preventRemove; } };
 }
 
-test('切换账号页的新增账号打开独立登录页', async () => {
+test('新增账号打开独立登录页并保留切换账号页作为返回目标', async () => {
   const learning = createLearning({ load: async () => signedOut });
   await learning.restore();
   const accounts = page('../app/accounts.tsx', learning);
   await accounts.button('新增账号').onPress();
-  assert.deepEqual(accounts.routes, [{ method: 'replace', href: '/login' }]);
+  assert.deepEqual(accounts.routes, [{ method: 'push', href: '/login' }]);
 });
 
 test('未登录的学习数据入口打开同一登录页', async () => {

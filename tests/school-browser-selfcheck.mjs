@@ -745,32 +745,50 @@ test('考试续登后重新进入考试应用，重放沿用考试 Cookie 而不
   }
 });
 
-test('exam refresh uses one 教务 password submission across calendar and exam requests', async () => {
-  const f = await boundFixture();
+test('共享周历续登已用掉考试和课表的同一轮续登额度', async () => {
+  const f = await boundFixture(learningFixture({ refreshSchedule: true }));
   await f.learning.restore();
+  const calendarPaused = deferred(), resumeCalendar = deferred();
   let terms = 0;
-  f.handler = (url, options) => {
-    if (url.includes('kfdxnxqcx') && ++terms === 1) return response(url, {}, 401);
+  f.handler = async (url, options) => {
+    if (url.includes('kfdxnxqcx') && ++terms === 1) {
+      calendarPaused.resolve();
+      await resumeCalendar.promise;
+      return response(url, {}, 401);
+    }
     if (url === examEntry) return redirect(url, examLanding);
     if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html',
       [['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/']]);
-    if (url.endsWith('/cxxsksap.do')) return response(url, {}, 401);
+    if (url === examUrl || url.endsWith('/queryXspkjg.do')) return response(url, {}, 401);
     return apiResponse(url, options);
   };
-  assert.equal(await f.learning.refreshExams(), false);
+  const exam = f.learning.refreshExams();
+  await Promise.race([calendarPaused.promise, exam.then(() => assert.fail('考试未查询教务学期'))]);
+  const schedule = f.learning.refresh();
+  await tick();
+  resumeCalendar.resolve();
+  assert.deepEqual(await Promise.all([exam, schedule]), [false, false]);
   assert.equal(terms, 2);
-  assert.equal(f.calls.filter(call => call.url.endsWith('/cxxsksap.do')).length, 1);
+  assert.equal(f.calls.filter(call => call.url.includes('getZcxx.do')).length, 1);
+  assert.equal(f.calls.filter(call => call.url === examUrl).length, 1);
+  assert.equal(f.calls.filter(call => call.url.endsWith('/queryXspkjg.do')).length, 1);
   assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [jwFormUrl]);
   assert.match(f.learning.getSnapshot().examMessage, /教务登录失效.*已保留原数据/);
+  assert.match(f.learning.getSnapshot().message, /教务登录失效.*已保留可用数据/);
 });
 
 test('考试与课表并发失效，课表续登完成后考试先预热再重放', async () => {
   for (const pausedUrl of [examLanding, examUrl]) {
     const f = await boundFixture(learningFixture({ refreshSchedule: true }));
     await f.learning.restore();
+    const calendarPaused = deferred(), resumeCalendar = deferred();
     const examPaused = deferred(), resumeExam = deferred();
     let visits = 0, scheduleAttempts = 0;
     f.handler = async (url, options) => {
+      if (url.includes('kfdxnxqcx')) {
+        calendarPaused.resolve();
+        await resumeCalendar.promise;
+      }
       if (url === examEntry) {
         visits++;
         return redirect(url, examLanding);
@@ -788,14 +806,22 @@ test('考试与课表并发失效，课表续登完成后考试先预热再重�
       if (url.endsWith('/queryXspkjg.do') && ++scheduleAttempts === 1) return response(url, {}, 401);
       return apiResponse(url, options);
     };
-    const exam = f.learning.refreshExams();
+    const schedule = f.learning.refresh();
+    let exam;
     try {
+      await Promise.race([calendarPaused.promise, schedule.then(() => assert.fail('刷新未查询教务学期'))]);
+      exam = f.learning.refreshExams();
+      await tick();
+      resumeCalendar.resolve();
       await Promise.race([examPaused.promise, exam.then(() => assert.fail(`考试未请求 ${pausedUrl}`))]);
-      assert.equal(await f.learning.refresh(), true);
+      assert.equal(await schedule, true);
     } finally {
+      resumeCalendar.resolve();
       resumeExam.resolve();
     }
     assert.equal(await exam, true);
+    assert.equal(f.calls.filter(call => call.url.includes('kfdxnxqcx')).length, 1);
+    assert.equal(f.calls.filter(call => call.url.includes('getZcxx.do')).length, 1);
     assert.equal(scheduleAttempts, 2);
     assert.equal(visits, 2);
     assert.deepEqual(f.calls.filter(call => call.url === examUrl).map(requestCookie), [
@@ -3997,6 +4023,13 @@ function apiFixture(files) {
   f.handler = apiResponse;
   return f;
 }
+function apiWithExams(url, options) {
+  if (url === examEntry) return redirect(url, examLanding);
+  if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html',
+    [['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/']]);
+  if (url === examUrl) return response(url, { code: '0', datas: { cxxsksap: { rows: [], totalSize: 0 } } });
+  return apiResponse(url, options);
+}
 function apiResponse(url, options) {
     if (url === JW_APP) return redirect(url, jwFormUrl);
     if (url === jwFormUrl) return options.method === 'POST'
@@ -4012,6 +4045,95 @@ function apiResponse(url, options) {
     if (url === lntRoot + 'user/index')
       return response(url, '<html></html>', 200, 'text/html', [['Set-Cookie', 'session=fixture-lnt; Path=/']]);
 }
+
+test('首登教务 503 后重开，考试和课表提示从新增账号恢复，并沿用同账号缓存', async () => {
+  const f = apiFixture();
+  f.handler = (url, options) => url === jwFormUrl && options.method === 'POST'
+    ? response(url, {}, 503) : apiWithExams(url, options);
+  assert.equal(await f.learning.login(credentials), true);
+  await f.learning.setSettings({ refreshSchedule: true });
+  const reopened = fixture(f.files);
+  reopened.handler = apiWithExams;
+  await reopened.learning.restore();
+  const app = pages(reopened);
+  const before = app.render().data;
+  const refreshExams = app.find(app.examsPage(), props => props?.label === '刷新考试安排').props.onPress;
+  const guidance = /教务尚未建立会话.*我的.*切换账号.*新增账号.*同一账号/;
+  assert.equal(await refreshExams(), false);
+  app.render();
+  assert.ok(app.find(app.examsPage(), props => typeof props?.children === 'string' && guidance.test(props.children)));
+  assert.equal(await reopened.learning.refresh(), false);
+  assert.match(app.render().data.message, guidance);
+  assert.ok(reopened.calls.length > 0);
+  assert.ok(reopened.calls.every(call => call.url.startsWith(lntRoot + 'api/')));
+
+  app.find(app.profile(), props => props?.title === '切换账号').props.onPress();
+  app.find(app.accountsPage(), props => props?.label === '新增账号').props.onPress();
+  assert.deepEqual(app.navigations.map(([, target]) => target), ['/accounts', '/login']);
+  // 成功绑定后，畅课取数临时失败时仍沿用该账号的待办缓存。
+  reopened.handler = (url, options) => url.includes('/todos') ? response(url, {}, 503) : apiWithExams(url, options);
+  assert.equal(await app.render().login(credentials), true);
+  const after = app.render().data;
+  assert.deepEqual(structuredClone(after.accounts), structuredClone(before.accounts));
+  assert.deepEqual(structuredClone(after.todos), structuredClone(before.todos));
+  assert.ok(after.schedule);
+  assert.ok(after.exams);
+  assert.equal(await refreshExams(), true);
+});
+
+test('同账号重新登录遇一侧 503，成功侧更新，旧会话立即及重开后可用', async () => {
+  for (const system of ['lnt', 'jw']) {
+    for (const damaged of [false, true]) {
+      const f = fixture();
+      const at = Date.parse('2026-11-16T09:00:00+08:00');
+      f.learningNow = () => at;
+      f.handler = apiWithExams;
+      assert.equal(await f.learning.login(credentials), true);
+      await f.learning.setSettings({ refreshSchedule: true });
+      const before = f.learning.getSnapshot();
+      assert.ok(before.exams);
+      if (damaged) {
+        const cache = envelope(f);
+        cache.accounts[0].session[system] = { cookies: null };
+        f.files.set(cacheName, JSON.stringify(cache));
+      }
+      f.calls.length = 0;
+      f.learningNow = () => at + 60_000;
+      const form = system === 'lnt' ? formUrl : jwFormUrl;
+      f.handler = (url, options) => url === form && options.method === 'POST'
+        ? response(url, {}, 503) : apiWithExams(url, options);
+      assert.equal(await f.learning.login(credentials), true);
+      const isLntData = url => url.startsWith(lntRoot + 'api/');
+      const isJwData = url => url === examEntry || url === examUrl || /kfdxnxqcx|\/wdkcb\//.test(url);
+      assert.equal(f.calls.some(call => isLntData(call.url)), system === 'jw');
+      assert.equal(f.calls.some(call => isJwData(call.url)), system === 'lnt');
+      const after = f.learning.getSnapshot();
+      assert.equal(after.todosAt, system === 'lnt' ? before.todosAt : at + 60_000);
+      assert.equal(after.scheduleAt, system === 'jw' ? before.scheduleAt : at + 60_000);
+      assert.deepEqual(structuredClone(after.exams), structuredClone(before.exams));
+
+      const reopened = fixture(new Map(f.files));
+      await reopened.learning.restore();
+      for (const current of [f, reopened]) {
+        current.calls.length = 0;
+        current.handler = apiWithExams;
+        assert.equal(await current.learning.refresh(), !damaged);
+        assert.equal(await current.learning.refreshExams(), !damaged || system === 'lnt');
+        assert.ok(current.calls.every(call => !call.url.startsWith(casLogin)));
+        assert.equal(current.calls.some(call => isLntData(call.url)), !damaged || system === 'jw');
+        assert.equal(current.calls.some(call => call.url === examUrl), !damaged || system === 'lnt');
+        if (damaged && system === 'lnt') {
+          const { account } = current.learning.getSnapshot();
+          const calls = current.calls.length;
+          await assert.rejects(current.learning.refreshPendingRollcalls(account, new AbortController().signal, () => true),
+            { code: 'AUTH_REQUIRED', system: 'lnt' });
+          assert.equal(current.calls.length, calls);
+          assert.match(current.learning.getSnapshot().message, /畅课尚未建立会话.*新增账号/);
+        }
+      }
+    }
+  }
+});
 
 test('API 畅课向带 service 的统一认证表单提交一次密文并保留续登 Cookie', async () => {
   const f = apiFixture();

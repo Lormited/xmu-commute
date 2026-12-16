@@ -59,6 +59,8 @@ let mustClear = false;
 type System = keyof SchoolSessions;
 function systemError(system: System, error: unknown) {
   const failure = error as { code?: string; message?: string; httpStatus?: number };
+  // Background polling relies on AUTH_REQUIRED to stop.
+  if (failure?.code === 'SESSION_MISSING') return Object.assign(fail('AUTH_REQUIRED'), { system, missingSession: true });
   const code = failure?.code ?? (['INVALID_EXAM_TERM', 'INVALID_EXAMS', 'INVALID_LNT_TERM', 'UNTRUSTED_LINK'].includes(failure?.message ?? '')
     ? failure.message! : 'INVALID_RESPONSE');
   return Object.assign(fail(code, failure?.httpStatus), { system });
@@ -286,7 +288,7 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
   let observed = recovering.get(system);
   if (observed && !observed.settled && await waitForRecovery(observed, version, signal)) operation.renewed = true;
   const jar = session[system];
-  if (!jar) throw fail('AUTH_REQUIRED');
+  if (!jar) throw fail('SESSION_MISSING');
   let entryChanged = false;
   let response: SchoolResponse | undefined;
   let authStatus: number | undefined;
@@ -479,7 +481,7 @@ async function answerRollcall(rollcallId: string, kind: 'number' | 'qr' | 'locat
   const recovery = recovering.get('lnt');
   if (recovery && !recovery.settled) await waitForRecovery(recovery, version);
   const session = boundSession(version, account);
-  if (!session.lnt) throw fail('AUTH_REQUIRED');
+  if (!session.lnt) throw fail('SESSION_MISSING');
   const url = `https://lnt.xmu.edu.cn/api/rollcall/${encodeURIComponent(rollcallId)}/${kind === 'location' ? 'answer' : `answer_${kind}_rollcall`}`;
   const response = schoolResult(await request(url, version, {
     method: 'PUT', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -583,7 +585,7 @@ async function openSession(system: System, getCredentials?: () => Credentials | 
   throw fail('INVALID_RESPONSE');
 }
 
-async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSessions) {
+async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSessions, retainSession?: System) {
   const version = await stopSession();
   const cache = await readCache();
   const account = lnt ? await verifyProfile(lnt, version).catch(error => { throw Object.assign(error, { system: 'lnt' }); })
@@ -592,7 +594,12 @@ async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSession
   const entry = cache.accounts.find(item => item.account.lntId === account.lntId);
   if (entry) assertLntAccount(entry.account, account);
   check(version);
-  active = { account, credentials, lnt, jw, staged: true };
+  const staged: BoundSession = { account, credentials, lnt, jw, staged: true };
+  if (retainSession && !staged[retainSession] && entry?.session?.[retainSession]) {
+    try { staged[retainSession] = schoolJarFrom(entry.session[retainSession]); }
+    catch (error) { void logRuntime('cache-read', 'failed', error); }
+  }
+  active = staged;
   restored = true;
   return { account, exams: entry?.exams ?? null, learning: entry?.learning ?? null,
     accounts: cache.accounts.map(item => item.account), settings: cache.settings };
@@ -613,7 +620,7 @@ export const schoolDevice: SchoolDevice = {
   async readExams(account, jwTermCode, operation = {}) {
     const version = generation;
     try {
-      if (!boundSession(version, account).jw) throw fail('AUTH_REQUIRED');
+      if (!boundSession(version, account).jw) throw fail('SESSION_MISSING');
       const term = examTermCode(jwTermCode);
       check(version);
       const result = await query(examQuery, { version, account, operation }, {

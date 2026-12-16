@@ -40,7 +40,7 @@ export default function Accounts() {
       {accounts.length > 0 && <RowGroup>{accounts.map((account, index) =>
         <SettingRow key={account.lntId} haptic disabled={disabled} icon="person-outline" title={account.name || account.studentNumber} value={account.lntId === data.account?.lntId ? '当前账号' : account.studentNumber} last={index === accounts.length - 1} onPress={() => void choose(account.lntId)} />
       )}</RowGroup>}
-      <Button haptic label="新增账号" busy={disabled} onPress={() => router.replace('/login')} />
+      <Button haptic label="新增账号" busy={disabled} onPress={() => router.push('/login')} />
     </>}
     {data.message && <Note tone="warning">{data.message}</Note>}
   </SheetScreen>;
