@@ -77,7 +77,7 @@ test('the debug query records only fixed diagnostic fields', async () => {
 
 test('the query maps missing, service and network failures to distinct messages', () => {
   assert.equal(attendanceCodeQueryErrorText({ code: 'HTTP_ERROR', httpStatus: 404 }), '没有找到对应的测试记录');
-  assert.equal(attendanceCodeQueryErrorText({ code: 'HTTP_ERROR', httpStatus: 503 }), '签到码服务异常，请稍后重试');
-  assert.equal(attendanceCodeQueryErrorText({ code: 'INVALID_TEST_CODE', httpStatus: 200 }), '签到码服务异常，请稍后重试');
-  assert.equal(attendanceCodeQueryErrorText({ code: 'NETWORK', httpStatus: null }), '网络连接失败，请检查网络后重试');
+  assert.equal(attendanceCodeQueryErrorText({ code: 'HTTP_ERROR', httpStatus: 503 }), '签到码服务异常');
+  assert.equal(attendanceCodeQueryErrorText({ code: 'INVALID_TEST_CODE', httpStatus: 200 }), '签到码服务异常');
+  assert.equal(attendanceCodeQueryErrorText({ code: 'NETWORK', httpStatus: null }), '网络连接失败');
 });

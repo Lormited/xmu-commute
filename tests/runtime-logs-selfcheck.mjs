@@ -77,6 +77,7 @@ test('the runtime logs page reads on focus, refreshes, shares and clears via the
     if (name === 'expo-router') return { useFocusEffect: callback => { focus = callback; } };
     if (name === 'react-native') return { FlatList: 'FlatList', View: 'View', Text: 'Text' };
     if (name === '@/runtime-logs') return { runtimeLogs: native };
+    if (name === '@/system-toast') return { showSystemToast() {} };
     if (name === '@/ui') return { Button: 'Button', Note: 'Note', Screen: 'Screen', s: {} };
     return require(name);
   } });

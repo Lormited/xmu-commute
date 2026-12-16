@@ -5,7 +5,7 @@ import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
 import { defaultSettings, settingsFrom, type GlobalSettings, type Account, type SchoolDevice, type Credentials, type SchoolSessions, type SchoolReadOperation } from './learning';
 import { schoolHttpUrl, schoolJarFrom, setSchoolCookies } from './school-cookies';
-import { extractSchoolLoginForm, encryptSchoolPassword, hasSchoolCredentialRejection } from './school-auth.ts';
+import { extractSchoolLoginForm, encryptSchoolPassword, schoolLoginError } from './school-auth.ts';
 import { CookieJar } from 'tough-cookie';
 import { numberReceipt } from './attendance.ts';
 import { isPosition, wgs84ToGcj02 } from './location-attendance.ts';
@@ -58,12 +58,12 @@ let clearing: Promise<void> | null = null;
 let mustClear = false;
 type System = keyof SchoolSessions;
 function systemError(system: System, error: unknown) {
-  const failure = error as { code?: string; message?: string; httpStatus?: number };
+  const failure = error as { code?: string; message?: string; httpStatus?: number; officialMessage?: string };
   // Background polling relies on AUTH_REQUIRED to stop.
   if (failure?.code === 'SESSION_MISSING') return Object.assign(fail('AUTH_REQUIRED'), { system, missingSession: true });
   const code = failure?.code ?? (['INVALID_EXAM_TERM', 'INVALID_EXAMS', 'INVALID_LNT_TERM', 'UNTRUSTED_LINK'].includes(failure?.message ?? '')
     ? failure.message! : 'INVALID_RESPONSE');
-  return Object.assign(fail(code, failure?.httpStatus), { system });
+  return Object.assign(fail(code, failure?.httpStatus), { system, ...(failure?.officialMessage && { officialMessage: failure.officialMessage }) });
 }
 type BoundSession = SchoolSessions & { staged?: boolean; account: Account; credentials?: Credentials };
 type CachedLearning = { version: 1; account: Account };
@@ -78,7 +78,7 @@ let active: BoundSession | null = null;
 let restored = false;
 let sessionFailure = 'AUTH_REQUIRED';
 let persistence = Promise.resolve();
-type Recovery = { examWarmed: boolean; abort(): void; signal: AbortSignal; drain: Promise<void>; result: Promise<void>; waiters: number; foreground: boolean; committing: boolean; settled: boolean; backgroundCancelled: boolean };
+type Recovery = { examWarmed: boolean; abort(): void; signal: AbortSignal; drain: Promise<void>; result: Promise<void>; waiters: number; foregroundWaiters: number; committing: boolean; settled: boolean; abandoned: boolean };
 const recovering = new Map<System, Recovery>();
 const requests = new Map<AbortController, Promise<unknown>>();
 const writes = new Set<Promise<unknown>>();
@@ -208,7 +208,7 @@ function recover(system: System, session: BoundSession, version: number, url: st
     check(version, signal);
     const previous = system === 'lnt' ? schoolJarFrom(session.lnt!.serializeSync()) : undefined;
     if (previous && expired) setSchoolCookies(previous, url, expired.headers);
-    const { jar: renewed } = await openSession(system, () => recovery.foreground && !session.staged ? session.credentials : undefined, signal, previous, exam);
+    const { jar: renewed } = await openSession(system, () => recovery.foregroundWaiters > 0 && !session.staged ? session.credentials : undefined, signal, previous, exam);
     let jar = renewed;
     if (system === 'jw') {
       const current = session.jw!.serializeSync()!.cookies;
@@ -232,18 +232,18 @@ function recover(system: System, session: BoundSession, version: number, url: st
     recovery.examWarmed = exam;
   }).finally(() => { recovery.settled = true; });
   const result = trackRuntime('renewal', () => Promise.race([drain, interrupted])).finally(() => clearTimeout(timer));
-  const recovery: Recovery = { examWarmed: false, abort, signal, drain, result, waiters: 0, foreground: false, committing: false, settled: false, backgroundCancelled: false };
+  const recovery: Recovery = { examWarmed: false, abort, signal, drain, result, waiters: 0, foregroundWaiters: 0, committing: false, settled: false, abandoned: false };
   recovering.set(system, recovery);
   return recovery;
 }
-async function waitForRecovery(recovery: Recovery, version: number, signal?: AbortSignal) {
+async function waitForRecovery(recovery: Recovery, version: number, signal?: AbortSignal, foreground = !signal) {
   check(version, signal);
-  if (recovery.backgroundCancelled) {
+  if (recovery.abandoned) {
     await recovery.drain.catch(() => {});
     check(version, signal);
     return false;
   }
-  if (!signal) recovery.foreground = true;
+  if (foreground) recovery.foregroundWaiters++;
   recovery.waiters++;
   let abort: (() => void) | undefined;
   try {
@@ -256,8 +256,9 @@ async function waitForRecovery(recovery: Recovery, version: number, signal?: Abo
     return true;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
+    if (foreground) recovery.foregroundWaiters--;
     if (--recovery.waiters === 0 && signal?.aborted && !recovery.committing && !recovery.settled && !recovery.signal.aborted) {
-      recovery.backgroundCancelled = true;
+      recovery.abandoned = true;
       recovery.abort();
     }
   }
@@ -280,13 +281,15 @@ function hasExamSession(jar: CookieJar) {
 }
 type QueryContext = { version: number; account: Account; signal?: AbortSignal; binary?: boolean; operation: SchoolReadOperation };
 async function query(url: string, context: QueryContext, init: RequestInit = { headers: { Accept: context.binary ? '*/*' : 'application/json' } }, replayed = false): Promise<unknown> {
-  const { version, account, signal, binary, operation } = context;
+  const { version, account, binary, operation } = context;
+  const signal = context.signal ?? operation.signal;
+  const foreground = !context.signal;
   check(version, signal);
   const session = boundSession(version, account);
   const system = new URL(url).origin === lntOrigin ? 'lnt' : 'jw';
   // 同时发出的请求即使稍后才收到 401，也共享这一轮续登的失败结果。
   let observed = recovering.get(system);
-  if (observed && !observed.settled && await waitForRecovery(observed, version, signal)) operation.renewed = true;
+  if (observed && !observed.settled && await waitForRecovery(observed, version, signal, foreground)) operation.renewed = true;
   const jar = session[system];
   if (!jar) throw fail('SESSION_MISSING');
   let entryChanged = false;
@@ -319,7 +322,7 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
         operation.renewed = true;
         recovery = recover(system, session, version, url, response);
       }
-      if (await waitForRecovery(recovery, version, signal)) break;
+      if (await waitForRecovery(recovery, version, signal, foreground)) break;
       observed = recovery;
     }
     operation.renewed = true;
@@ -537,9 +540,13 @@ async function openSession(system: System, getCredentials?: () => Credentials | 
     const response = await request(url, version, init, { jar, signal, read: 'navigation' });
     const page = schoolHttpUrl(response.url);
     if (!trusted(page)) throw fail('UNTRUSTED_LINK');
-    if (init.method === 'POST' && page.href === url && page.origin + page.pathname === CAS_LOGIN
-      && response.httpStatus === 401 && response.contentType.split(';', 1)[0].trim().toLowerCase() === 'text/html'
-      && hasSchoolCredentialRejection(response.text)) throw fail('INVALID_CREDENTIALS', 401);
+    if (submitted && page.href === url && page.origin + page.pathname === CAS_LOGIN && !redirects.has(response.httpStatus)
+      && response.contentType.split(';', 1)[0].trim().toLowerCase() === 'text/html') {
+      const officialMessage = schoolLoginError(response.text);
+      if (officialMessage || response.httpStatus === 200 || response.httpStatus === 401) {
+        throw Object.assign(fail('AUTH_FAILED', response.httpStatus), { officialMessage });
+      }
+    }
     if (exam && response.httpStatus === 401) throw fail('AUTH_REQUIRED', 401);
     changed = setSchoolCookies(jar, page.href, response.headers) || changed;
     if (redirects.has(response.httpStatus)) {

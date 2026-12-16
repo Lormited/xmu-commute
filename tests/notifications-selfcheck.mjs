@@ -214,12 +214,12 @@ for (const newerError of [false, true]) test(`the next poll retries a failed rec
   if (newerError) {
     fixture.readTerms = () => { throw Error('NETWORK'); };
     assert.equal(await schoolLearning.refresh(), false);
-    assert.match(schoolLearning.getSnapshot().message, /当前学期读取失败/);
+    assert.equal(schoolLearning.getSnapshot().message, '网络连接失败');
   }
 
   await fixture.advance(monday(10, 1));
   assert.equal(saves, 2);
-  assert.equal(schoolLearning.getSnapshot().message, newerError ? '畅课当前学期读取失败（学校服务异常），已保留可用数据' : null);
+  assert.equal(schoolLearning.getSnapshot().message, newerError ? '网络连接失败' : null);
   await fixture.advance(monday(10, 2));
   assert.equal(saves, 2, 'the saved receipt does not cause another write');
   fixture.stop();
@@ -334,6 +334,7 @@ test('stopping a starting Job releases its shared wait while foreground keeps it
     await fixture.setSchoolReminders(true);
     await fixture.advance(monday(10));
     const previous = fixture.schoolLearning.getSnapshot();
+    const saved = fixture.files.get('learning');
     const activities = Promise.withResolvers();
     const read = fixture.read;
     fixture.read = signal => signal ? Promise.resolve({ rollcalls: [] }) : activities.promise;
@@ -356,14 +357,14 @@ test('stopping a starting Job releases its shared wait while foreground keeps it
     if (failed) {
       assert.deepEqual(snapshot.todos, previous.todos);
       assert.strictEqual(snapshot.rollcalls, previous.rollcalls);
-      assert.equal(fixture.files.has('learning'), true);
+      assert.equal(fixture.files.get('learning'), saved);
     } else assert.equal(snapshot.rollcalls[0].id, '81');
   }
 });
 
 for (const [code, message] of [
   ['AUTH_REQUIRED', /畅课登录失效/],
-  ['AUTH_FAILED', /畅课进行中签到更新失败（统一认证未完成/],
+  ['AUTH_FAILED', /统一认证失败/],
 ]) {
   test('reminder renewal failure ' + code + ' stops polling and schedules the next lesson', async () => {
     const fixture = schoolFixture(new Map(), 41, [lesson('first', '10:00', '10:50'), lesson('later', '14:00', '15:00')]);
@@ -1381,6 +1382,7 @@ async function foregroundFixture(rows = [], { examCache = null } = {}) {
   let stateIndex, effectIndex;
   const provider = load('../src/learning-context.tsx', {
     './demo': demo,
+    './system-toast': { showSystemToast() {} },
     './school-reminder-device': fixture, './learning': learning, './learning-model': learningModel, './schedule': schedule,
     react: { createContext: () => ({}), useMemo: fn => fn(), useCallback: fn => fn,
       useEffect(fn, deps) {

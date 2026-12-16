@@ -8,16 +8,19 @@ function attribute(tag: string, name: string) {
   return new RegExp(`\\s${name}\\s*=\\s*([^\\s>]+)`, 'i').exec(tag)?.[1];
 }
 
-export function hasSchoolCredentialRejection(html: string) {
-  // Consume comments, raw text and other tags so lookalikes in attributes are skipped.
-  const errorSpan = /<!--[\s\S]*?-->|<(script|style|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>|<span(\s(?:[^<>"']|"[^"]*"|'[^']*')*)>[\t\n\f\r ]*您提供的用户名或者密码有误[\t\n\f\r ]*<\/span\s*>|<[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
-  for (const [, , attributes] of html.matchAll(errorSpan)) {
-    if (attributes === undefined) continue;
+export function schoolLoginError(html: string): string | undefined {
+  // Ignore comments, raw text and lookalikes printed inside tag attributes.
+  const tags = /<!--[\s\S]*?-->|<(script|style|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>|<([a-z][\w-]*)(\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>/gi;
+  for (const match of html.matchAll(tags)) {
+    const [tag, , name, attributes] = match;
+    if (!attributes) continue;
     const id = Array.from(attributes.matchAll(/\s+([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?/g))
       .find(([, name]) => name.toLowerCase() === 'id');
-    if (/^(?:"showErrorTip"|'showErrorTip'|showErrorTip)$/.test(id?.[2] ?? '')) return true;
+    if (!/^(?:"showErrorTip"|'showErrorTip'|showErrorTip)$/.test(id?.[2] ?? '')) continue;
+    const rest = html.slice(match.index + tag.length);
+    const end = rest.search(new RegExp(`</${name}\\s*>`, 'i'));
+    if (end !== -1) return decodeHTMLStrict(rest.slice(0, end).replace(tags, '').replace(/<\/[^>]*>/g, '')).trim() || undefined;
   }
-  return false;
 }
 
 export function extractSchoolLoginForm(html: string) {

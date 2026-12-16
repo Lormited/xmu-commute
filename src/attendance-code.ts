@@ -20,9 +20,9 @@ export type AttendanceCodeQueryError = Error & {
 
 export function attendanceCodeQueryErrorText(error: unknown) {
   const failure = error as AttendanceCodeQueryError;
-  return failure.code === 'NETWORK' ? '网络连接失败，请检查网络后重试'
+  return failure.code === 'NETWORK' ? '网络连接失败'
     : failure.code === 'HTTP_ERROR' && failure.httpStatus === 404 ? '没有找到对应的测试记录'
-      : '签到码服务异常，请稍后重试';
+      : '签到码服务异常';
 }
 
 function requestError(code: QueryErrorCode, httpStatus: number | null = null): AttendanceCodeQueryError {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Switch, Text, TextInput } from 'react-native';
+import { Switch, Text, TextInput } from 'react-native';
 import { router } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { Button, Choice, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
@@ -8,6 +8,7 @@ import { styleSheets } from '@/style-options';
 import { cleanCode, type Method, type AttendanceResult } from '@/learning-model';
 import { sendTestReminder, type TestReminder } from '@/test-reminders';
 import { VersionUpdateDebugRow } from '@/version-update-view';
+import { showSystemToast } from '@/system-toast';
 
 const methods = { number: '四位数字码', qr: '二维码', radar: '雷达' } as const;
 const outcomes = { success: '签到成功', ended: '签到已结束', failed: '签到失败' } as const;
@@ -22,9 +23,9 @@ export default function Lab() {
     if (testing || !schoolRemindersAvailable) return;
     setTesting(true);
     try {
-      if (!await sendTestReminder(kind)) Alert.alert('无法发起提醒', '请在系统设置中允许厦课发送通知。');
+      if (!await sendTestReminder(kind)) showSystemToast('请允许通知权限');
     } catch {
-      Alert.alert('发起提醒失败');
+      showSystemToast('发起提醒失败');
     } finally {
       setTesting(false);
     }

@@ -206,6 +206,8 @@ function updateView(check = installed => checkLatestRelease(installed, response(
     './haptics': { withLightFeedback: action => value => { feedback++; action(value); } },
   };
   const exports = {};
+  modules['./system-toast'] = {};
+  runInNewContext(transpileSource('../src/system-toast.ts', ES2022), { exports: modules['./system-toast'], require: name => modules[name] });
   const source = transpileSource('../src/version-update-view.tsx', ES2022);
   runInNewContext(source, { exports, require: name => modules[name], alert: message => alerts.push([message]), setTimeout, clearTimeout });
   function provider(automatic = false) {
@@ -282,9 +284,10 @@ try {
     assert.equal(button(label).props.busy, true);
     await tick();
     assert.equal(button(label).props.busy, false);
-    assert.ok(app.find(app.sheet(), node => node.type === 'Note' && node.props.children === message));
+    assert.deepEqual(app.nativeToasts.at(-1), [message, 0]);
+    assert.equal(app.find(app.sheet(), node => node.type === 'Note' && node.props.children === message), undefined);
   }
-  await checkActionFailure('下载', 'download', '下载启动失败，请重试。');
+  await checkActionFailure('下载', 'download', '下载启动失败');
   button('下载').props.onPress();
   await tick();
   sheet = app.sheet();
@@ -313,7 +316,7 @@ try {
   app.unmountSheet();
   app.task.status = 'downloaded'; app.task.progress = 100;
   app.press(); await tick(500);
-  await checkActionFailure('安装', 'install', '无法打开安装界面，请重试。');
+  await checkActionFailure('安装', 'install', '无法打开安装界面');
   button('安装').props.onPress(); await tick();
   button('安装').props.onPress(); await tick();
   assert.equal(app.installs, 2);
@@ -329,7 +332,7 @@ try {
 
   for (const [check, message] of [
     [async () => null, '已是最新版本'],
-    [async () => { throw Error('offline'); }, '检查更新失败，请稍后重试'],
+    [async () => { throw Error('offline'); }, '检查更新失败'],
   ]) {
     const result = updateView(check);
     result.provider(true); await tick();
@@ -353,9 +356,9 @@ try {
   assert.ok(simulated.find(simulated.sheet(), node => node.type === 'Text' && String(node.props.children).startsWith('模拟更新说明')));
   simulated.find(simulated.sheet(), node => node.props?.label === '下载').props.onPress();
   await tick();
-  assert.ok(simulated.find(simulated.sheet(), node => node.type === 'Note' && node.props.children === '模拟版本仅用于验收。'));
+  assert.deepEqual(simulated.nativeToasts, [['模拟版本仅用于验收', 0]]);
   simulated.unmountSheet();
-  assert.deepEqual(simulated.nativeToasts, []);
+  assert.deepEqual(simulated.nativeToasts, [['模拟版本仅用于验收', 0]]);
   assert.deepEqual(simulated.alerts, []);
   assert.deepEqual(simulated.navigations, ['/version-update']);
   assert.equal(simulated.checks, 0);

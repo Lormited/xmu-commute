@@ -11,7 +11,7 @@ const source = transpileSource('../src/qr-attendance.tsx', ES2022);
 
 function camera(initialPermission, requestFails = false) {
   let permission = initialPermission, cursor = 0, tree, requests = 0, settings = 0;
-  const hooks = [], scans = [], effects = [], exports = {};
+  const hooks = [], scans = [], effects = [], toasts = [], exports = {};
   runInNewContext(source, { exports, require(name) {
     if (name === 'react') return {
       ...React,
@@ -24,12 +24,13 @@ function camera(initialPermission, requestFails = false) {
     }] };
     if (name === 'react-native') return { Text: 'Text', View: 'View', StyleSheet: { create: value => value, absoluteFill: {} }, Linking: { openSettings: async () => { settings++; } } };
     if (name === './ui') return { Button: 'Button', Icon: 'Icon', s: {}, c: {} };
+    if (name === './system-toast') return { showSystemToast: message => toasts.push(message) };
     return require(name);
   } });
   function render() { cursor = 0; tree = exports.QrAttendance({ onScan: raw => scans.push(raw) }); effects.splice(0).forEach(effect => effect()); }
   const find = (predicate, node = tree) => findElement(node, predicate);
   render();
-  return { render, find, scans, get requests() { return requests; }, get settings() { return settings; },
+  return { render, find, scans, toasts, get requests() { return requests; }, get settings() { return settings; },
     unmount: () => hooks.forEach(slot => slot.cleanup?.()) };
 }
 
@@ -57,12 +58,12 @@ test('permission and camera errors remain local and allow an explicit retry with
   assert.equal(denied.settings, 1); assert.equal(denied.requests, 0);
   const failed = camera({ granted: false, canAskAgain: true }, true);
   await failed.find(node => node.props?.label === '允许相机').props.onPress(); failed.render();
-  assert.ok(failed.find(node => node.props?.accessibilityRole === 'alert'));
+  assert.deepEqual(failed.toasts, ['无法请求相机权限']);
+  assert.ok(failed.find(node => node.props?.label === '允许相机'));
   const app = camera({ granted: true, canAskAgain: true });
   app.find(node => node.type === 'CameraView').props.onMountError({ message: 'private-native-detail' }); app.render();
   assert.equal(app.find(node => node.type === 'CameraView'), undefined);
-  const alert = app.find(node => node.props?.accessibilityRole === 'alert');
-  assert.doesNotMatch(alert.props.children, /private/);
+  assert.deepEqual(app.toasts, ['相机无法启动']);
   app.find(node => node.props?.label === '重试').props.onPress(); app.render();
   assert.ok(app.find(node => node.type === 'CameraView'));
 });

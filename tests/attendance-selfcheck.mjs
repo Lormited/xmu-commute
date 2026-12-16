@@ -51,7 +51,8 @@ runInNewContext(readFileSync(new URL('react-navigation/native-stack/views/Native
 function screen(learning, params, { location = {}, parent, queryReply = async () => '0000' } = {}) {
   const stackState = parent?.stackState ?? { routes: [{ key: 'tabs-1', name: '(tabs)' }], index: 0 };
   let route, nativeScene;
-  const queries = [];
+  const queries = [], toasts = [];
+  const systemToast = { showSystemToast: message => toasts.push(message) };
   const screenHooks = [], providerHooks = [];
   let hooks = screenHooks, context;
   const timers = new Map();
@@ -93,6 +94,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       if (name === 'react') return react;
       if (name === 'react-native') return { AppState: { addEventListener: () => ({ remove() {} }) }, Platform: { OS: 'android' }, AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() { } }) } };
       if (name === './learning-model') return data;
+      if (name === './system-toast') return systemToast;
       if (name === './demo') return demo;
       if (name === './schedule') return schedule;
       if (name === './learning') return { todoView };
@@ -114,6 +116,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ bottom: 0 }) };
       if (name === '@/learning-context') return { useLearning: () => context };
       if (name === '@/learning-model') return data;
+      if (name === '@/system-toast') return systemToast;
       if (name === '@/attendance-code') return {
         attendanceCodeQueryErrorText: error => error?.httpStatus === 404 ? '没有找到对应的测试记录' : '签到码服务异常，请稍后重试',
         queryAttendanceCodeTest: async queryId => { queries.push(queryId); return queryReply(queryId); },
@@ -148,7 +151,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
       '@/learning-context': { useLearning: () => context }, '@/learning-model': data, '@/learning': { todayAttendanceStatuses },
       '@/style-options': styleOptions, '@/schedule': schedule,
       '@/haptics': { withLightFeedback: action => action }, '@/version-update-view': { VersionUpdateDebugRow: 'VersionUpdateDebugRow' },
-      '@/test-reminders': {}, '@/today-course-card': { TodayCourseCard: 'TodayCourseCard' },
+      '@/test-reminders': {}, '@/system-toast': systemToast, '@/today-course-card': { TodayCourseCard: 'TodayCourseCard' },
       '@/ui': new Proxy({ s: {}, c: {}, settingSwitchColors: {} }, { get: (target, key) => target[key] ?? key }),
     };
     runInNewContext(code, { exports: pageExports, require: name => dependencies[name] });
@@ -227,7 +230,7 @@ function screen(learning, params, { location = {}, parent, queryReply = async ()
     get state() { return context.data; },
     get context() { return context; },
     rerender: render,
-    page, navigationLog,
+    page, navigationLog, toasts,
     async flush() { await new Promise(resolve => setImmediate(resolve)); render(); },
     find,
     get backRequests() { return backRequests; },
@@ -275,7 +278,7 @@ test('local number receipt leaves school history, cards and worker untouched', a
   app.rerender();
   assert.equal(app.find(node => node.props?.label === '查询签到码'), undefined);
   app.enter('9999'); await app.flush();
-  assert.ok(app.find(node => node.props?.children === '签到码不正确'));
+  assert.equal(app.toasts.at(-1), '签到码不正确');
   app.find(node => node.props?.label === '重新签到').props.onPress(); app.rerender();
   app.enter('0206'); await app.flush();
   assert.ok(app.find(node => node.props?.children === '签到成功（模拟）'));
@@ -301,7 +304,7 @@ test('debug QR and location simulate permission, receipt and ending on the curre
     app.find(button('重新允许（模拟）')).props.onPress(); app.rerender();
     app.find(button(method === 'qr' ? '读取模拟二维码' : '确认模拟位置')).props.onPress(); app.rerender();
     if (receipt === 'failed') {
-      assert.ok(app.find(node => node.props?.children === '签到失败，请重试'));
+      assert.equal(app.toasts.at(-1), '签到失败');
       assert.ok(home()(card)); lab()(button('结束模拟签到')).props.onPress(); app.rerender();
     } else {
       assert.ok(app.find(node => node.props?.children === (receipt === 'ended' ? '签到已结束' : '签到成功（模拟）')));
@@ -344,7 +347,7 @@ test('a missing worker record shows a query error without filling or submitting'
   app.find(node => node.props?.label === '查询签到码').props.onPress();
   await app.flush();
   await app.flush();
-  assert.ok(app.find(node => node.type === 'Note' && node.props.children === '没有找到对应的测试记录'));
+  assert.equal(app.toasts.at(-1), '没有找到对应的测试记录');
   assert.equal(app.pulses, 0);
 });
 
@@ -467,7 +470,8 @@ test('stacked notification sheets submit independently and remove only the card 
     const b = await notificationScreen(a, learning, '82');
     a.advance(2000); assert.equal(a.backRequests, 0, 'covered A cannot close B');
     b.enter('0206'); await b.flush();
-    assert.ok(b.find(node => node.type === 'Text' && node.props.children === 'B ' + outcome));
+    if (outcome === 'failed') assert.equal(b.toasts.at(-1), 'B failed');
+    else assert.ok(b.find(node => node.type === 'Text' && node.props.children === 'B ' + outcome));
     assert.equal(b.state.attendance['81'], undefined);
     assert.equal(b.state.attendance['82'], undefined, 'B card remains until native exit ends');
     b.nativeDismiss(); a.focus();
@@ -589,7 +593,7 @@ test('the real number screen queries 0000, fills sequentially, and submits throu
 test('the retired APK demo parameter cannot open a synthetic activity in school mode', async () => {
   const { app, answers } = await realScreen(undefined, 'number', '00001', {}, true);
   assert.equal(app.find(node => node.type === 'TextInput'), undefined);
-  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '签到不可用，请刷新后重试'));
+  assert.equal(app.toasts.at(-1), '签到不可用');
   assert.deepEqual(answers, []);
 });
 
@@ -612,9 +616,8 @@ test('real network errors show an uncertain result; explicit re-entry and manual
     return { result: 'success', message: '学校确认签到成功' };
   });
   app.enter('0206'); await app.flush();
-  const feedback = app.find(node => node.type === 'Text' && node.props.accessibilityRole === 'alert');
-  assert.match(feedback?.props.children, /网络连接失败/);
-  assert.match(feedback.props.children, /提交结果未知，请核实本人记录/);
+  assert.match(app.toasts.at(-1), /网络连接失败.*提交结果未知，请核实本人记录/);
+  assert.equal(app.find(node => node.props?.accessibilityRole === 'alert'), undefined);
   app.advance(1000); await app.flush();
   assert.equal(app.backRequests, 0);
   assert.equal(answers.length, 1, 'an uncertain write is not retried automatically');
@@ -651,8 +654,7 @@ test('real ended and expired-session feedback use the same sheet without pretend
   const expired = await realScreen(async () => { throw Object.assign(Error('private'), { code: 'AUTH_REQUIRED', system: 'lnt' }); });
   const account = expired.learning.getSnapshot().account;
   expired.app.enter('0206'); await expired.app.flush();
-  const feedback = expired.app.find(node => node.type === 'Text' && node.props.accessibilityRole === 'alert');
-  assert.match(feedback?.props.children, /畅课登录失效/);
+  assert.match(expired.app.toasts.at(-1), /畅课登录失效/);
   assert.ok(expired.app.find(node => node.props?.label === '重新签到'));
   expired.app.advance(1000); await expired.app.flush();
   assert.equal(expired.app.backRequests, 0);
@@ -667,7 +669,7 @@ test('real ended and expired-session feedback use the same sheet without pretend
 test('invalid activity routes cannot run the demo submit path', async () => {
   const { app, answers } = await realScreen(undefined, 'number', 'missing');
   assert.equal(app.find(node => node.type === 'TextInput'), undefined);
-  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '签到不可用，请刷新后重试'));
+  assert.equal(app.toasts.at(-1), '签到不可用');
   assert.equal(answers.length, 0);
 });
 
@@ -698,11 +700,11 @@ test('denied location permission and a failed location fix leave a retryable she
     getCurrentPositionAsync: async () => { reads++; throw Error('private native location'); },
   });
   app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
-  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '定位权限未允许，请在系统设置中允许定位后重试'));
+  assert.equal(app.toasts.at(-1), '定位权限未允许');
   assert.equal(reads, 0); assert.equal(answers.length, 0);
   granted = true;
   app.find(node => node.props?.label === '获取位置并签到').props.onPress(); await app.flush();
-  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '无法获取当前位置，请确认系统定位已开启后重试'));
+  assert.equal(app.toasts.at(-1), '无法获取当前位置');
   assert.equal(reads, 1); assert.equal(answers.length, 0);
   assert.equal(app.state.rollcalls.length, 2);
 });
@@ -745,7 +747,7 @@ test('wrong-activity QR stays retryable and closing rejects late camera callback
   app.find(node => node.type === 'QrAttendance').props.onScan('{"rollcallId":82,"data":"x"}');
   await app.flush();
   assert.equal(answers.length, 0);
-  assert.ok(app.find(node => node.type === 'Text' && node.props.children === '二维码与当前签到活动不符'));
+  assert.equal(app.toasts.at(-1), '二维码与当前签到活动不符');
   app.find(node => node.props?.label === '重新签到').props.onPress(); app.rerender();
   const scan = app.find(node => node.type === 'QrAttendance').props.onScan;
   app.close(); scan('{"rollcallId":81,"data":"x"}'); await app.flush();
@@ -832,11 +834,12 @@ test('submitted receipts remain visible after another sheet covers and uncovers 
     app.blur(); resolve({ result, message: '覆盖期间返回的学校回执' }); await app.flush();
     app.advance(2000); assert.equal(app.backRequests, 0, 'hidden receipt cannot close the covering sheet');
     app.transitionEnd(true); app.focus();
-    assert.ok(app.find(node => node.type === 'Text' && node.props.children === '覆盖期间返回的学校回执'), method + ' ' + result);
     if (result === 'failed') {
+      assert.deepEqual(app.toasts, ['覆盖期间返回的学校回执']);
       assert.ok(app.find(node => node.props?.label === '重新签到'));
       app.advance(2000); assert.equal(app.backRequests, 0);
     } else {
+      assert.ok(app.find(node => node.type === 'Text' && node.props.children === '覆盖期间返回的学校回执'), method + ' ' + result);
       assert.equal(learning.getSnapshot().pendingAttendance['81'], result, 'covering another sheet cannot consume this receipt');
       app.advance(999); assert.equal(app.backRequests, 0);
       app.advance(1); assert.equal(app.backRequests, 1);

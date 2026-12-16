@@ -655,6 +655,29 @@ test('畅课续登仅在前台到达可信登录表单后提交一次密码，�
   }
 });
 
+test('前台刷新取消后，仍在等待续登的后台任务只使用 Cookie', async () => {
+  const f = await boundFixture();
+  const reachedForm = deferred(), releaseForm = deferred();
+  const foreground = new AbortController(), background = new AbortController();
+  f.handler = async (url, options) => {
+    if (url === rollcallsUrl) return response(url, {}, 401);
+    if (url === formUrl && options.method !== 'POST') {
+      reachedForm.resolve();
+      await releaseForm.promise;
+    }
+    return apiResponse(url, options);
+  };
+  const job = assert.rejects(f.schoolDevice.read('rollcalls', undefined, recoveryAccount, background.signal), { code: 'AUTH_REQUIRED' });
+  try {
+    await reachedForm.promise;
+    const reading = assert.rejects(f.schoolDevice.read('todos', undefined, recoveryAccount, undefined, { signal: foreground.signal }), { code: 'CANCELLED' });
+    foreground.abort();
+    await reading;
+  } finally { releaseForm.resolve(); }
+  await job;
+  assert.ok(f.calls.every(call => call.options.method !== 'POST'));
+});
+
 test('教务课表并发失效只重新登录教务一次，重放一次并保留同期畅课续登结果', async () => {
   const f = await boundFixture(), api = apiResponse;
   const attempts = new Map();
@@ -773,8 +796,8 @@ test('共享周历续登已用掉考试和课表的同一轮续登额度', async
   assert.equal(f.calls.filter(call => call.url === examUrl).length, 1);
   assert.equal(f.calls.filter(call => call.url.endsWith('/queryXspkjg.do')).length, 1);
   assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [jwFormUrl]);
-  assert.match(f.learning.getSnapshot().examMessage, /教务登录失效.*已保留原数据/);
-  assert.match(f.learning.getSnapshot().message, /教务登录失效.*已保留可用数据/);
+  assert.equal(f.learning.getSnapshot().examMessage, '教务登录失效，请稍后重试');
+  assert.equal(f.learning.getSnapshot().message, '教务登录失效，请稍后重试');
 });
 
 test('考试与课表并发失效，课表续登完成后考试先预热再重放', async () => {
@@ -852,7 +875,7 @@ test('未确认的 IDS 拒绝按系统报告并记录脱敏诊断，保留学习
   }
 });
 
-test('畅课和考试续登遇到明确的 IDS 拒绝时保留缓存并提示退出后新增', async () => {
+test('畅课和考试续登遇到 IDS 拒绝时保留缓存并显示官方原文', async () => {
   for (const system of ['lnt', 'exam']) {
     const f = await boundFixture(), app = pages(f);
     await f.schoolDevice.saveExams(recoveryAccount, { term: '2026-2027-1', rows: [] });
@@ -869,15 +892,14 @@ test('畅课和考试续登遇到明确的 IDS 拒绝时保留缓存并提示退
     };
     assert.equal(await (system === 'lnt' ? f.learning.refresh() : f.learning.refreshExams()), false);
     const data = app.render().data;
-    assert.match(system === 'lnt' ? data.message : data.examMessage,
-      /登录失效，请退出账号后新增账号.*已保留/);
+    assert.equal(system === 'lnt' ? data.message : data.examMessage, '您提供的用户名或者密码有误');
     assert.equal(data.authenticated, true);
     assert.equal(data.loggingIn, false);
     assert.deepEqual(app.navigations, []);
     assert.equal(f.files.get(cacheName), before);
     assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [form]);
     assert.ok(f.runtimeRecords.some(([op, result, , status, code]) =>
-      op === 'renewal' && result === 'failed' && status === 401 && code === 'INVALID_CREDENTIALS'));
+      op === 'renewal' && result === 'failed' && status === 401 && code === 'AUTH_FAILED'));
     assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /fixture-user|模拟|您提供的用户名或者密码有误/);
   }
 });
@@ -1427,10 +1449,12 @@ test('首次 API 登录保存失败可重试，不能写入未提交的账号和
 test('首次登录遇到明确的 IDS 拒绝时只提交一次，并可重新输入', async () => {
   const f = apiFixture(), normal = f.handler;
   await f.learning.restore();
+  const app = pages(f);
+  app.render(); app.runStartupEffects();
   f.handler = (url, options) => options.method === 'POST' && url.startsWith(casLogin)
     ? response(url, rejectedCredentialsHtml, 401, 'text/html') : normal(url, options);
   assert.equal(await f.learning.login(credentials), false);
-  assert.equal(f.learning.getSnapshot().message, '账号或密码错误，请重新输入');
+  assert.deepEqual(app.toasts, ['您提供的用户名或者密码有误']);
   assert.equal(f.learning.getSnapshot().loggingIn, false);
   assert.equal(f.files.has(cacheName), false);
   assert.deepEqual(f.calls.filter(call => call.options.method === 'POST').map(call => call.url), [formUrl]);
@@ -1803,7 +1827,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   let effectIndex = 0;
   const providerEffects = [];
 
-  const slots = [], navigations = [], alerts = [], focusEffects = [], effects = [];
+  const slots = [], navigations = [], toasts = [], focusEffects = [], effects = [];
   const todayEffects = [], todayFocusEffects = [], settingsFocusEffects = [], scheduleFocusEffects = [];
   const derivations = { timetable: 0, history: 0 };
   const schedule = { ...scheduleModule, schoolScheduleView(...args) {
@@ -1832,12 +1856,13 @@ function pages(f, { development = true, reminders = null } = {}) {
       }];
     },
   };
-  const native = { Alert: { alert: message => alerts.push(message) }, Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { addEventListener(_event, listener) {
+  const native = { ToastAndroid: { SHORT: 0, show: message => toasts.push(message) }, Linking: { openSettings: async () => f.openApplicationSettings?.() }, AppState: { currentState: 'active', addEventListener(_event, listener) {
     todoClock.listeners.add(listener);
     return { remove() { todoClock.listeners.delete(listener); } };
   } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400, height: f.windowHeight ?? 800 }) };
+  const systemToast = loadPage('../src/system-toast.ts', { 'react-native': native });
   const learningContext = loadPage('../src/learning-context.tsx', {
     react: { ...react, useContext: () => context, useMemo: memo, useCallback: (callback, deps) => memo(() => callback, deps), useEffect(effect, deps) {
       const index = effectIndex++, previous = providerEffects[index];
@@ -1851,7 +1876,7 @@ function pages(f, { development = true, reminders = null } = {}) {
         });
       }
     } }, 'react-native': native, './learning-model': model,
-    './demo': demo, './schedule': schedule, './learning': learningViews,
+    './demo': demo, './schedule': schedule, './learning': learningViews, './system-toast': systemToast,
     './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: reminders !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
       syncSchoolReminders: reminders?.sync ?? (async () => reminders),
       refreshAttendanceNotices: f.refreshAttendanceNotices ?? (async () => {}),
@@ -1899,7 +1924,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   const todayCard = loadPage('../src/today-course-card.tsx', { 'react-native': native, './learning-context': learningContext, './learning-model': model, './ui': ui });
   const pageMocks = { react, 'react-native': native, 'expo-router': { router, useFocusEffect: callback => focusEffects.push(callback) }, '@/learning-context': learningContext,
     '@/learning-model': model, '@/schedule': schedule, '@/ui': ui,
-    '@/today-course-card': todayCard, '@/learning': learningModule };
+    '@/today-course-card': todayCard, '@/learning': learningModule, '@/system-toast': systemToast };
   function memo(factory, deps) {
     const index = cursor++, slot = slots[index];
     if (!slot || deps.some((value, position) => !Object.is(value, slot.deps[position]))) {
@@ -1969,7 +1994,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     return root.type(root.props);
   }
   return {
-    navigations, alerts, find, expand, todoClock, derivations,
+    navigations, toasts, find, expand, todoClock, derivations,
     get pulses() { return pulses; },
     get stateUpdates() { return stateUpdates; },
     focusToday() { const cleanups = todayFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
@@ -2029,6 +2054,46 @@ function pages(f, { development = true, reminders = null } = {}) {
     },
   };
 }
+
+test('断网结束整轮刷新，取消在途请求并且每轮只弹一次系统提示', async () => {
+  const f = await boundFixture(learningFixture({ refreshSchedule: true }));
+  await f.learning.restore();
+  const app = pages(f);
+  app.render(); app.runStartupEffects();
+  await f.learning.refresh();
+  const saved = f.files.get(cacheName);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const disconnect = deferred(), release = deferred();
+    const aborted = [];
+    f.calls.length = 0;
+    f.handler = async (url, { signal }) => {
+      if (url.includes('/todos')) {
+        await disconnect.promise;
+        throw new TypeError('Network request failed');
+      }
+      assert.ok(url.startsWith(lntRoot), '断网后不派发教务请求');
+      await Promise.race([release.promise, new Promise(resolve => signal.addEventListener('abort', () => {
+        aborted.push(new URL(url).pathname);
+        resolve();
+      }, { once: true }))]);
+      return response(url, {});
+    };
+    const pending = f.learning.refresh();
+    try {
+      await tick();
+      assert.deepEqual(requestPaths(f).sort(), ['/api/radar/rollcalls', '/api/semesters', '/api/todos']);
+      disconnect.resolve();
+      await tick();
+      assert.deepEqual(aborted.sort(), ['/api/radar/rollcalls', '/api/semesters']);
+      assert.equal(f.learning.getSnapshot().refreshing, false);
+      assert.deepEqual(app.toasts, Array(attempt).fill('网络连接失败'));
+      assert.equal(f.files.get(cacheName), saved);
+    } finally { disconnect.resolve(); release.resolve(); }
+    assert.equal(await pending, false);
+  }
+  f.handler = null;
+  assert.equal(await f.learning.refresh(), true);
+});
 
 test('home content navigation, settings switches and valid pulls each vibrate once', async () => {
   const f = await boundFixture(); await f.learning.restore();
@@ -2145,7 +2210,7 @@ test('offline home and learning open the same account-scoped todo with one pulse
   for (const text of ['学校返回的作业', '课程', '2027年1月1日 0:05', '正文', '附件', '暂不可用']) assert.ok(detail.includes(text), text);
   assert.doesNotMatch(detail, /锁定/);
   assert.ok(detail.indexOf('附件') < detail.indexOf('正文'));
-  assert.match(JSON.stringify(app.todoDetail(expected.params.id, '999')), /这项作业当前不可用/);
+  assert.equal(app.find(app.todoDetail(expected.params.id, '999'), props => props?.children === todo.title), undefined);
   const previewRow = app.find(app.stylePage('list-styles'), props => props?.todo);
   assert.equal(previewRow.type(previewRow.props).props.onPress, undefined);
   assert.equal(f.calls.length, 0);
@@ -2174,7 +2239,10 @@ test('saving homework attachments checks size and cleans only newly created file
     const button = app.find(render(), props => props?.accessibilityRole === 'button');
     assert.equal(button.props.disabled, false);
     button.props.onPress(); await tick();
-    assert.match(JSON.stringify(render()), new RegExp(message));
+    if (message === '附件未保存') {
+      assert.equal(app.toasts.at(-1), message);
+      assert.doesNotMatch(JSON.stringify(render()), /附件未保存/);
+    } else assert.match(JSON.stringify(render()), new RegExp(message));
   }
   await save('附件未保存');
   assert.deepEqual([...files], [['其他.pdf', 'existing']]);
@@ -2471,7 +2539,7 @@ test('learning tabs use independent school collections, preserve switching, and 
       assert.match(details, /上课时间/); assert.match(details, /暂无本学期排课/);
       assert.doesNotMatch(details, /海韵|测试学期|教学班代码|001-A|授课周/);
       const unavailable = app.courseDetail('unknown');
-      assert.match(JSON.stringify(unavailable), /当前课程不可用/);
+      assert.doesNotMatch(JSON.stringify(unavailable), /当前课程不可用/);
       app.find(unavailable, props => props?.label === '返回学习').props.onPress();
       assert.deepEqual(JSON.parse(JSON.stringify(app.navigations.at(-1))), ['dismissTo', { pathname: '/learning', params: { section: 'courses' } }]);
     }
@@ -2725,7 +2793,7 @@ test('history page entry, toolbar and pull context refresh history independently
   button.props.onPress(); await tick();
   const failed = app.render();
   assert.equal(failed.historySyncResult, null);
-  assert.match(failed.data.historyMessage, /历史签到读取失败/);
+  assert.equal(failed.data.historyMessage, '学校服务异常');
   f.handler = savedHandler;
   button.props.onPress(); await tick();
   assert.equal(app.render().historySyncResult, 'success');
@@ -2915,6 +2983,8 @@ for (const inline of [true, false]) {
     await f.learning.restore();
     await app.render().setSettings({ homeworkLimit: 10 });
     app.render();
+    app.runStartupEffects();
+    await tick();
     const slider = () => app.find(inline ? app.expand(app.settings()) : app.homeworkSheet(),
       props => props?.accessibilityRole === 'adjustable').props;
     function dragToAll() {
@@ -2929,7 +2999,7 @@ for (const inline of [true, false]) {
     dragToAll();
     await tick();
     app.render();
-    assert.deepEqual(app.alerts, ['设置保存失败，请重试']);
+    assert.deepEqual(app.toasts, ['设置保存失败，请重试']);
     assert.equal(slider().accessibilityValue.text, '10 条');
     assert.equal(envelope(f).settings.homeworkLimit, 10);
 
@@ -2937,7 +3007,7 @@ for (const inline of [true, false]) {
     dragToAll();
     await tick();
     app.render();
-    assert.deepEqual(app.alerts, ['设置保存失败，请重试']);
+    assert.deepEqual(app.toasts, ['设置保存失败，请重试']);
     assert.equal(slider().accessibilityValue.text, '全部');
     assert.equal(envelope(f).settings.homeworkLimit, 'all');
   });
@@ -3484,7 +3554,11 @@ test('shared todo dates change only with the ordinary refresh; missing deadlines
   ];
   const f = await boundFixture(learningFixture({ todos: items }));
   await f.learning.restore();
-  f.handler = async url => url.includes('/todos') ? response(url, { todo_list: items }) : undefined;
+  f.handler = async url => {
+    if (url.includes('/todos')) return response(url, { todo_list: items });
+    const activity = items.find(item => url.endsWith('/api/activities/' + item.id));
+    if (activity) return response(url, { ...activity, data: { description: '', uploads: [] } });
+  };
   const app = pages(f);
   app.todoClock.now = Date.parse('2026-11-15T23:59:59+08:00');
   const context = app.render();
@@ -3577,7 +3651,7 @@ test('each exam refresh warms appShow before the POST even with a cached /jwapp/
     assert.equal(await f.learning.refreshExams(), result === 'json');
     assert.deepEqual(requestPaths(f), businessPaths);
     assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
-    if (result === 'denied') assert.match(f.learning.getSnapshot().examMessage, /教务.*学校服务异常/);
+    if (result === 'denied') assert.equal(f.learning.getSnapshot().examMessage, '学校服务异常');
   }
   assert.equal(visits, 4);
   assert.ok(f.runtimeRecords.some(([op, result, , status]) => op === 'school-request' && result === 'failed' && status === 403));
@@ -3910,29 +3984,24 @@ test('API 识别 IDS 凭据 POST 返回的明确拒绝', async () => {
       : rejectedCredentialsHtml.replace('>您提供的用户名或者密码有误<', '>\r\n  您提供的用户名或者密码有误\t\n<');
     f.handler = (url, options) => options.method === 'POST' ? response(url, html, 401, 'text/html') : normal(url, options);
     await assert.rejects(f.schoolDevice.openSession(system, credentials),
-      { system, code: 'INVALID_CREDENTIALS', message: 'INVALID_CREDENTIALS', httpStatus: 401 });
+      { system, code: 'AUTH_FAILED', officialMessage: '您提供的用户名或者密码有误', httpStatus: 401 });
   }
 });
 
-test('API 未证实的 IDS 表单消息归为普通失败', async () => {
+test('API 只从可信 IDS 表单取非空提示原文', async () => {
   const f = apiFixture(), normal = f.handler;
-  for (const [status, html, code] of [
-    [200, '<span id="showErrorTip">用户名或密码错误</span>', 'AUTH_FAILED'],
-    [200, rejectedCredentialsHtml, 'AUTH_FAILED'],
-    [401, '<span id="showErrorTip">用户名或密码错误</span>', 'HTTP_ERROR'],
-    [401, rejectedCredentialsHtml.replaceAll('span', 'div'), 'HTTP_ERROR'],
-    [401, rejectedCredentialsHtml.replace('您提供', '<b>您</b>提供'), 'HTTP_ERROR'],
-    [401, rejectedCredentialsHtml.replace('您提供', '您 提供'), 'HTTP_ERROR'],
-    [401, rejectedCredentialsHtml.replace('有误', '有误，请重试'), 'HTTP_ERROR'],
-    [401, rejectedCredentialsHtml.replace('id="showErrorTip"', 'data-id="showErrorTip"'), 'HTTP_ERROR'],
-    [401, rejectedCredentialsHtml.replace('id="showErrorTip"', "title=' id=showErrorTip'"), 'HTTP_ERROR'],
-    [401, "<div title='" + rejectedCredentialsHtml.slice(formHtml.length) + "'></div>", 'HTTP_ERROR'],
-    [401, `<!--${rejectedCredentialsHtml}-->`, 'HTTP_ERROR'],
-    [401, `<script>const tip = '${rejectedCredentialsHtml}';</script>`, 'HTTP_ERROR'],
-    [500, '<div id="showErrorTip">账号或密码不正确！</div>', 'HTTP_ERROR'],
+  for (const [status, html, code, officialMessage] of [
+    [200, '<span id="showErrorTip">用户名或密码错误</span>', 'AUTH_FAILED', '用户名或密码错误'],
+    [200, '<span id="showErrorTip">  当前登录方式<b>暂不可用</b> &amp; 请重试  </span>', 'AUTH_FAILED', '当前登录方式暂不可用 & 请重试'],
+    [401, '<span id="showErrorTip"> &nbsp; \n </span>', 'AUTH_FAILED'],
+    [401, rejectedCredentialsHtml.replace('id="showErrorTip"', 'data-id="showErrorTip"'), 'AUTH_FAILED'],
+    [401, rejectedCredentialsHtml.replace('id="showErrorTip"', "title=' id=showErrorTip'"), 'AUTH_FAILED'],
+    [401, "<div title='" + rejectedCredentialsHtml.slice(formHtml.length) + "'></div>", 'AUTH_FAILED'],
+    [401, `<!--${rejectedCredentialsHtml}-->`, 'AUTH_FAILED'],
+    [401, `<script>const tip = '${rejectedCredentialsHtml}';</script>`, 'AUTH_FAILED'],
     [200, formHtml, 'AUTH_FAILED'],
     [500, '{"error":"Internal Server Error"}', 'HTTP_ERROR'],
-    [403, '<div id="showErrorTip">验证码错误</div>', 'HTTP_ERROR'],
+    [403, '<div id="showErrorTip">验证码错误</div>', 'AUTH_FAILED', '验证码错误'],
     [200, '<script>const tip="密码错误"</script>', 'AUTH_FAILED'],
     [0, '', 'NETWORK'],
   ]) {
@@ -3941,7 +4010,11 @@ test('API 未证实的 IDS 表单消息归为普通失败', async () => {
       if (!status) throw Error(credentials.password);
       return response(url, html, status, 'text/html');
     };
-    await assert.rejects(f.schoolDevice.openSession('lnt', credentials), { code, message: code });
+    await assert.rejects(f.schoolDevice.openSession('lnt', credentials), error => {
+      assert.equal(error.code, code);
+      assert.equal(error.officialMessage, officialMessage);
+      return true;
+    });
   }
   for (const [method, actual, contentType] of [['GET', formUrl, 'text/html'],
     ['POST', casLogin, 'text/html'], ['POST', formUrl, 'application/json']]) {
@@ -4058,12 +4131,16 @@ test('首登教务 503 后重开，考试和课表提示从新增账号恢复，
   const app = pages(reopened);
   const before = app.render().data;
   const refreshExams = app.find(app.examsPage(), props => props?.label === '刷新考试安排').props.onPress;
-  const guidance = /教务尚未建立会话.*我的.*切换账号.*新增账号.*同一账号/;
+  const guidance = '教务未登录，请重新添加同一账号';
+  app.runStartupEffects();
+  await reopened.learning.refresh();
+  app.toasts.length = 0;
   assert.equal(await refreshExams(), false);
   app.render();
-  assert.ok(app.find(app.examsPage(), props => typeof props?.children === 'string' && guidance.test(props.children)));
+  assert.equal(app.find(app.examsPage(), props => props?.children === guidance), undefined);
+  assert.deepEqual(app.toasts, [guidance]);
   assert.equal(await reopened.learning.refresh(), false);
-  assert.match(app.render().data.message, guidance);
+  assert.equal(app.render().data.message, guidance);
   assert.ok(reopened.calls.length > 0);
   assert.ok(reopened.calls.every(call => call.url.startsWith(lntRoot + 'api/')));
 
@@ -4099,11 +4176,10 @@ test('同账号重新登录遇一侧 503，成功侧更新，旧会话立即及�
       }
       f.calls.length = 0;
       f.learningNow = () => at + 60_000;
-      const form = system === 'lnt' ? formUrl : jwFormUrl;
-      f.handler = (url, options) => url === form && options.method === 'POST'
+      f.handler = (url, options) => (system === 'lnt' ? url === lntRoot + 'api/profile' : url === jwFormUrl && options.method === 'POST')
         ? response(url, {}, 503) : apiWithExams(url, options);
       assert.equal(await f.learning.login(credentials), true);
-      const isLntData = url => url.startsWith(lntRoot + 'api/');
+      const isLntData = url => url.startsWith(lntRoot + 'api/') && url !== lntRoot + 'api/profile';
       const isJwData = url => url === examEntry || url === examUrl || /kfdxnxqcx|\/wdkcb\//.test(url);
       assert.equal(f.calls.some(call => isLntData(call.url)), system === 'jw');
       assert.equal(f.calls.some(call => isJwData(call.url)), system === 'lnt');
@@ -4128,7 +4204,7 @@ test('同账号重新登录遇一侧 503，成功侧更新，旧会话立即及�
           await assert.rejects(current.learning.refreshPendingRollcalls(account, new AbortController().signal, () => true),
             { code: 'AUTH_REQUIRED', system: 'lnt' });
           assert.equal(current.calls.length, calls);
-          assert.match(current.learning.getSnapshot().message, /畅课尚未建立会话.*新增账号/);
+          assert.equal(current.learning.getSnapshot().message, '畅课未登录，请重新添加同一账号');
         }
       }
     }

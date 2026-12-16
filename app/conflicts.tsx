@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { groupSessions, sessionTime } from '@/learning-model';
-import { Glass, Icon, Note, SheetScreen, Tap, s } from '@/ui';
+import { Glass, Icon, SheetScreen, Tap, s } from '@/ui';
+import { showSystemToast } from '@/system-toast';
 
 export default function Conflicts() {
   const { session, week: param } = useLocalSearchParams<{ session: string; week?: string }>();
@@ -11,8 +12,10 @@ export default function Conflicts() {
   const week = Number(param ?? timetable.currentWeek);
   const group = useMemo(() => groupSessions(timetable.sessionsForWeek(week)).find(item => item.sessions.some(value => value.id === session)),
     [timetable, week, session]);
+  const unavailable = !data.account || !group;
+  useEffect(() => { if (data.ready && unavailable) showSystemToast('课程不可用'); }, [data.ready, unavailable]);
   return <SheetScreen title="重叠课程" height={Math.min(620, 104 + (group?.sessions.length ?? 1) * 154)}>
-    {!data.account || !group ? <Note>当前课程不可用，请返回课表。</Note> : <>
+    {!unavailable && <>
       <Text style={s.body}>周{timetable.weekDays(week)[group.day].label} · 第 {week} 周</Text>
       {group.sessions.map(item => {
         const course = timetable.courseFor(item.courseId, item)!;

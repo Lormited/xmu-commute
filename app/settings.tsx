@@ -1,8 +1,9 @@
 import { useCallback, useState } from 'react';
-import { Alert, AppState, Linking, Switch, Text } from 'react-native';
+import { AppState, Linking, Switch, Text } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useLearning } from '@/learning-context';
-import { DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
+import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
+import { showSystemToast } from '@/system-toast';
 import { withLightFeedback } from '@/haptics';
 import { HomeworkLimitSlider, homeworkLimitLabel } from '@/homework-limit';
 import { ClassReminderSettingsRows } from '@/class-reminder-settings';
@@ -18,12 +19,11 @@ export default function Settings() {
     return () => subscription.remove();
   }, []));
   const [changingReminder, setChangingReminder] = useState(false);
-  const [reminderError, setReminderError] = useState(false);
   const [examSave, setExamSave] = useState<boolean | 'saving' | null>(null);
   async function toggleReminder(enabled: boolean) {
     if (changingReminder) return;
     setChangingReminder(true);
-    setReminderError(!await changeSchoolReminders(enabled));
+    await changeSchoolReminders(enabled);
     setChangingReminder(false);
   }
   async function toggleExam(enabled: boolean) {
@@ -35,7 +35,7 @@ export default function Settings() {
   return <DetailScreen title="设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>通知</Text>
     {!batteryExempt && <Note action="打开系统设置" onPress={() => {
-      void Linking.openSettings().catch(() => Alert.alert('无法打开系统设置'));
+      void Linking.openSettings().catch(() => showSystemToast('无法打开系统设置'));
     }}>提醒功能需要允许自启动，并将省电策略设为无限制。</Note>}
     <RowGroup>
       <SettingRow icon="notifications-outline" title="签到提醒" trailing={<Switch disabled={!schoolRemindersAvailable || changingReminder || data.loggingIn} accessibilityLabel="签到提醒" value={data.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
@@ -47,8 +47,7 @@ export default function Settings() {
       {data.examReminders && <SettingRow haptic icon="calendar-outline" title="提前时间" value={`已选 ${data.examOffsets.length} 项`} onPress={() => router.push('/exam-reminder-settings')} />}
       <ClassReminderSettingsRows />
     </RowGroup>
-    {reminderError && <Note tone="warning">提醒设置未能更新。请检查系统通知权限后重试。</Note>}
-    {typeof examSave === 'boolean' && <Note tone="warning" action="重试" onPress={() => void toggleExam(examSave)}>考试提醒设置未能更新或通知权限未允许，请重试。</Note>}
+    {typeof examSave === 'boolean' && <Button secondary label="重试考试提醒设置" onPress={() => void toggleExam(examSave)} />}
     <Text accessibilityRole="header" style={s.sectionTitle}>通用</Text>
     <RowGroup>
       <SettingRow icon="sync-outline" title="刷新课表" trailing={<Switch accessibilityLabel="刷新课表" accessibilityHint="开启后，普通刷新会更新课表" value={data.refreshSchedule} onValueChange={withLightFeedback((enabled: boolean) => void setSettings({ refreshSchedule: enabled }))} {...settingSwitchColors} />} />

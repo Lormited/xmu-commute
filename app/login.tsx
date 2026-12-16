@@ -10,16 +10,14 @@ export default function Login() {
   const allowRemove = usePreventRemove(data.loggingIn);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [result, setResult] = useState<boolean | null>(null);
-  const disabled = !data.ready || !username.trim() || !password || result === true;
-  const error = result === false ? data.message ?? '学校登录失败，请重试' : null;
+  const [succeeded, setSucceeded] = useState(false);
+  const disabled = !data.ready || !username.trim() || !password || succeeded;
   async function submit() {
     if (disabled || data.loggingIn) return;
     Keyboard.dismiss();
-    setResult(null);
     const ok = await login({ username: username.trim(), password });
-    setResult(ok);
     if (ok) {
+      setSucceeded(true);
       setPassword('');
       allowRemove();
       if (navigation.isFocused()) router.dismissTo('/');
@@ -30,15 +28,14 @@ export default function Login() {
       <View style={s.detailLine}>
         <Text style={s.rowLabel}>学号</Text>
         <TextInput accessibilityLabel="学号" placeholder="请输入学号" autoComplete="username" autoCapitalize="none" autoCorrect={false}
-          style={field} editable={!data.loggingIn && result !== true} value={username} onChangeText={text => { setUsername(text); setResult(null); }} />
+          style={field} editable={!data.loggingIn && !succeeded} value={username} onChangeText={setUsername} />
       </View>
       <View style={s.detailLine}>
         <Text style={s.rowLabel}>密码</Text>
         <TextInput accessibilityLabel="密码" placeholder="请输入统一认证密码" autoComplete="current-password" secureTextEntry
-          style={field} editable={!data.loggingIn && result !== true} value={password} onChangeText={text => { setPassword(text); setResult(null); }} />
+          style={field} editable={!data.loggingIn && !succeeded} value={password} onChangeText={setPassword} />
       </View>
-      {error && !data.loggingIn && <Note tone="warning">{error}</Note>}
-      {result === true && <Note tone="success">登录成功</Note>}
+      {succeeded && <Note tone="success">登录成功</Note>}
       {data.loggingIn && <Text accessibilityLiveRegion="polite" style={s.body}>{data.loginProgress ?? '正在登录'}</Text>}
       <Button label="登录" busy={data.loggingIn} disabled={disabled} onPress={submit} />
     </Glass>

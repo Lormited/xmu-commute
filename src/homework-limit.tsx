@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Alert, Text, View, type GestureResponderEvent } from 'react-native';
+import { Text, View, type GestureResponderEvent } from 'react-native';
 import { homeworkLimits, type GlobalSettings } from '@/learning';
 import { useLearning } from '@/learning-context';
 import { c, Icon, s } from '@/ui';
@@ -22,7 +22,7 @@ export function HomeworkLimitSlider({ inline = false }: { inline?: boolean }) {
   }
   async function save(homeworkLimit: Limit) {
     setDraft(null);
-    if (!await setSettings({ homeworkLimit })) Alert.alert('设置保存失败，请重试');
+    await setSettings({ homeworkLimit });
   }
   return <View style={inline && [{ paddingTop: 16, paddingBottom: 6 }, data.listStyle === 'soft' && s.softRow]}>
     {inline ? <View style={[s.inline, { gap: 11 }]}>

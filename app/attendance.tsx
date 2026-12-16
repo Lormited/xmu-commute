@@ -6,7 +6,8 @@ import { useLearning } from '@/learning-context';
 import { cleanCode, type AttendanceResult, type Method } from '@/learning-model';
 import { attendanceCodeQueryErrorText, queryAttendanceCodeTest, uploadAttendanceCodeTest } from '@/attendance-code';
 import type { AttendanceReceipt } from '@/attendance';
-import { Button, Icon, Note, SchoolLoginNotice, Tap, c, goBack, s } from '@/ui';
+import { Button, Icon, SchoolLoginNotice, Tap, c, goBack, s } from '@/ui';
+import { showSystemToast } from '@/system-toast';
 import { AttendanceMark } from '@/status-motion';
 import { QrAttendance } from '@/qr-attendance';
 import { lightFeedback } from '@/haptics';
@@ -26,7 +27,6 @@ export default function Attendance() {
   const [receiptMethod, setReceiptMethod] = useState<Method>();
   const [message, setMessage] = useState('');
   const [querying, setQuerying] = useState(false);
-  const [queryError, setQueryError] = useState('');
   const [permission, setPermission] = useState<'undecided' | 'denied' | 'granted'>('undecided');
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   const queryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -59,6 +59,9 @@ export default function Attendance() {
     const timeout = setTimeout(close, 1000);
     return () => clearTimeout(timeout);
   }, [phase, focused, navigation]);
+  useEffect(() => {
+    if (focused && phase === 'input' && !eligible) showSystemToast('签到不可用');
+  }, [eligible, focused, phase]);
 
   function close() {
     if (!mounted.current || closing.current || !navigation.isFocused()) return;
@@ -84,7 +87,8 @@ export default function Attendance() {
     lightFeedback();
     busyRef.current = false;
     setPhase(result);
-    setMessage(feedback);
+    if (result === 'failed') showSystemToast(feedback || '签到失败');
+    else setMessage(feedback);
     if (local && result !== 'failed') {
       setReceiptMethod(local.method);
       endSimulation(local.id);
@@ -101,7 +105,7 @@ export default function Attendance() {
       if (!mounted.current || closing.current || request.cancelled) return;
       if (!permission.granted) {
         setPhase('input');
-        setMessage('定位权限未允许，请在系统设置中允许定位后重试');
+        showSystemToast('定位权限未允许');
         return;
       }
       const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
@@ -113,7 +117,7 @@ export default function Attendance() {
     } catch {
       if (mounted.current && !closing.current && !request.cancelled) {
         setPhase('input');
-        setMessage('无法获取当前位置，请确认系统定位已开启后重试');
+        showSystemToast('无法获取当前位置');
       }
     } finally {
       if (!request.cancelled) { locationRequest.current = null; busyRef.current = false; }
@@ -152,7 +156,6 @@ export default function Attendance() {
     if (!showQuery || queryLock.current) return;
     queryLock.current = true;
     setQuerying(true);
-    setQueryError('');
     try {
       const value = await queryAttendanceCodeTest(rollcallId);
       let length = 0;
@@ -175,38 +178,37 @@ export default function Attendance() {
     } catch (error) {
       if (mounted.current && !closing.current) {
         queryLock.current = false;
-        setQueryError(attendanceCodeQueryErrorText(error));
+        showSystemToast(attendanceCodeQueryErrorText(error));
         setQuerying(false);
       }
     }
   }
   return <View style={{ height: panelHeight + 12, backgroundColor: '#fcf8fc' }}>
     <View accessibilityViewIsModal style={[a.panel, { height: panelHeight }]}>
-      <View style={a.header}><Text accessibilityRole="header" style={a.course}>{simulated ? '模拟签到' : rollcall ? activityTitle : receiptTitle ?? '签到不可用'}</Text><Tap label="关闭签到" onPress={close} style={s.iconButton}><Icon name="close" size={21} /></Tap></View>
+      <View style={a.header}><Text accessibilityRole="header" style={a.course}>{simulated ? '模拟签到' : rollcall ? activityTitle : receiptTitle ?? '签到'}</Text><Tap label="关闭签到" onPress={close} style={s.iconButton}><Icon name="close" size={21} /></Tap></View>
       <ScrollView bounces alwaysBounceVertical overScrollMode="always" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={a.content}>
         {phase === 'success' || busy ? <View accessibilityLiveRegion="polite" style={a.result}>
           <AttendanceMark success={phase === 'success'} />
           <Text style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'success' ? simulated ? '签到成功（模拟）' : message || receiptTitle : phase === 'locating' ? '正在获取位置' : '签到中'}</Text>
         </View> : phase === 'ended' ? <View style={a.result}><Icon name="time-outline" size={34} /><Text style={s.rowLabel}>{message || receiptTitle}</Text></View>
         : !simulated && data.account && !data.authenticated ? <><SchoolLoginNotice /><Button secondary label="返回" onPress={close} /></>
-        : phase === 'failed' ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text accessibilityRole="alert" style={[s.rowLabel, { textAlign: 'center' }]}>{message || '签到失败，请重试'}</Text><Button secondary label={eligible ? '重新签到' : '返回'} onPress={eligible ? resetInput : close} /></View>
-        : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Text style={s.rowLabel}>签到不可用，请刷新后重试</Text><Button secondary label="返回" onPress={close} /></View>
+        : phase === 'failed' ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Button secondary label={eligible ? '重新签到' : '返回'} onPress={eligible ? resetInput : close} /></View>
+        : !eligible ? <View style={a.result}><Icon name="close-circle-outline" size={38} color={c.red} /><Button secondary label="返回" onPress={close} /></View>
         : method === 'number' ? <>
           <TextInput ref={field} value={code} onChangeText={enterCode} accessibilityLabel={simulated ? '四位模拟签到码' : '四位签到码'} testID="attendance-code" inputMode="numeric" keyboardType="number-pad" maxLength={4} autoFocus selectTextOnFocus autoComplete="off" placeholder="····" placeholderTextColor="#888888" selectionColor={c.accent} style={a.code} />
           {showQuery && <>
             <Button secondary busy={querying} disabled={busy || querying || !eligible} label="查询签到码" onPress={() => void queryCode()} />
-            {queryError && <Note tone="warning">{queryError}</Note>}
           </>}
         </> : !simulated && method === 'radar' ? <>
           <View style={a.scanner}><Icon name="locate-outline" size={76} color="#a08bad" /></View>
           <Button label="获取位置并签到" onPress={() => void locate()} />
-          <Text accessibilityRole={message ? 'alert' : undefined} style={a.hint}>{message || '获取设备当前位置后提交到本次签到'}</Text>
+          <Text style={a.hint}>获取设备当前位置后提交到本次签到</Text>
         </> : !simulated && method === 'qr' ? <>
           {focused && <QrAttendance onScan={submit} />}
         </> : <>
           <View style={a.scanner}><Icon name={method === 'qr' ? 'scan-outline' : 'locate-outline'} size={76} color="#a08bad" /></View>
           {permission === 'granted' ? <Button label={method === 'qr' ? '读取模拟二维码' : '确认模拟位置'} onPress={() => submit()} />
-          : <><Button label={permission === 'denied' ? '重新允许（模拟）' : method === 'qr' ? '允许相机（模拟）' : '允许定位（模拟）'} onPress={() => setPermission('granted')} />{permission === 'undecided' ? <Tap label="暂不允许" onPress={() => setPermission('denied')} style={a.skip}><Text style={s.small}>暂不允许</Text></Tap> : <Text style={a.hint}>权限未允许</Text>}</>}
+          : <><Button label={permission === 'denied' ? '重新允许（模拟）' : method === 'qr' ? '允许相机（模拟）' : '允许定位（模拟）'} onPress={() => setPermission('granted')} />{permission === 'undecided' && <Tap label="暂不允许" onPress={() => { setPermission('denied'); showSystemToast('权限未允许'); }} style={a.skip}><Text style={s.small}>暂不允许</Text></Tap>}</>}
         </>}
       </ScrollView>
     </View>

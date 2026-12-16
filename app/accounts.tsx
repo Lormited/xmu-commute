@@ -42,6 +42,5 @@ export default function Accounts() {
       )}</RowGroup>}
       <Button haptic label="新增账号" busy={disabled} onPress={() => router.push('/login')} />
     </>}
-    {data.message && <Note tone="warning">{data.message}</Note>}
   </SheetScreen>;
 }

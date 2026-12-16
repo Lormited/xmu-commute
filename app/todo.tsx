@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Directory } from 'expo-file-system';
 import { useLocalSearchParams } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { downloadableHomeworkUpload, homeworkText, todoDetail, type HomeworkUpload } from '@/learning';
 import { schoolLearning } from '@/school-reminder-device';
-import { DetailScreen, Icon, Note, c, s } from '@/ui';
+import { DetailScreen, Icon, c, s } from '@/ui';
+import { showSystemToast } from '@/system-toast';
 
 function attachmentSize(bytes: number) {
   const megabytes = bytes >= 1024 * 1024;
@@ -20,6 +21,8 @@ export default function TodoDetail() {
   const [downloadMessage, setDownloadMessage] = useState('');
   const todo = todoDetail(data, id, accountId);
   const detail = todo?.detail;
+  const unavailable = !data.account || !todo;
+  useEffect(() => { if (data.ready && unavailable) showSystemToast('作业不可用'); }, [data.ready, unavailable]);
   async function download(upload: HomeworkUpload) {
     setDownloading(true);
     setDownloadMessage('');
@@ -33,10 +36,12 @@ export default function TodoDetail() {
       try { await file.write(bytes); }
       catch (error) { file.delete(); throw error; }
       setDownloadMessage('附件已保存');
-    } catch { setDownloadMessage('附件未保存'); }
+    } catch (error) {
+      showSystemToast((error as { code?: string })?.code === 'NETWORK' ? '网络连接失败' : '附件未保存');
+    }
     finally { setDownloading(false); }
   }
-  if (!data.account || !todo) return <DetailScreen title="作业详情"><Note>这项作业当前不可用。</Note></DetailScreen>;
+  if (unavailable) return <DetailScreen title="作业详情">{null}</DetailScreen>;
   return <DetailScreen title="作业详情">
     <Text selectable style={s.title}>{todo.title}</Text><Text selectable style={s.body}>{todo.course}</Text>
     <View style={s.detailBox}>

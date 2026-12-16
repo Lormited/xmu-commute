@@ -3,7 +3,7 @@ import { Switch, Text, TextInput, View } from 'react-native';
 import { useLearning } from './learning-context';
 import { withLightFeedback } from './haptics';
 import type { GlobalSettings } from './learning';
-import { c, Note, SettingRow, settingSwitchColors, s } from './ui';
+import { Button, c, SettingRow, settingSwitchColors, s } from './ui';
 
 export function ClassReminderSettingsRows() {
   const { data, setSettings } = useLearning();
@@ -40,6 +40,6 @@ export function ClassReminderSettingsRows() {
         style={[s.body, { minWidth: 54, textAlign: 'right', color: c.ink, paddingVertical: 6 }]} />
       <Text style={s.body}>分钟</Text>
     </View>} />}
-    {retry && <Note tone="warning" action="重试" onPress={() => void save(retry)}>课前提醒设置未能更新或通知权限未允许，请重试。</Note>}
+    {retry && <Button secondary label="重试课前提醒设置" onPress={() => void save(retry)} />}
   </>;
 }

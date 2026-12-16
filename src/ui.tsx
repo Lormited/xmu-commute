@@ -79,7 +79,7 @@ export function Screen({ children, tab = false, resource, title, back = false, h
       </Tap>}
     </View>
     {showStatus && (loginRequired ? <View style={{ marginHorizontal: 24, marginBottom: 12 }}><SchoolLoginNotice /></View>
-      : <Text accessibilityLiveRegion="polite" style={[s.small, signingIn || message ? { marginHorizontal: 24, marginBottom: 12, color: signingIn ? c.secondary : c.amber } : s.srStatus]}>{signingIn ? '正在登录' : message ? message : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : syncResult === 'error' ? '同步失败，已保留现有数据' : ''}</Text>)}
+      : <Text accessibilityLiveRegion="polite" style={[s.small, signingIn ? { marginHorizontal: 24, marginBottom: 12, color: c.secondary } : s.srStatus]}>{signingIn ? '正在登录' : refreshing ? '同步中' : syncResult === 'success' ? '已更新' : ''}</Text>)}
     <PageScrollContext.Provider value={{ tab, enabled: enabled && data.authenticated && !signingIn, pull, rotation, refresh: withLightFeedback(refresh), refreshing }}>{scroll ? <PageScroll>{children}</PageScroll> : <View style={{ flex: 1 }}>{children}</View>}</PageScrollContext.Provider>
   </View>;
 }
@@ -118,10 +118,7 @@ export function Note({ children, tone = 'neutral', action, onPress }: { children
   return <View style={[s.note, { backgroundColor: tone === 'warning' ? '#faf3e8' : tone === 'success' ? '#edf4ef' : '#f5eff8' }]}><View style={[s.inline, { alignItems: 'flex-start', gap: 9 }]}><Icon name={tone === 'success' ? 'checkmark-circle-outline' : 'information-circle-outline'} color={color} size={18} /><Text selectable style={{ flex: 1, fontSize: 13, lineHeight: 21, color: c.secondary }}>{children}</Text></View>{action && onPress && <Tap onPress={onPress} label={action} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 27 }}><Text style={s.actionText}>{action} →</Text></Tap>}</View>;
 }
 export function SchoolLoginNotice() {
-  const { data } = useLearning();
-  const message = data.message ?? '学校登录失效，请退出账号后新增账号';
-  const cached = [data.todosAt, data.coursesAt, data.scheduleAt, data.historyAt, data.rollcallsAt, data.exams].some(value => value !== null);
-  return <Note tone="warning" action="退出账号" onPress={() => router.push({ pathname: '/accounts', params: { mode: 'logout' } })}>{message}。{cached ? '已保留本机缓存' : '暂无本机缓存'}</Note>;
+  return <Button secondary label="退出账号" onPress={() => router.push({ pathname: '/accounts', params: { mode: 'logout' } })} />;
 }
 export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
   const { data } = useLearning();

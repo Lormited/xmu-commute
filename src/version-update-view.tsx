@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { AppState, Platform, Switch, Text, ToastAndroid, View } from 'react-native';
+import { AppState, Platform, Switch, Text, View } from 'react-native';
 import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo';
 import { router, useRootNavigationState } from 'expo-router';
 import { withLightFeedback } from './haptics';
 import { checkLatestRelease, createVersionPresses, createVersionUpdateChecks, releaseAssetUrl, type AvailableUpdate, type UpdateDownload } from './version-updates';
-import { Button, Note, SettingRow, SheetScreen, c, s, settingSwitchColors } from './ui';
+import { Button, SettingRow, SheetScreen, c, s, settingSwitchColors } from './ui';
+import { showSystemToast } from './system-toast';
 
 type SimulatedRelease = AvailableUpdate & { simulated: true };
 type UpdateContent = { release: AvailableUpdate | SimulatedRelease } | { download: UpdateDownload };
@@ -30,7 +31,7 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
   const [presses] = useState(createVersionPresses);
   function report(result: UpdateContent | null, manual: boolean) {
     if (!result) {
-      if (manual) ToastAndroid.show('已是最新版本', ToastAndroid.SHORT);
+      if (manual) showSystemToast('已是最新版本');
     } else if (manual || 'release' in result) {
       setContent(result);
       router.navigate('/version-update');
@@ -44,7 +45,7 @@ export function VersionUpdateProvider({ automatic, children }: { automatic: bool
     return release ? { release } : null;
   }, (result, manual) => presses.report(singlePress => report(result, manual || singlePress)),
   manual => presses.report(singlePress => {
-    if (manual || singlePress) ToastAndroid.show('检查更新失败，请稍后重试', ToastAndroid.SHORT);
+    if (manual || singlePress) showSystemToast('检查更新失败');
   })));
   useEffect(() => {
     if (!formal || Platform.OS !== 'android' || !navigation?.key) return;
@@ -94,7 +95,6 @@ export function VersionUpdateSheet() {
   const target = release ?? download;
   const downloaded = download?.status === 'downloaded';
   const [working, setWorking] = useState(false);
-  const [error, setError] = useState('');
   const downloading = download?.status === 'downloading';
   const show = update?.show;
   useEffect(() => {
@@ -129,17 +129,16 @@ export function VersionUpdateSheet() {
   async function handlePrimaryPress() {
     if (!target || !show || working) return;
     if ('simulated' in target) {
-      setError('模拟版本仅用于验收。');
+      showSystemToast('模拟版本仅用于验收');
       return;
     }
     if (!device) return;
     setWorking(true);
-    setError('');
     try {
       if (downloaded) await device.install();
       else show({ download: await device.download(releaseAssetUrl(target.version)) });
     } catch {
-      setError(downloaded ? '无法打开安装界面，请重试。' : '下载启动失败，请重试。');
+      showSystemToast(downloaded ? '无法打开安装界面' : '下载启动失败');
     } finally {
       setWorking(false);
     }
@@ -155,7 +154,6 @@ export function VersionUpdateSheet() {
         </View>
         <Text style={[s.small, { textAlign: 'center' }]}>{download.progress}%</Text>
       </> : <Button label={downloaded ? '安装' : download?.status === 'failed' ? '重新下载' : '下载'} busy={working} onPress={handlePrimaryPress} />}
-      {!!error && <Note tone="warning">{error}</Note>}
     </>}
   </SheetScreen>;
 }

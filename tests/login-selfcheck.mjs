@@ -90,11 +90,12 @@ test('学号和密码都填好才能登录，认证未完成后可更正输入�
   assert.ok(app.button('登录').disabled);
   app.input('密码').onChangeText(' fixture ');
   await app.button('登录').onPress();
-  assert.deepEqual(submitted, ['lnt', 'jw'].map(system => [system, { username: '001234', password: ' fixture ' }]));
-  assert.ok(app.visible('畅课登录失败（统一认证未完成，请重试）；教务登录失败（统一认证未完成，请重试）'));
+  assert.deepEqual(submitted, [['lnt', { username: '001234', password: ' fixture ' }]]);
+  assert.equal(app.learning.getSnapshot().message, '统一认证失败');
+  assert.equal(app.visible('统一认证失败'), false);
   assert.deepEqual(app.routes, []);
   app.input('密码').onChangeText('corrected');
-  assert.ok(!app.visible('畅课登录失败（统一认证未完成，请重试）；教务登录失败（统一认证未完成，请重试）'));
+  assert.ok(!app.visible('统一认证失败'));
   await app.button('登录').onPress();
   assert.equal(submitted.at(-1)[1].password, 'corrected');
 });
@@ -133,29 +134,28 @@ test('登录时锁定表单并依次展示两套登录、数据读取和保存�
   assert.deepEqual([...seen], stages);
   assert.ok(app.visible('登录成功'));
   assert.deepEqual(app.routes, [{ method: 'dismissTo', href: '/' }]);
-  assert.equal(app.learning.getSnapshot().message, '教务课表更新失败（网络连接失败），已保留可用数据');
+  assert.equal(app.learning.getSnapshot().message, '网络连接失败');
 });
 
-test('登录失败时提示具体系统和原因，留在登录页重试', async () => {
+test('登录断网后留在登录页，表单内不显示报错文字', async () => {
   const app = await loginPage({
     async openSession(system) {
       throw { code: system === 'lnt' ? 'NETWORK' : 'HTTP_ERROR', system };
     },
   });
   await submit(app);
-  assert.ok(app.visible('畅课登录失败（网络连接失败）；教务登录失败（学校服务异常）'));
+  assert.equal(app.learning.getSnapshot().message, '网络连接失败');
+  assert.equal(app.visible('网络连接失败'), false);
   assert.deepEqual(app.routes, []);
   assert.equal(app.input('密码').editable, true);
   assert.equal(app.button('登录').busy, false);
 });
 
 test('无效响应和请求超时各自显示原因', async () => {
-  const app = await loginPage({
-    async openSession(system) {
-      if (system === 'lnt') throw Error('INVALID_RESPONSE');
-      throw { code: 'TIMEOUT', system };
-    },
-  });
-  await submit(app);
-  assert.ok(app.visible('畅课登录失败（学校返回的数据异常）；教务登录失败（连接超时）'));
+  for (const [code, message] of [['INVALID_RESPONSE', '学校数据异常'], ['TIMEOUT', '连接超时']]) {
+    const app = await loginPage({ async openSession() { throw Error(code); } });
+    await submit(app);
+    assert.equal(app.learning.getSnapshot().message, message);
+    assert.equal(app.visible(message), false);
+  }
 });

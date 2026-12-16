@@ -131,14 +131,15 @@ test('refresh overlaps homework and courses before reading activities or committ
 
 test('concurrent refresh drains every detail and prioritizes authentication over core failures', async () => {
   for (const [core, expired] of [['lntTerms', false], ['courses', false], ['courses', true]]) {
-    const f = fixture(previous), gate = deferred();
+    const f = fixture(previous), gate = deferred(), detailsStarted = deferred(), coreFailed = deferred();
     await f.learning.restore();
     const before = f.stored(), read = f.device.read;
     f.device.read = async (action, params) => {
       if (action === 'todos') return { todo_list: [todo, { ...todo, id: 8 }] };
-      if (action === core) throw Error('NETWORK');
+      if (action === core) { await detailsStarted.promise; await coreFailed.promise; throw Error('HTTP_ERROR'); }
       if (action === 'homework') {
-        if (params.activityId === 7) throw Error('NETWORK');
+        if (params.activityId === 7) { await coreFailed.promise; throw Error('HTTP_ERROR'); }
+        detailsStarted.resolve();
         await gate.promise;
         if (expired) throw Object.assign(Error('expired'), { code: 'AUTH_REQUIRED' });
       }
@@ -146,6 +147,8 @@ test('concurrent refresh drains every detail and prioritizes authentication over
     };
     let finished = false;
     const refreshing = f.learning.refresh().then(result => { finished = true; return result; });
+    await detailsStarted.promise;
+    coreFailed.resolve();
     await tick();
     try {
       assert.equal(finished, false);
@@ -155,8 +158,7 @@ test('concurrent refresh drains every detail and prioritizes authentication over
     assert.equal(await refreshing, false);
     assert.notEqual(f.stored(), before);
     assert.equal(f.learning.getSnapshot().authenticated, true);
-    assert.match(f.learning.getSnapshot().message, core === 'lntTerms' ? /畅课当前学期读取失败/ : /畅课课程更新失败/);
-    assert.match(f.learning.getSnapshot().message, expired ? /畅课登录失效/ : /畅课部分作业详情更新失败/);
+    assert.equal(f.learning.getSnapshot().message, expired ? '畅课登录失效，请稍后重试' : '学校服务异常');
     assert.equal(f.learning.getSnapshot().todos.length, 2);
     assert.equal(f.learning.getSnapshot().coursesAt, 1000);
     assert.equal(f.calls.includes('rollcalls'), true);
@@ -209,7 +211,7 @@ test('homework refresh caches only matching details and reads allowed attachment
     if (action === 'homework' || action === 'homeworkUpload') {
       requests.push([action, params, account.lntId]);
       if (action === 'homeworkUpload') return attachment;
-      if (fail) throw Error('NETWORK');
+      if (fail) throw Error('HTTP_ERROR');
       return response;
     }
     return schoolData(action);
@@ -227,7 +229,7 @@ test('homework refresh caches only matching details and reads allowed attachment
   assert.deepEqual(todoDetail(reopened.learning.getSnapshot(), key, '42').detail, { description, uploads });
   fail = true;
   assert.equal(await f.learning.refresh(), true);
-  assert.match(f.learning.getSnapshot().message, /畅课部分作业详情更新失败.*已保留可用数据/);
+  assert.equal(f.learning.getSnapshot().message, '学校服务异常');
   assert.deepEqual(getDetail(), { description, uploads });
   await assert.rejects(f.learning.readHomeworkUpload(key, '42', 12));
   await assert.rejects(f.learning.readHomeworkUpload(key, '99', 11));
@@ -235,7 +237,7 @@ test('homework refresh caches only matching details and reads allowed attachment
   assert.deepEqual(requests.filter(([action]) => action === 'homeworkUpload'), [['homeworkUpload', { referenceId: 11 }, 42]]);
   for (const size of [0, 2, 4]) {
     attachment = new Uint8Array(size);
-    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11), /INVALID_RESPONSE/);
   }
   const next = { lntId: 99, studentNumber: '009999', name: '新账号' };
   f.loginAs(next);
@@ -260,12 +262,12 @@ test('attachment failures report the affected system and leave the account usabl
     const f = fixture(cached);
     await f.learning.restore();
     f.device.read = async () => { throw Object.assign(Error('NETWORK'), { code: 'NETWORK' }); };
-    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11), { code: 'NETWORK' });
     assert.equal(f.learning.getSnapshot().authenticated, true);
     f.device.read = async () => { throw Object.assign(Error('failure'), error); };
-    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11));
+    await assert.rejects(f.learning.readHomeworkUpload(key, '42', 11), { code: error.code });
     assert.equal(f.learning.getSnapshot().authenticated, true);
-    assert.match(f.learning.getSnapshot().message, /畅课/);
+    assert.equal(f.learning.getSnapshot().message, null);
     assert.deepEqual(f.learning.getSnapshot().account, boundAccount);
     assert.deepEqual(todoDetail(f.learning.getSnapshot(), key, '42').detail, detail);
   }
@@ -334,18 +336,18 @@ test('教务考试续登失败保留缓存且不打断畅课刷新', async () =>
     assert.equal(await f.learning.refreshExams(), false);
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, true);
-    assert.match(after.examMessage, /教务.*统一认证未完成/);
+    assert.equal(after.examMessage, '统一认证失败');
     assert.equal(after.refreshing, true);
     assert.equal(after.examRefreshing, false);
     assert.strictEqual(after.exams, before.exams);
   } finally { gate.resolve(); }
   assert.equal(await pending, true);
   assert.deepEqual((await f.device.load()).exams, exams);
-  assert.match(f.learning.getSnapshot().examMessage, /教务.*统一认证未完成/);
+  assert.equal(f.learning.getSnapshot().examMessage, '统一认证失败');
 });
 test('首次登录后考试读取失败不撤销已保存的畅课账号，考试页提示具体原因', async () => {
-  for (const [code, expected] of [['AUTH_REQUIRED', /教务.*登录失效/], ['TIMEOUT', /教务.*超时/],
-    ['NETWORK', /教务.*网络/], ['HTTP_ERROR', /教务.*服务异常/]]) {
+  for (const [code, expected] of [['AUTH_REQUIRED', /教务.*登录失效/], ['TIMEOUT', /^连接超时$/],
+    ['NETWORK', /^网络连接失败$/], ['HTTP_ERROR', /^学校服务异常$/]]) {
     const f = fixture();
     f.device.readExams = async () => { throw { system: 'jw', code }; };
     assert.equal(await f.learning.login(credentials), true);
@@ -680,7 +682,7 @@ test('login waits for cold restoration and cancellation retains the existing acc
   assert.deepEqual(f.learning.getSnapshot().accounts, [boundAccount]);
   assert.deepEqual(f.learning.getSnapshot().todos, [todo]);
   assert.equal(f.learning.getSnapshot().authenticated, true);
-  assert.match(f.learning.getSnapshot().message, /已取消/);
+  assert.equal(f.learning.getSnapshot().message, null);
 });
 test('a current learning snapshot without a usable session requires manual login', async () => {
   const f = fixture(previous, null); await f.learning.restore();
@@ -734,7 +736,7 @@ test('first login saves the account after identity is known even if business rea
     assert.equal(saved.rollcallsAt, ['rollcalls', 'all'].includes(failure) ? null : 2000);
     assert.equal(saved.scheduleAt, failure.startsWith('jw') || failure === 'all' ? null : 2000);
     assert.equal(saved.historyAt, ['todos', 'rollcalls', 'courses', 'history', 'all'].includes(failure) ? null : 2000);
-    assert.match(state.message, /失败/);
+    assert.match(state.message, /失败|学校数据异常/);
     const reopened = fixture(f.stored()); await reopened.learning.restore();
     assert.equal(reopened.learning.getSnapshot().authenticated, true);
     assert.equal(reopened.learning.getSnapshot().coursesAt, saved.coursesAt);
@@ -753,7 +755,7 @@ test('invalid school data and failed storage retain the last saved page', async 
     else assert.notEqual(f.stored(), saved);
     assert.deepEqual(f.learning.getSnapshot().todos.map(({ detail, ...item }) => item), [todo]);
     assert.equal(f.learning.getSnapshot().refreshing, false);
-    assert.match(f.learning.getSnapshot().message, /失败/);
+    assert.equal(f.learning.getSnapshot().message, failure === 'save' ? '学校数据保存失败' : '学校数据异常');
   }
   const f = fixture(previous); await f.learning.restore();
   f.device.read = async () => { throw Object.assign(Error('opaque'), { code: 'AUTH_REQUIRED' }); };
@@ -1525,7 +1527,7 @@ test('timetable stays cached across terms and when the device rejects a session'
     f.device.read = async action => {
       f.calls.push(action);
       if (action === 'todos' && rejected) throw Object.assign(Error('AUTH_REQUIRED'), { code: 'AUTH_REQUIRED' });
-      if (action === 'courses' && failCourses) throw Error('NETWORK');
+      if (action === 'courses' && failCourses) throw Error('HTTP_ERROR');
       if (action.startsWith('jw')) assert.fail('disabled refresh cannot access academic endpoints');
       return action === 'lntTerms' ? { semesters: [{ id: 10, name: 'LNT 新学期', is_active: true }] }
         : action === 'courses' ? { courses: [{ ...course, name: '新批课程', semester_id: 10 }] }
@@ -1568,7 +1570,7 @@ test('ordinary refresh saves successful collections and retains the previous sna
       const before = f.learning.getSnapshot(), seen = [];
       f.learning.subscribe(() => seen.push(f.learning.getSnapshot()));
       f.device.read = async action => {
-        if (action === failedAction) throw Error('NETWORK');
+        if (action === failedAction) throw Error('HTTP_ERROR');
         return action === 'todos' ? { todo_list: [{ ...todo, title: '新待办' }] }
           : action === 'rollcalls' ? { rollcalls: schoolRollcalls }
           : action === 'courses' ? { courses: [{ ...course, name: '新课程' }] }
@@ -1585,7 +1587,7 @@ test('ordinary refresh saves successful collections and retains the previous sna
         }
       } else {
         assert.equal(after.todosAt, failedAction === 'todos' ? 1000 : 2000);
-        assert.equal(after.coursesAt, ['lntTerms', 'courses'].includes(failedAction) ? 1000 : 2000);
+        assert.equal(after.coursesAt, failedAction.startsWith('jw') ? 2000 : 1000);
         assert.equal(after.rollcallsAt, failedAction === 'rollcalls' ? 1000 : 2000);
         assert.equal(after.scheduleAt, enabled && failedAction !== 'jwSchedule' ? 2000 : 1000);
       }
@@ -1728,11 +1730,11 @@ test('todo details resolve the selected account cache and show the full school d
   assert.equal(todoDetail({ ...snapshot, todos: [{ ...item, end_time: null, is_locked: false }] }, 'homework:3:7', '42').deadline, null);
 });
 
-test('统一认证无法完成时仍尝试两个系统，可保留缓存并重试', async () => {
-  for (const [raw, codes] of [
-    [previous, { lnt: 'AUTH_FAILED', jw: 'NETWORK' }],
-    [previous, { lnt: 'NETWORK', jw: 'AUTH_FAILED' }],
-    [null, { lnt: 'AUTH_FAILED' }],
+test('畅课未取得 Cookie 时停止登录，保留缓存并允许重试', async () => {
+  for (const [raw, code, message] of [
+    [previous, 'AUTH_FAILED', '统一认证失败'],
+    [previous, 'NETWORK', '网络连接失败'],
+    [null, 'AUTH_FAILED', '统一认证失败'],
   ]) {
     const f = fixture(raw);
     await f.learning.restore();
@@ -1740,13 +1742,11 @@ test('统一认证无法完成时仍尝试两个系统，可保留缓存并重�
     const attempted = [];
     f.device.openSession = async (system, input) => {
       attempted.push(system);
-      if (codes[system]) throw { code: codes[system] };
-      return openSession(system, input);
+      throw { code };
     };
     assert.equal(await f.learning.login(credentials), false);
-    assert.deepEqual(attempted, ['lnt', 'jw']);
-    assert.match(f.learning.getSnapshot().message, /统一认证未完成，请重试/);
-    if (raw) assert.match(f.learning.getSnapshot().message, /已保留可用数据/);
+    assert.deepEqual(attempted, ['lnt']);
+    assert.equal(f.learning.getSnapshot().message, message);
     assert.equal(f.learning.getSnapshot().loggingIn, false);
     assert.equal(f.learning.getSnapshot().loginProgress, null);
     assert.equal(f.stored(), raw);
@@ -1757,29 +1757,21 @@ test('统一认证无法完成时仍尝试两个系统，可保留缓存并重�
   }
 });
 
-test('一个系统无法完成统一认证时保存可用系统，已有账号支持两种方向', async () => {
-  for (const [raw, failed] of [[previous, 'lnt'], [previous, 'jw'], [null, 'jw']]) {
-    const f = fixture(raw);
-    const { openSession, bindSessions } = f.device;
-    const attempted = [];
-    f.device.openSession = async (system, input) => {
-      attempted.push(system);
-      if (system === failed) throw { code: 'AUTH_FAILED' };
-      return openSession(system, input);
-    };
-    f.device.bindSessions = async (input, sessions) => {
-      assert.deepEqual(Object.keys(sessions), [failed === 'lnt' ? 'jw' : 'lnt']);
-      return bindSessions(input, sessions);
-    };
-    assert.equal(await f.learning.login(credentials), true);
-    assert.deepEqual(attempted, ['lnt', 'jw']);
-    const { message, scheduleAt, todosAt } = f.learning.getSnapshot();
-    assert.match(message, failed === 'lnt' ? /畅课登录失败/ : /教务登录失败/);
-    assert.equal(scheduleAt, failed === 'lnt' ? 2000 : null);
-    assert.equal(todosAt, failed === 'jw' ? 2000 : 1000);
-    assert.equal(JSON.parse(f.stored()).scheduleAt, scheduleAt);
-    assert.equal(JSON.parse(f.stored()).todosAt, todosAt);
-  }
+test('教务登录等到畅课 Cookie 返回才开始', async () => {
+  const f = fixture();
+  const lnt = deferred(), { openSession } = f.device;
+  const attempted = [];
+  f.device.openSession = async (system, input) => {
+    attempted.push(system);
+    if (system === 'lnt') await lnt.promise;
+    return openSession(system, input);
+  };
+  const pending = f.learning.login(credentials);
+  await tick();
+  try { assert.deepEqual(attempted, ['lnt']); }
+  finally { lnt.resolve(); }
+  assert.equal(await pending, true);
+  assert.deepEqual(attempted, ['lnt', 'jw']);
 });
 
 test('教务登录失败时整组跳过课表和考试，新账号仍可建立，已有账号保留教务缓存', async () => {
@@ -1797,7 +1789,7 @@ test('教务登录失败时整组跳过课表和考试，新账号仍可建立�
     assert.equal(await f.learning.login(credentials), true);
     assert.ok(!f.calls.some(action => action.startsWith('jw') || action === 'exams'));
     const snapshot = f.learning.getSnapshot();
-    assert.match(snapshot.message, /教务.*超时/);
+    assert.equal(snapshot.message, '连接超时');
     assert.deepEqual(snapshot.courses, [course]);
     assert.equal(snapshot.scheduleAt, existing ? 2000 : null);
     assert.deepEqual(snapshot.exams, existing ? exams : null);
@@ -1807,14 +1799,14 @@ test('教务登录失败时整组跳过课表和考试，新账号仍可建立�
   }
 });
 
-test('只有教务会话且没有畅课学期时，已有账号仍更新考试和课表', async () => {
+test('畅课 Cookie 建立后，畅课身份读取失败时已有账号仍可更新教务', async () => {
   const withoutTerm = JSON.stringify({ ...JSON.parse(previous), term: null, coursesAt: null });
   for (const raw of [withoutTerm, null]) {
     const f = fixture(raw);
-    const { openSession } = f.device;
-    f.device.openSession = async (system, input) => {
-      if (system === 'lnt') throw { code: 'NETWORK' };
-      return openSession(system, input);
+    const bind = f.device.bindSessions;
+    f.device.bindSessions = async (input, sessions) => {
+      if (sessions.lnt) throw { code: 'NETWORK', system: 'lnt' };
+      return bind(input, sessions);
     };
     const exams = { term: '2026-2027-1', rows: [] };
     f.device.readExams = async (owner, jwTermCode) => {
@@ -1826,7 +1818,7 @@ test('只有教务会话且没有畅课学期时，已有账号仍更新考试�
     const snapshot = f.learning.getSnapshot();
     assert.equal(snapshot.term, null);
     assert.equal(f.calls.includes('exams'), !!raw);
-    assert.match(snapshot.message, /畅课.*网络/);
+    assert.equal(snapshot.message, '网络连接失败');
     assert.ok(!f.calls.some(action => ['todos', 'homework', 'rollcalls', 'lntTerms', 'courses', 'history'].includes(action)));
     assert.equal(snapshot.scheduleAt, raw ? 2000 : null);
     assert.equal(snapshot.todosAt, raw ? 1000 : null);
@@ -1867,13 +1859,13 @@ test('首登遇到请求失败时保存已发出的成功结果，只停止该�
       try {
         const issued = system === 'lnt' ? ['todos', 'lntTerms'] : ['jwTerms', 'jwWeek', 'jwSchedule', 'exams'];
         assert.ok(issued.every(action => f.calls.includes(action)));
-        assert.ok(f.learning.getSnapshot().message?.includes(label));
+        assert.equal(f.learning.getSnapshot().message, null);
       } finally {
         gate.resolve();
       }
       assert.equal(await pending, true);
       const { todosAt, coursesAt, scheduleAt, exams: savedExams, message } = f.learning.getSnapshot();
-      assert.match(message, new RegExp((system === 'lnt' ? '畅课' : '教务') + '.*' + label));
+      assert.equal(message, label);
       assert.equal(todosAt, 2000);
       assert.equal(coursesAt, system === 'lnt' ? null : 2000);
       assert.equal(scheduleAt, 2000);
@@ -1890,7 +1882,7 @@ test('首登响应格式异常时提示数据异常，教务仍保存可用数�
   f.device.read = async action => action === 'todos' ? { todo_list: null } : read(action);
   assert.equal(await f.learning.login(credentials), true);
   const { message, todosAt, scheduleAt } = f.learning.getSnapshot();
-  assert.match(message, /畅课待办更新失败（学校返回的数据异常）/);
+  assert.equal(message, '学校数据异常');
   assert.equal(todosAt, null);
   assert.equal(scheduleAt, 2000);
   assert.ok(f.calls.includes('lntTerms'), 'the in-flight term read may complete');
@@ -1910,7 +1902,7 @@ test('已有账号重新登录保存失败时保留原账号和学习数据', as
   assert.match(snapshot.message, /保存失败/);
 });
 
-test('畅课续登失败立即提示，教务仍能完成刷新并保存课表', async () => {
+test('畅课续登失败后教务仍能保存课表，完成刷新时给出提示', async () => {
   const f = fixture(previous);
   await f.learning.restore();
   await f.learning.setSettings({ refreshSchedule: true });
@@ -1923,14 +1915,14 @@ test('畅课续登失败立即提示，教务仍能完成刷新并保存课表',
   const pending = f.learning.refresh();
   await tick();
   try {
-    assert.match(f.learning.getSnapshot().message, /畅课.*统一认证未完成/);
+    assert.equal(f.learning.getSnapshot().message, null);
   } finally { gate.resolve(); }
   assert.equal(await pending, false);
   const snapshot = f.learning.getSnapshot();
   assert.equal(snapshot.authenticated, true);
   assert.equal(snapshot.todosAt, 1000);
   assert.equal(snapshot.scheduleAt, 2000);
-  assert.match(snapshot.message, /畅课.*统一认证未完成/);
+  assert.equal(snapshot.message, '统一认证失败');
   assert.equal((await f.device.load()).learning.scheduleAt, 2000);
 });
 
@@ -1944,18 +1936,18 @@ test('畅课身份读取失败时仅已有账号可以继续教务，提示保�
     };
     assert.equal(await f.learning.login(credentials), !!raw);
     const snapshot = f.learning.getSnapshot();
-    assert.match(snapshot.message, /畅课.*超时/);
+    assert.equal(snapshot.message, '连接超时');
     assert.equal(snapshot.scheduleAt, raw ? 2000 : null);
     assert.equal(snapshot.todosAt, raw ? 1000 : null);
     assert.equal(f.calls.includes('lntTerms'), false);
   }
 });
 
-test('考试刷新超时时指出教务并保留考试缓存', async () => {
+test('考试刷新超时时提示连接超时并保留考试缓存', async () => {
   const f = fixture(previous);
   await f.learning.restore();
   f.device.readExams = async () => { throw { system: 'jw', code: 'TIMEOUT' }; };
   f.device.saveExams = async () => assert.fail('未取得考试数据');
   assert.equal(await f.learning.refreshExams(), false);
-  assert.match(f.learning.getSnapshot().examMessage, /教务.*超时/);
+  assert.equal(f.learning.getSnapshot().examMessage, '连接超时');
 });

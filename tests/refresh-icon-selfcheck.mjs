@@ -126,7 +126,7 @@ assert.equal(reducedIdle.icon().opacity, 1);
 assert.equal(reducedIdle.icon().transform[0].rotate, '0deg');
 const message = '教务课表更新失败（学校服务异常）';
 const failed = render({ syncResult: 'error', data: { ...learning.data, message } });
-assert.equal(failed.status, message);
+assert.equal(failed.status, '');
 assert.equal(failed.label, '同步失败，重新同步');
 assert.equal(failed.feedback.props.name, 'alert-circle-outline');
 

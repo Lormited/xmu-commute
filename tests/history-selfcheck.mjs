@@ -45,7 +45,7 @@ test('ordinary refresh reads each scheduled course once and replaces only its cu
   assert.equal(await learning.refresh(), false);
   assert.equal(f.stored(), previous);
   assert.deepEqual(learning.getSnapshot().history, snapshot.history);
-  assert.match(learning.getSnapshot().message, /历史签到读取失败/);
+  assert.equal(learning.getSnapshot().message, '网络连接失败');
 });
 test('ordinary history refresh constructs only Beijing-day records and sorts the merged collection once', async t => {
   const now = Date.parse('2026-11-10T12:00:00+08:00');
@@ -425,7 +425,7 @@ test('login history and save failures retain the batch only for the same account
         assert.equal(after.authenticated, true);
       }
       assert.deepEqual(historyOwners, [account.lntId, account.lntId]);
-      assert.match(f.learning.getSnapshot().message, failure === 'expired' ? /登录失效/ : failure === 'save' ? /保存失败/ : /历史签到读取失败/);
+      assert.match(f.learning.getSnapshot().message, { expired: /登录失效/, save: /保存失败/, read: /网络连接失败/, parse: /学校数据异常/ }[failure]);
       assert.doesNotMatch(f.learning.getSnapshot().message, /private response/);
     } finally { late.resolve(); await pending; }
   }
@@ -489,7 +489,7 @@ test('history waits for an ordinary batch and can still read saved course scope 
   const f = fixture(); await f.learning.restore();
   const gate = deferred(), read = f.device.read;
   f.device.read = async (action, params) => {
-    if (action === 'todos') { await gate.promise; throw Error('NETWORK'); }
+    if (action === 'todos') { await gate.promise; throw Error('HTTP_ERROR'); }
     return read(action, params);
   };
   const ordinary = f.learning.refresh(); await tick();
@@ -526,7 +526,7 @@ test('history errors keep the last saved collection and authentication expiry st
     f.device.read = async () => response;
     assert.equal(await f.learning.refreshHistory(), false);
     assert.equal(f.stored(), previous); assert.deepEqual(f.learning.getSnapshot().history, before);
-    assert.match(f.learning.getSnapshot().historyMessage, /读取失败/);
+    assert.equal(f.learning.getSnapshot().historyMessage, '学校数据异常');
   }
   f.device.read = read; f.device.save = async () => { throw Error('DISK'); };
   assert.equal(await f.learning.refreshHistory(), false); assert.equal(f.stored(), previous);
@@ -546,7 +546,7 @@ test('history waits for parallel peers and gives a late login failure priority o
     f.device.read = async (action, params) => {
       assert.equal(action, 'history');
       started.push(params.courseId);
-      if (params.courseId === 3) throw Object.assign(Error('private network error'), { code: 'NETWORK', system: 'lnt' });
+      if (params.courseId === 3) throw Object.assign(Error('private response'), { code: 'HTTP_ERROR', system: 'lnt' });
       await late.promise;
       throw Object.assign(Error('private response'), { ...failure, system: 'lnt' });
     };
@@ -560,7 +560,7 @@ test('history waits for parallel peers and gives a late login failure priority o
     const after = f.learning.getSnapshot();
     assert.equal(after.authenticated, true);
     assert.strictEqual(after.account, before.account);
-    assert.match(after.historyMessage, failure.code === 'AUTH_REQUIRED' ? /畅课登录失效/ : /网络连接失败/);
+    assert.match(after.historyMessage, failure.code === 'AUTH_REQUIRED' ? /畅课登录失效/ : /学校服务异常/);
     assert.strictEqual(after.history, before.history);
     assert.equal(after.historyAt, before.historyAt);
     assert.equal(f.stored(), previous);
@@ -775,7 +775,7 @@ test('every failed ordinary request or save keeps the complete combined cache an
       const before = f.learning.getSnapshot(), seen = [], read = f.device.read;
       f.learning.subscribe(() => seen.push(f.learning.getSnapshot()));
       f.device.read = async (action, params) => {
-        if (action === failure) throw Error('NETWORK');
+        if (action === failure) throw Error('HTTP_ERROR');
         if (action === 'courses') return { courses: [{ ...course, name: '本批新课程' }] };
         if (action === 'jwSchedule') return { success: true, pkjgList: [] };
         return read(action, params);
@@ -788,7 +788,7 @@ test('every failed ordinary request or save keeps the complete combined cache an
         for (const snapshot of seen) for (const key of ['account', 'term', 'todos', 'todosAt', 'courses', 'coursesAt', 'rollcalls', 'schedule', 'scheduleAt', 'history', 'historyAt', 'attendance', 'refreshSchedule']) assert.deepEqual(snapshot[key], before[key], key);
       } else {
         assert.deepEqual(after.attendance, before.attendance);
-        assert.deepEqual(after.courses, ['lntTerms', 'courses'].includes(failure) ? before.courses : [{ ...course, name: '本批新课程' }]);
+        assert.deepEqual(after.courses, failure.startsWith('jw') ? [{ ...course, name: '本批新课程' }] : before.courses);
         const reopened = fixture(f.stored()); await reopened.learning.restore();
         for (const key of ['todos', 'courses', 'rollcalls', 'schedule', 'history', 'attendance']) assert.deepEqual(reopened.learning.getSnapshot()[key], after[key], key);
       }

@@ -5,6 +5,7 @@ import { todoView, type Credentials, type GlobalSettings } from './learning';
 import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
 import { demoSnapshot } from './demo';
 import { schoolScheduleView } from './schedule';
+import { showSystemToast } from './system-toast';
 
 type SimulationOptions = { method: Method; outcome: AttendanceResult; code: string };
 type Simulation = SimulationOptions & { id: string; owner: number | null };
@@ -32,6 +33,22 @@ function useSyncFeedback(refreshing?: boolean, message?: string | null) {
 function useSchoolData(demo: boolean) {
   const learning = schoolLearning;
   const data = useSyncExternalStore(learning.subscribe, learning.getSnapshot, learning.getSnapshot);
+  useEffect(() => {
+    if (demo) return;
+    let previous = learning.getSnapshot();
+    return learning.subscribe(() => {
+      const current = learning.getSnapshot();
+      const before = previous;
+      previous = current;
+      if (AppState.currentState !== 'active') return;
+      const messages = new Set([
+        !current.refreshing && !current.loggingIn && (current.message !== before.message || before.refreshing || before.loggingIn) && current.message,
+        !current.historyRefreshing && (current.historyMessage !== before.historyMessage || before.historyRefreshing) && current.historyMessage,
+        !current.examRefreshing && before.examRefreshing && current.examMessage,
+      ]);
+      for (const message of messages) if (message) showSystemToast(message);
+    });
+  }, [demo, learning]);
   useEffect(() => {
     if (!schoolRemindersAvailable || !data.ready) return;
     void syncSchoolReminders().catch(() => {});
@@ -64,13 +81,17 @@ function useLearningValue() {
   const data = useMemo(() => demo ? demoSnapshot(real) : real, [demo, real]);
   const now = useMemo(() => data.homeRefreshAt ?? new Date(), [data.homeRefreshAt]);
   async function changeSchoolReminders(enabled: boolean) {
-    return setSchoolReminders(enabled).catch(() => false);
+    const previousMessage = learning.getSnapshot().message;
+    const updated = await setSchoolReminders(enabled).catch(() => false);
+    if (!updated && learning.getSnapshot().message === previousMessage) showSystemToast('签到提醒设置失败');
+    return updated;
   }
   async function setSettings(patch: Partial<GlobalSettings>) {
     const saved = await learning.setSettings(patch);
     if (!saved) return false;
     const examSynced = !('examReminders' in patch || 'examOffsets' in patch) || await syncExamReminders(patch.examReminders === true);
     const classSynced = !('classReminders' in patch || 'classReminderMinutes' in patch) || await syncClassReminders(patch.classReminders === true);
+    if (!examSynced || !classSynced) showSystemToast('提醒设置失败');
     return examSynced && classSynced;
   }
   const changeExamReminders = (enabled: boolean) => setSettings({ examReminders: enabled });
