@@ -91,7 +91,7 @@ function render(next = {}, passes = 2) {
   const button = find(tree, element => element.type === exports.Tap && element.props.label.includes('同步'));
   assert.ok(button, 'refresh button remains available');
   const [icon, result] = button.props.children;
-  return { press: button.props.onPress, icon: icon.props.style, result: result.props.style, feedback: result.props.children, pull: find(tree, element => element.type === context.Provider).props.value };
+  return { label: button.props.label, status: find(tree, element => element.props.accessibilityLiveRegion === 'polite').props.children, press: button.props.onPress, icon: icon.props.style, result: result.props.style, feedback: result.props.children, pull: find(tree, element => element.type === context.Provider).props.value };
 }
 for (let attempt = 0; attempt < 2; attempt++) {
   render().press();
@@ -124,4 +124,10 @@ assert.equal(reducedSuccess.result().opacity, 1);
 const reducedIdle = render({ syncResult: null });
 assert.equal(reducedIdle.icon().opacity, 1);
 assert.equal(reducedIdle.icon().transform[0].rotate, '0deg');
+const message = '教务课表更新失败（学校服务异常）';
+const failed = render({ syncResult: 'error', data: { ...learning.data, message } });
+assert.equal(failed.status, message);
+assert.equal(failed.label, '同步失败，重新同步');
+assert.equal(failed.feedback.props.name, 'alert-circle-outline');
+
 console.log('Refresh feedback selfcheck passed');

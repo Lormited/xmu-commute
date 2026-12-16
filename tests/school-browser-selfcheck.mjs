@@ -583,21 +583,22 @@ test('LNT courses use the selected semester and collect every page before return
 test('expired course POST follows the official HTTP redirect chain and replays after durable cookie rotation', async () => {
   const f = await boundFixture();
   const previous = f.files.get(cacheName);
-  const identity = IDENTITY + '/auth?state=synthetic';
-  const mobile = 'https://c-mobile.xmu.edu.cn/identity-web-login-callback?_h5=true';
+  const identity = 'https://c-identity.xmu.edu.cn/auth/realms/xmu/protocol/cas/login';
+  const callback = 'https://c-identity.xmu.edu.cn/auth/realms/xmu/broker/cas-client/endpoint';
   const commit = deferred();
   f.moveGate = commit;
   let attempts = 0;
   f.handler = async url => {
-    if (url.endsWith('/my-courses') && attempts++ === 0) return redirect(url, casLogin, [
+    if (url.endsWith('/my-courses') && attempts++ === 0) return redirect(url, identity, [
       ['Set-Cookie', 'session=; Path=/; Max-Age=0'],
       ['Set-Cookie', 'recovery_hint=test; Path=/; Secure'],
     ]);
-    if (url === lntRoot) return redirect(url, casLogin, [['Set-Cookie', 'session=rotated-lnt; Path=/; Secure; HttpOnly']]);
-    if (url === casLogin) return redirect(url, identity, [['Set-Cookie', 'TGC=rotated-ids; Path=/authserver; Secure; HttpOnly']]);
-    if (url === identity) return redirect(url, mobile);
-    if (url === mobile) return redirect(url, lntRoot + 'user/index');
+    if (url === lntRoot) return redirect(url, identity);
+    if (url === identity) return redirect(url, casLogin);
+    if (url === casLogin) return redirect(url, callback, [['Set-Cookie', 'TGC=rotated-ids; Path=/authserver; Secure; HttpOnly']]);
+    if (url === callback) return redirect(url, lntRoot + 'user/index', [['Set-Cookie', 'KEYCLOAK_IDENTITY=renewed; Path=/auth/; Secure; HttpOnly']]);
     if (url === lntRoot + 'user/index') return response(url, '<html>课程</html>', 200, 'text/html', [
+      ['Set-Cookie', 'session=rotated-lnt; Path=/; Secure; HttpOnly'],
       ['Set-Cookie', 'scope=rotated-root; Path=/; Secure; HttpOnly'],
       ['set-cookie', 'scope=rotated-api; Path=/api; Secure; HttpOnly'],
     ]);
@@ -606,13 +607,13 @@ test('expired course POST follows the official HTTP redirect chain and replays a
   void result.catch(() => {});
   await tick();
   try {
-    assert.deepEqual(f.calls.slice(1).map(call => call.url), [lntRoot, casLogin, identity, mobile, lntRoot + 'user/index']);
+    assert.deepEqual(f.calls.slice(1).map(call => call.url), [lntRoot, identity, casLogin, callback, lntRoot + 'user/index']);
     assert.ok(f.calls.slice(1, 6).every(call => (call.options.method ?? 'GET') === 'GET'));
     assert.equal(requestCookie(f.calls[1]), 'recovery_hint=test');
-    assert.match(requestCookie(f.calls[2]), /^TGC=web-ids$/);
-    assert.match(requestCookie(f.calls[3]), /^KEYCLOAK_SESSION=web-identity$/);
-    assert.match(requestCookie(f.calls[4]), /^mobile_session=web-mobile$/);
-    assert.match(requestCookie(f.calls[5]), /(?:^|; )session=rotated-lnt(?:;|$)/);
+    assert.match(requestCookie(f.calls[2]), /^KEYCLOAK_SESSION=web-identity$/);
+    assert.match(requestCookie(f.calls[3]), /^TGC=web-ids$/);
+    assert.match(requestCookie(f.calls[4]), /^KEYCLOAK_SESSION=web-identity$/);
+    assert.doesNotMatch(requestCookie(f.calls[5]), /(?:^|; )session=/);
     assert.deepEqual(f.cacheMoves, []);
     assert.equal(f.files.get(cacheName), previous);
     assert.equal(attempts, 1);
@@ -767,6 +768,56 @@ test('畅课恢复落地但未获得业务 Cookie 时不重放、不覆盖缓存
   await assert.rejects(f.schoolDevice.read('todos', undefined, recoveryAccount), { system: 'lnt', code: 'INVALID_RESPONSE' });
   assert.deepEqual(requestPaths(f), ['/api/todos', '/', '/user/index']);
   assert.equal(f.files.get(cacheName), before);
+});
+
+test('首次读取中续登只更新内存，最终连同学习数据一次保存', async () => {
+  const f = apiFixture();
+  const lnt = await f.schoolDevice.openSession('lnt', credentials);
+  const jw = await f.schoolDevice.openSession('jw', credentials);
+  const { account } = await f.schoolDevice.bindSessions(credentials, { lnt, jw });
+  let reads = 0;
+  f.handler = url => {
+    if (url.includes('/todos') && ++reads === 1) return response(url, {}, 401);
+    if (url === lntRoot) return redirect(url, '/user/index', [['Set-Cookie', 'session=renewed; Path=/']]);
+  };
+  assert.deepEqual(await f.schoolDevice.read('todos', undefined, account), { todo_list: [todo] });
+  assert.equal(f.files.size, 0);
+  await f.schoolDevice.save(learningFixture());
+  assert.deepEqual(f.cacheMoves, [cacheName]);
+  const reopened = fixture(f.files);
+  await reopened.schoolDevice.load();
+  await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
+  await reopened.schoolDevice.read('jwTerms', undefined, recoveryAccount);
+  assert.deepEqual(reopened.calls.map(requestCookie), ['session=renewed', 'GS_SESSIONID=fixture-jw']);
+});
+
+test('课程分页共用一次续登额度，后页再次失效时结束本次读取', async () => {
+  const f = await boundFixture();
+  const pages = [];
+  f.handler = (url, options) => {
+    if (!url.endsWith('/my-courses')) return;
+    pages.push(JSON.parse(options.body).page);
+    return pages.length === 2 ? response(url, { courses: [course], pages: 2, total: 2 }) : response(url, {}, 401);
+  };
+  await assert.rejects(f.schoolDevice.read('courses', { semesterId: 9 }, recoveryAccount), { code: 'AUTH_REQUIRED', system: 'lnt' });
+  assert.deepEqual(pages, [1, 1, 2]);
+  assert.equal(f.calls.filter(call => call.url === lntRoot).length, 1);
+});
+
+test('畅课旧 Cookie 导航返回 HTTP 错误时结束续登，不再从空会话请求或提交密码', async () => {
+  for (const status of [401, 403, 503]) {
+    const f = await boundFixture();
+    let attempts = 0;
+    f.handler = (url, options) => {
+      if (url.includes('/todos') && ++attempts === 1) return response(url, {}, 401);
+      if (url === lntRoot && new Headers(options.headers).has('Cookie')) return response(url, {}, status);
+      return apiResponse(url, options);
+    };
+    const reading = f.schoolDevice.read('todos', undefined, recoveryAccount);
+    await assert.rejects(reading, { system: 'lnt', code: 'HTTP_ERROR', httpStatus: status });
+    assert.deepEqual(requestPaths(f), ['/api/todos', '/']);
+    assert.equal(attempts, 1);
+  }
 });
 
 test('畅课恢复网络失败保留账号和教务会话，返回所属系统且不提交密码', async () => {
@@ -983,7 +1034,7 @@ test('failed renewal or an expired retry keeps the confirmed learning batch', as
 });
 
 test('HTTP recovery stops at interactive login or a destination outside the redirect allowlist', async () => {
-  for (const location of [casLogin, 'https://jw.xmu.edu.cn/', 'https://other.xmu.edu.cn/', 'https://ids.xmu.edu.cn.example.invalid/']) {
+  for (const location of [casLogin, 'https://c-mobile.xmu.edu.cn/', 'https://jw.xmu.edu.cn/', 'https://other.xmu.edu.cn/', 'https://ids.xmu.edu.cn.example.invalid/']) {
     const f = await boundFixture();
     const saved = f.files.get(cacheName);
     f.handler = async url => url.includes('/todos') ? response(url, {}, 401)
@@ -1208,6 +1259,26 @@ test('the profile cleanup clears an invalid cache and enables official login', a
   app.render();
   assert.equal(await loginFixture(f), true);
 });
+test('首次 API 登录保存失败可重试，不能写入未提交的账号和密码', async () => {
+  const saved = cacheEnvelope(learningFixture());
+  for (const cached of [false, true]) {
+    const f = fixture(cached ? new Map([[cacheName, saved]]) : undefined);
+    await f.learning.restore();
+    f.failMove = true;
+    assert.equal(await loginFixture(f), false);
+    const failed = f.learning.getSnapshot();
+    assert.equal(failed.authenticated, false);
+    assert.equal(failed.account?.lntId ?? null, cached ? recoveryAccount.lntId : null);
+    assert.deepEqual(failed.todos, cached ? [todo] : []);
+    assert.equal(f.files.get(cacheName), cached ? saved : undefined);
+    assert.equal(f.files.has('school-learning.tmp'), false);
+    f.failMove = false;
+    assert.equal(await loginFixture(f), true);
+    assert.deepEqual(savedSession(f).account, recoveryAccount);
+    assert.deepEqual(f.cacheMoves, [cacheName]);
+  }
+});
+
 test('manual login selects the verified identity and preserves global preferences', async () => {
   const oldLearning = learningFixture({ refreshSchedule: true, attendance: { 81: 'success' } });
   const preferences = { version: 1, refreshSchedule: true };
@@ -1306,6 +1377,30 @@ test('stopping a reminder releases its renewal wait and preserves renewal shared
   }
 });
 
+test('后台续登取消后，前台遇到 401 仍可续登并重试一次', async () => {
+  const f = await boundFixture(), foreground = deferred();
+  const controller = new AbortController();
+  let visits = 0, reads = 0;
+  f.handler = async (url, options) => {
+    if (url === rollcallsUrl || url.includes('/todos') && ++reads === 1) return response(url, {}, 401);
+    if (url === lntRoot && ++visits === 1) return new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => {
+        foreground.resolve(f.schoolDevice.read('todos', undefined, recoveryAccount));
+        reject(Error('ABORT'));
+      }, { once: true });
+    });
+    return apiResponse(url, options);
+  };
+  const stopped = assert.rejects(f.schoolDevice.read('rollcalls', undefined, recoveryAccount, controller.signal), { code: 'CANCELLED' });
+  await tick();
+  controller.abort();
+  await stopped;
+  assert.deepEqual(await foreground.promise, { todo_list: [todo] });
+  assert.equal(visits, 2);
+  assert.equal(reads, 2);
+  assert.deepEqual(f.calls.filter(call => call.options.method === 'POST').map(call => call.url), [formUrl]);
+});
+
 test('abort after accepted response preserves rotated cookies and discards the reminder result', async () => {
   const f = await boundFixture(), writing = deferred();
   f.writeGate = writing;
@@ -1340,6 +1435,9 @@ test('ordinary failures never trigger login on either system', async () => {
 test('undocumented identity redirects, broad login markup, and resource 403 do not trigger recovery', async () => {
   const realm = IDENTITY.replace('/protocol/openid-connect', '');
   for (const [reply, code, httpStatus] of [
+    [url => redirect(url, IDENTITY + '/auth'), 'HTTP_ERROR', 302],
+    [url => redirect(url, '/'), 'HTTP_ERROR', 302],
+    [url => redirect(url, '/user/index'), 'HTTP_ERROR', 302],
     [url => redirect(url, realm + '/login-actions/authenticate'), 'HTTP_ERROR', 302],
     [url => redirect(url, realm + '/account'), 'HTTP_ERROR', 302],
     [url => response(url, '<form><input id="pwdEncryptSalt"></form>', 200, 'text/html'), 'INVALID_RESPONSE'],
@@ -1431,7 +1529,7 @@ test('number requests reject invalid input, login pages and malformed receipts',
     await assert.rejects(invalid.schoolDevice.answerNumber(id, code), { code: 'INVALID_ATTENDANCE' });
   }
   assert.equal(invalid.calls.length, 0);
-  for (const [kind, code] of [['401', 'AUTH_REQUIRED'], ['redirect', 'AUTH_REQUIRED'], ['html', 'AUTH_REQUIRED'], ['json', 'INVALID_RESPONSE']]) {
+  for (const [kind, code] of [['401', 'AUTH_REQUIRED'], ['redirect', 'AUTH_REQUIRED'], ['html', 'INVALID_RESPONSE'], ['json', 'INVALID_RESPONSE']]) {
     const f = await boundFixture();
     f.handler = async url => kind === '401' ? response(url, {}, 401)
       : kind === 'redirect' ? redirect(url, casLogin)
@@ -1490,7 +1588,7 @@ test('QR PUT preserves opaque data and only confirmed receipts settle the activi
     assert.deepEqual(selectedEntry(f).learning.rollcalls, remaining);
     assert.equal(f.calls.filter(item => item.options.method === 'PUT').length, 1); assert.equal(f.logs.length, 0);
   }
-  for (const [kind, code] of [['401', 'AUTH_REQUIRED'], ['redirect', 'AUTH_REQUIRED'], ['html', 'AUTH_REQUIRED'], ['json', 'INVALID_RESPONSE']]) {
+  for (const [kind, code] of [['401', 'AUTH_REQUIRED'], ['redirect', 'AUTH_REQUIRED'], ['html', 'INVALID_RESPONSE'], ['json', 'INVALID_RESPONSE']]) {
     const f = await boundFixture();
     f.handler = async url => kind === '401' ? response(url, {}, 401)
       : kind === 'redirect' ? redirect(url, casLogin)
@@ -1499,18 +1597,16 @@ test('QR PUT preserves opaque data and only confirmed receipts settle the activi
     assert.equal(f.calls.length, 1); assert.equal(f.logs.length, 0);
   }
 });
-test('cancellation drains late login results; unreadable-cache cleanup survives reopen', async () => {
-  const f = fixture(), gate = deferred();
-  f.handler = async url => { if (url.endsWith('/token')) { await gate.promise; f.cookies.set('late', 'late-session'); return response(url, { access_token: 'late-token' }); } };
-  const login = f.learning.login();
-  await authorize(f);
-  f.schoolBrowser.cancel(); await tick();
-  assert.equal(f.calls[0].options.signal.aborted, true);
-  assert.deepEqual(f.cookieCalls, ['clearAllStores']);
-  gate.resolve(); assert.equal(await login, false);
+test('cancelling API authentication prevents late credentials and unreadable-cache cleanup survives reopen', async () => {
+  const f = apiFixture(), gate = deferred(), controller = new AbortController();
+  f.prepareGate = gate;
+  const login = assert.rejects(f.schoolDevice.openSession('lnt', credentials, controller.signal), { code: 'CANCELLED', system: 'lnt' });
+  await tick();
+  controller.abort();
+  gate.resolve();
+  await login;
   assert.equal(f.files.size, 0);
-  assert.equal(f.schoolBrowser.getSnapshot(), null);
-  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls.map(call => call.url), [lntRoot, formUrl]);
   for (const blockedFile of [null, cacheName]) {
     const broken = await boundFixture();
     broken.failClear = blockedFile === null;
@@ -3363,7 +3459,8 @@ test('exam read opens the official exam app entry and preserves read-only failur
   assert.equal(await f.learning.refreshExams(), false);
   assert.deepEqual(f.calls.map(call => call.url), [lntRoot + 'api/semesters', entry]);
   assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
-  assert.match(f.learning.getSnapshot().examMessage, /403/);
+  assert.match(f.learning.getSnapshot().examMessage, /教务.*学校服务异常/);
+  assert.ok(f.runtimeRecords.some(([op, result, , status]) => op === 'school-request' && result === 'failed' && status === 403));
 });
 
 test('exam entry follows the school app redirect without requiring an exam-app landing path', async () => {
@@ -3519,7 +3616,7 @@ test('API 仅依据 IDS 提交后的明确错误提示区分凭据、服务和�
   const f = apiFixture(), normal = f.handler;
   for (const [status, html, code] of [
     [200, '<span id="showErrorTip">用户名或密码错误</span>', 'INVALID_CREDENTIALS'],
-    [500, '<div id="showErrorTip">账号或密码不正确！</div>', 'INVALID_CREDENTIALS'],
+    [500, '<div id="showErrorTip">账号或密码不正确！</div>', 'HTTP_ERROR'],
     [200, formHtml, 'INVALID_RESPONSE'],
     [500, '{"error":"Internal Server Error"}', 'HTTP_ERROR'],
     [403, '<div id="showErrorTip">验证码错误</div>', 'HTTP_ERROR'],

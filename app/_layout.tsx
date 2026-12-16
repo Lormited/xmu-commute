@@ -7,7 +7,6 @@ import { useFonts } from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';
 import { LearningProvider, useLearning } from '@/learning-context';
 import { styleSheets } from '@/style-options';
-import { SchoolBrowserHost } from '@/school-browser-view';
 import { NotificationBridge } from '@/notification-bridge';
 import { VersionUpdateProvider } from '@/version-update-view';
 
@@ -34,6 +33,7 @@ function Navigation() {
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="attendance" options={{ ...contentSheetOptions, contentStyle: { backgroundColor: '#f9f2f8' } }} />
       <Stack.Screen name="version-update" options={contentSheetOptions} />
+      <Stack.Screen name="login" />
       <Stack.Screen name="accounts" options={contentSheetOptions} />
       {Object.keys(styleSheets).map(name => <Stack.Screen key={name} name={name} options={contentSheetOptions} />)}
       <Stack.Screen name="exam-reminder-settings" options={contentSheetOptions} />
@@ -43,7 +43,7 @@ function Navigation() {
 }
 function AppContent() {
   const { data } = useLearning();
-  return <VersionUpdateProvider automatic={data.ready ? data.autoCheckUpdates : undefined}><Navigation /><SchoolBrowserHost loginProgress={data.loginProgress} /><NotificationBridge /></VersionUpdateProvider>;
+  return <VersionUpdateProvider automatic={data.ready ? data.autoCheckUpdates : undefined}><Navigation /><NotificationBridge /></VersionUpdateProvider>;
 }
 export default function Layout() {
   const [fontsReady, fontError] = useFonts(Ionicons.font);

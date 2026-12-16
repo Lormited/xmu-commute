@@ -63,7 +63,7 @@ export type LearningSnapshot = LearningData & GlobalSettings & {
   exams: ExamCache | null; examRefreshing: boolean; examMessage: string | null;
   historyRefreshing: boolean; historyMessage: string | null;
   homeRefreshAt: Date | null;
-  authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; loginProgress: string | null; message: string | null; metadataRestoreFailed: boolean; reminderCleanupFailed: boolean;
+  authenticated: boolean; ready: boolean; refreshing: boolean; loggingIn: boolean; loginProgress: string | null; loginError: string | null; message: string | null; metadataRestoreFailed: boolean; reminderCleanupFailed: boolean;
 };
 type SchoolRead =
   | [action: 'todos' | 'rollcalls' | 'lntTerms' | 'jwTerms', params: undefined]
@@ -230,7 +230,10 @@ function failureLabel({ kind, error }: { kind: RefreshResource; error: unknown }
   const label = school + refreshFailureLabels[kind === 'exams' && source === 'lnt' ? 'term' : kind];
   if (code === 'INVALID_CREDENTIALS') return school + '保存的账号或密码已失效，请退出账号后新增账号';
   if (code === 'AUTH_REQUIRED') return school + '登录失效，请稍后重试';
-  return label + (code === 'NETWORK' ? '（网络连接失败）' : code === 'TIMEOUT' ? '（连接超时）' : '（学校服务异常）');
+  if (code === 'NETWORK') return label + '（网络连接失败）';
+  if (code === 'TIMEOUT') return label + '（连接超时）';
+  if ((code ?? (error instanceof Error ? error.message : undefined))?.startsWith('INVALID_')) return label + '（学校返回的数据异常）';
+  return label + '（学校服务异常）';
 }
 function authFailure(error: unknown) {
   const code = (error as SchoolFailure)?.code;
@@ -341,7 +344,7 @@ const reminderCleanupFailure = '账号提醒清理失败，请重试';
 const attendanceSaveFailure = '签到结果已收到，但本机保存失败，请刷新核对';
 
 export function createLearning(device: SchoolDevice, now = Date.now, pollingRollcalls = (_account: Account) => false, stopReminders = async (_accountId: number) => {}, settleReminderAccount = async (_accountId?: number | null) => {}) {
-  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, exams: null, examRefreshing: false, examMessage: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, message: null, metadataRestoreFailed: false, reminderCleanupFailed: false };
+  const empty = { account: null, todos: [], todosAt: null, term: null, courses: [], coursesAt: null, schedule: null, scheduleAt: null, exams: null, examRefreshing: false, examMessage: null, history: [], historyAt: null, historyRefreshing: false, historyMessage: null, homeRefreshAt: null, rollcalls: [], rollcallsAt: null, attendance: {}, pendingAttendance: {}, authenticated: false, ready: true, refreshing: false, loggingIn: false, loginProgress: null, loginError: null, message: null, metadataRestoreFailed: false, reminderCleanupFailed: false };
   let state: LearningSnapshot = { ...empty, ...defaultSettings(), accounts: [], ready: false };
   const listeners = new Set<() => void>();
   const publish = (patch: Partial<LearningSnapshot>) => {
@@ -535,7 +538,7 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     let diagnosticError: unknown;
     const includeSchedule = login || state.refreshSchedule;
     const progress = (loginProgress: string) => { if (login && current(version)) publish({ loginProgress }); };
-    publish({ loggingIn: login, refreshing: !login, message: null, ...(login ? { attendance: completed(), pendingAttendance: {}, examRefreshing: false, historyRefreshing: false, historyMessage: null } : { homeRefreshAt: refreshAt }) });
+    publish({ loggingIn: login, refreshing: !login, loginError: null, message: null, ...(login ? { attendance: completed(), pendingAttendance: {}, examRefreshing: false, historyRefreshing: false, historyMessage: null } : { homeRefreshAt: refreshAt }) });
     const previous = state;
     const active = { task: null! as Promise<boolean>, historySaved: false };
     let remindersClean = true;
@@ -734,8 +737,8 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
             return false;
           }
           const { code } = (error as SchoolFailure) ?? {};
-          publish({ message: code === 'INVALID_CREDENTIALS' ? '账号或密码错误，请重新输入'
-            : code === 'CANCELLED' ? '已取消学校登录' : failure });
+          publish(login && code === 'INVALID_CREDENTIALS' ? { loginError: '账号或密码错误，请重新输入' }
+            : { message: code === 'CANCELLED' ? '已取消学校登录' : failure });
         }
         return false;
       } finally {
