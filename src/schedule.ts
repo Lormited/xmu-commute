@@ -15,7 +15,7 @@ export function schoolWeekday(date: Date) {
 export type SchoolScheduleRow = { WID: string; BJDM: string; KCMC: string; JASMC: string; JSXM: string;
   XQ: number; KSJCDM: number; JSJCDM: number; KSSJ: string; JSSJ: string; ZCMC: string; JCFADM: string };
 type AcademicCalendar = { jwTermCode: string; name: string; currentWeek: number; weeks: number[]; weekAt: number };
-export type SchoolSchedule = AcademicCalendar & { rows: SchoolScheduleRow[]; qqGroups?: Record<string, { number: string }> };
+export type SchoolSchedule = AcademicCalendar & { rows: SchoolScheduleRow[]; qqGroups?: Record<string, string> };
 function number(value: unknown) {
   const parsed = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
   if (!Number.isSafeInteger(parsed) || (parsed as number) < 1) throw Error('INVALID_SCHEDULE');
@@ -49,16 +49,20 @@ function scheduleRows(value: unknown): SchoolScheduleRow[] {
 export function scheduleCacheFrom(value: unknown, scheduleAt: unknown): SchoolSchedule | null {
   if (value === null && scheduleAt === null) return null;
   if (!value || !Number.isFinite(scheduleAt)) throw Error('INVALID_CACHE');
-  const { jwTermCode, name, currentWeek, weeks, weekAt, rows, qqGroups } = value as SchoolSchedule;
+  const { jwTermCode, name, currentWeek, weeks, weekAt, rows, qqGroups } = value as Omit<SchoolSchedule, 'qqGroups'> & {
+    qqGroups?: Record<string, string | { number?: unknown }>;
+  };
   if (typeof jwTermCode !== 'string' || !/^\d{4}[123]$/.test(jwTermCode) || typeof name !== 'string'
     || !Number.isSafeInteger(currentWeek) || !Array.isArray(weeks) || !weeks.every(week => Number.isSafeInteger(week) && week > 0)
     || !weeks.includes(currentWeek) || !Number.isFinite(weekAt)) throw Error('INVALID_CACHE');
   const parsed = scheduleRows(rows);
   const classes = new Set(parsed.map(row => row.BJDM));
-  const groups = Object.entries(qqGroups ?? {}).filter(([code, group]) =>
-    classes.has(code) && typeof group?.number === 'string' && /^\d+$/.test(group.number));
+  const groups = Object.entries(qqGroups ?? {}).flatMap(([code, group]) => {
+    const text = typeof group === 'string' ? group : group?.number;
+    return classes.has(code) && typeof text === 'string' && text.trim() ? [[code, text] as const] : [];
+  });
   return { jwTermCode, name, currentWeek, weeks, weekAt, rows: parsed,
-    ...(groups.length ? { qqGroups: Object.fromEntries(groups.map(([code, { number }]) => [code, { number }])) } : {}) };
+    ...(groups.length ? { qqGroups: Object.fromEntries(groups) } : {}) };
 }
 function termsFrom(value: unknown): Pick<SchoolSchedule, 'jwTermCode' | 'name'>[] {
   const response = value as { code?: unknown; datas?: { kfdxnxqcx?: { rows?: unknown } } } | null;
@@ -100,7 +104,7 @@ export async function readSchedule(device: Pick<SchoolDevice, 'read'>, account: 
   const { jwTermCode, name, currentWeek, weeks, weekAt } = calendar;
   const rows = scheduleRowsFrom(await device.read('jwSchedule', { jwTermCode }, account));
   const classes = new Set(rows.map(row => row.BJDM).filter(code => code.trim()));
-  const groups = new Map<string, { number: string }>();
+  const groups = new Map<string, string>();
   for (const code of classes) {
     let response;
     try {
@@ -115,18 +119,14 @@ export async function readSchedule(device: Pick<SchoolDevice, 'read'>, account: 
       void logRuntime('jw-course-group', 'failed', Error('INVALID_RESPONSE'));
       continue;
     }
-    const numbers = response.data.map(row => {
-      const value = row?.BJQH;
-      if (value === null) return null;
-      return typeof value === 'string' ? /^QQ: (\d+)$/.exec(value.trim())?.[1] : undefined;
-    });
-    const number = numbers.length ? numbers[0] : null;
-    if (number === undefined || !numbers.every(value => value === number)) {
+    const values = response.data.map(row => row?.BJQH);
+    const contents = values.filter((value): value is string => typeof value === 'string' && !!value.trim());
+    if (!contents.length && values.some(value => value !== null && typeof value !== 'string')) {
       void logRuntime('jw-course-group', 'failed', { code: 'INVALID_GROUP_FIELD' });
       continue;
     }
-    if (number !== null) groups.set(code, { number });
-    void logRuntime('jw-course-group', 'success', { code: number === null ? 'GROUP_NOT_PROVIDED' : 'GROUP_FOUND' });
+    if (contents.length) groups.set(code, [...new Set(contents)].join('\n'));
+    void logRuntime('jw-course-group', 'success', { code: contents.length ? 'GROUP_FOUND' : 'GROUP_NOT_PROVIDED' });
   }
   void logRuntime('jw-timetable', 'success', rows.length ? undefined : { code: 'EMPTY_TIMETABLE' }, Date.now() - started);
   return { jwTermCode, name, currentWeek, weeks, weekAt, rows, ...(groups.size ? { qqGroups: Object.fromEntries(groups) } : {}) };
@@ -261,7 +261,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
   for (const { row, weeks, rooms, teachers } of groups.values()) {
     const id = courseId(row);
     const { color, tint } = byCourse.get(id) ?? courseColors[byCourse.size % courseColors.length];
-    const group = schedule?.qqGroups?.[row.BJDM]?.number;
+    const group = schedule?.qqGroups?.[row.BJDM];
     const course = { id, title: row.KCMC, teacher: [...teachers].join('、'), room: [...rooms].join('、'), color, tint,
       ...(typeof group === 'string' ? { qqGroup: group } : {}) };
     const session = { id: row.WID + ':' + sessions.length, courseId: id, ...lessonSlot(row),

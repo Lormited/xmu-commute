@@ -993,8 +993,8 @@ test('login saves the timetable and course group in one write', async () => {
   const snapshot = f.learning.getSnapshot();
   assert.deepEqual(snapshot.courses, [course]);
   assert.deepEqual(snapshot.exams, exams);
-  assert.equal(schoolScheduleView(snapshot).courseFor('3').qqGroup, '123456789');
-  assert.equal(JSON.parse(f.stored()).schedule.qqGroups['001-A'].number, '123456789');
+  assert.equal(schoolScheduleView(snapshot).courseFor('3').qqGroup, 'QQ: 123456789');
+  assert.equal(JSON.parse(f.stored()).schedule.qqGroups['001-A'], 'QQ: 123456789');
 
   f.calls.length = 0;
   assert.equal(await f.learning.refresh(), true);
@@ -1040,7 +1040,7 @@ for (const change of ['term', 'account']) {
       return read(action, params);
     };
     assert.equal(await f.learning.login(credentials), true);
-    assert.equal(schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, '123456789');
+    assert.equal(schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, 'QQ: 123456789');
     group = null;
     if (change === 'term') {
       termCode = '20262';
