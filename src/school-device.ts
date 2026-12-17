@@ -12,7 +12,7 @@ import { isPosition, wgs84ToGcj02 } from './location-attendance.ts';
 import { qrReceipt } from './qr.ts';
 import './runtime-logs';
 import { examTermCode, examsFrom, examCacheFrom, type ExamCache } from './exams.ts';
-import { logRuntime, trackRuntime } from './runtime-logger';
+import { logRuntime, trackRuntime, type RuntimeOperation } from './runtime-logger';
 
 const fail = (code: string, httpStatus?: number) => Object.assign(Error(code), { code, httpStatus });
 const validId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
@@ -95,8 +95,8 @@ function boundSession(version: number, account: Account) {
   assertLntAccount(account, active.account);
   return active;
 }
-type RequestOptions = { jar?: CookieJar; signal?: AbortSignal; read?: 'json' | 'binary' | 'navigation' };
-function request(url: string, version: number, init: RequestInit, { jar, signal, read }: RequestOptions = {}) {
+type RequestOptions = { jar?: CookieJar; signal?: AbortSignal; read?: 'json' | 'binary' | 'navigation'; logOperation?: RuntimeOperation };
+function request(url: string, version: number, init: RequestInit, { jar, signal, read, logOperation = 'school-request' }: RequestOptions = {}) {
   check(version, signal);
   const target = schoolHttpUrl(url);
   const controller = new AbortController();
@@ -122,14 +122,20 @@ function request(url: string, version: number, init: RequestInit, { jar, signal,
     const bytes = read === 'binary' && response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : undefined;
     const text = bytes ? '' : await response.text();
     check(version, controller.signal);
-    const actual = schoolHttpUrl(response.url);
+    let actual: URL;
+    try { actual = schoolHttpUrl(response.url); }
+    catch (error) {
+      if (read === 'navigation' && logOperation !== 'school-request') throw fail('UNTRUSTED_LANDING', httpStatus);
+      throw error;
+    }
     if (actual.href !== target.href && read !== 'navigation') throw fail('INVALID_RESPONSE');
     return { url: actual.href, text, bytes, contentType: response.headers.get('content-type') ?? '', httpStatus: response.status,
       location: response.headers.get('location'), headers: response._rawHeaders } satisfies SchoolResponse;
   })();
   const task = (interrupted ? Promise.race([transport, interrupted]) : transport).catch(error => {
     check(version, signal);
-    if ((error as { code?: string } | null)?.code === 'INVALID_RESPONSE') throw error;
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'INVALID_RESPONSE' || code === 'UNTRUSTED_LANDING') throw error;
     throw fail(controller.signal.aborted ? 'TIMEOUT' : 'NETWORK', httpStatus);
   }).finally(() => {
     clearTimeout(timer);
@@ -140,8 +146,8 @@ function request(url: string, version: number, init: RequestInit, { jar, signal,
   if (init.method === 'PUT') writes.add(task);
   const finished = () => { requests.delete(controller); writes.delete(task); };
   void task.then(finished, finished);
-  void task.then(response => logRuntime('school-request', response.httpStatus < 400 ? 'success' : 'failed', { httpStatus: response.httpStatus }, Date.now() - started),
-    error => logRuntime('school-request', error?.code === 'CANCELLED' ? 'cancelled' : 'failed', error, Date.now() - started));
+  void task.then(response => logRuntime(logOperation, response.httpStatus < 400 ? 'success' : 'failed', { httpStatus: response.httpStatus }, Date.now() - started),
+    error => logRuntime(logOperation, error?.code === 'CANCELLED' ? 'cancelled' : 'failed', error, Date.now() - started));
   return task;
 }
 function sessionExpired(response: SchoolResponse) {
@@ -206,8 +212,12 @@ function recover(system: System, session: BoundSession, version: number, url: st
   const drain = (async () => {
     if (system === 'lnt' && writes.size) await Promise.allSettled(writes);
     check(version, signal);
-    const previous = system === 'lnt' ? schoolJarFrom(session.lnt!.serializeSync()) : undefined;
-    if (previous && expired) setSchoolCookies(previous, url, expired.headers);
+    const saved = session[system]!.serializeSync()!;
+    const path = exam ? '/jwapp/' : '/gsapp/';
+    const previous = schoolJarFrom(system === 'jw' ? {
+      cookies: saved.cookies.filter(cookie => cookie.path !== path || !jwSessionCookies.some(key => cookie.key === key)),
+    } : saved);
+    if (system === 'lnt' && expired) setSchoolCookies(previous, url, expired.headers);
     const { jar: renewed } = await openSession(system, () => recovery.foregroundWaiters > 0 && !session.staged ? session.credentials : undefined, signal, previous, exam);
     let jar = renewed;
     if (system === 'jw') {
@@ -236,7 +246,7 @@ function recover(system: System, session: BoundSession, version: number, url: st
   recovering.set(system, recovery);
   return recovery;
 }
-async function waitForRecovery(recovery: Recovery, version: number, signal?: AbortSignal, foreground = !signal) {
+async function waitForRecovery(recovery: Recovery, version: number, signal?: AbortSignal, foreground = !signal, exam = false) {
   check(version, signal);
   if (recovery.abandoned) {
     await recovery.drain.catch(() => {});
@@ -254,6 +264,10 @@ async function waitForRecovery(recovery: Recovery, version: number, signal?: Abo
     })]);
     check(version, signal);
     return true;
+  } catch (error) {
+    check(version, signal);
+    if (!exam && (error as { code?: string })?.code === 'EXAM_ACCESS_DENIED') return false;
+    throw error;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
     if (foreground) recovery.foregroundWaiters--;
@@ -272,27 +286,36 @@ function cancelRecoveries() {
   return drains;
 }
 const examOrigin = 'https://jw.xmu.edu.cn';
-// appShow warms the /jwapp/ session through the grades page. Exam data comes from the POST.
-const examEntry = examOrigin + '/appShow?appId=4768574631264620';
-const examLanding = '/jwapp/sys/cjcx/*default/index.do';
-const examQuery = examOrigin + '/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
+const examEntry = examOrigin + '/appShow?appId=4768687067472349';
+const examRoot = '/jwapp/sys/studentWdksapApp';
+const examLanding = examRoot + '/*default/index.do';
+const examQuery = examOrigin + examRoot + '/modules/wdksap/cxxsksap.do';
 const timetableRoot = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/wdkcb/';
 const classQuery = timetableRoot + 'acquireJxbxx.do';
-function hasExamSession(jar: CookieJar) {
-  return jar.getCookiesSync(examQuery).some(cookie => cookie.key === 'GS_SESSIONID' && cookie.path === '/jwapp/' && cookie.value);
+const jwSessionCookies = ['GS_SESSIONID', '_WEU'];
+function hasJwSession(jar: CookieJar, url: string, path: string) {
+  const cookies = jar.getCookiesSync(url).filter(cookie => cookie.path === path && cookie.value);
+  return jwSessionCookies.every(key => cookies.some(cookie => cookie.key === key));
 }
-type QueryContext = { version: number; account: Account; signal?: AbortSignal; binary?: boolean; operation: SchoolReadOperation };
+const jwReadLogOperations: Partial<Record<Parameters<SchoolDevice['read']>[0], RuntimeOperation>> = {
+  jwTerms: 'jw-terms-request', jwWeek: 'jw-week-request', jwSchedule: 'jw-timetable-request', jwClass: 'jw-class-request',
+};
+type QueryContext = {
+  version: number; account: Account; signal?: AbortSignal; binary?: boolean;
+  operation: SchoolReadOperation; logOperation?: RuntimeOperation;
+};
 async function query(url: string, context: QueryContext, init: RequestInit = { headers: { Accept: context.binary ? '*/*' : 'application/json' } }, replayed = false): Promise<unknown> {
-  const { version, account, binary, operation } = context;
+  const { version, account, binary, operation, logOperation } = context;
   const signal = context.signal ?? operation.signal;
   const foreground = !context.signal;
   check(version, signal);
   const session = boundSession(version, account);
   const system = new URL(url).origin === lntOrigin ? 'lnt' : 'jw';
+  const exam = url === examQuery;
   const canRenew = url !== classQuery;
   // 同时发出的请求即使稍后才收到 401，也共享这一轮续登的失败结果。
   let observed = recovering.get(system);
-  if (canRenew && observed && !observed.settled && await waitForRecovery(observed, version, signal, foreground)) operation.renewed = true;
+  if (canRenew && observed && !observed.settled && await waitForRecovery(observed, version, signal, foreground, exam)) operation.renewed = true;
   const jar = session[system];
   if (!jar) throw fail('SESSION_MISSING');
   let entryChanged = false;
@@ -300,11 +323,11 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
   let authStatus: number | undefined;
   try {
     // A shared timetable recovery may have left the expired exam session in place.
-    if (url === examQuery && !(replayed && observed?.examWarmed)) {
+    if (exam && !(replayed && observed?.examWarmed)) {
       entryChanged = (await openSession('jw', undefined, signal, jar, true)).changed;
     }
     if (session[system] === jar) {
-      response = await request(url, version, init, { jar, signal, read: binary ? 'binary' : 'json' });
+      response = await request(url, version, init, { jar, signal, read: binary ? 'binary' : 'json', logOperation });
     }
   } catch (error) {
     const failure = error as { code?: string; httpStatus?: number };
@@ -325,13 +348,15 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
         operation.renewed = true;
         recovery = recover(system, session, version, url, response);
       }
-      if (await waitForRecovery(recovery, version, signal, foreground)) break;
+      if (await waitForRecovery(recovery, version, signal, foreground, exam)) break;
       observed = recovery;
     }
     operation.renewed = true;
     return query(url, context, init, true);
   }
-  if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
+  if (response.httpStatus !== 200) {
+    throw fail(exam && response.httpStatus === 403 ? 'EXAM_ACCESS_DENIED' : 'HTTP_ERROR', response.httpStatus);
+  }
   if (binary && (!response.bytes || response.contentType.includes('json') || response.contentType.includes('html'))) throw fail('INVALID_RESPONSE');
   const data = binary ? response.bytes : jsonResponse(response);
   const latest = recovering.get(system);
@@ -344,7 +369,7 @@ async function query(url: string, context: QueryContext, init: RequestInit = { h
 async function read(...[action, params, account, signal, operation = {}]: Parameters<SchoolDevice['read']>): Promise<unknown> {
   const version = generation;
   check(version, signal);
-  const context = { version, account, signal, operation };
+  const context = { version, account, signal, operation, logOperation: jwReadLogOperations[action] };
   if (action === 'homework') {
     if (!validId(params?.activityId) || !account) throw fail('INVALID_RESPONSE');
     return query(`${lntOrigin}/api/activities/${params.activityId}`, context);
@@ -396,7 +421,7 @@ async function read(...[action, params, account, signal, operation = {}]: Parame
       form = { BJDM: params.classCode };
     }
     return query(url, context, {
-      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(),
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(),
     });
   }
   return query(endpoints[action], context);
@@ -543,66 +568,95 @@ async function openSession(system: System, getCredentials?: () => Credentials | 
   const headers = { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36' };
   const lnt = system === 'lnt';
   const hosts = lnt ? renewalHosts : academicHosts;
+  const entryOperation = lnt ? undefined : exam ? 'jw-exam-entry' : 'jw-timetable-entry';
+  const logOperation = lnt ? 'school-request' : exam ? 'jw-exam-entry-request' : 'jw-timetable-entry-request';
+  let blockedLink: { code: string; httpStatus: number } | undefined;
+  const rejectLink = (code: string, httpStatus: number): never => {
+    blockedLink = { code, httpStatus };
+    throw fail('UNTRUSTED_LINK');
+  };
   const trusted = (page: URL) => hosts.has(page.hostname)
     && (!exam || page.origin === examOrigin || page.origin + page.pathname === CAS_LOGIN);
   let url = lnt ? LNT_HOME : exam ? examEntry : JW_APP;
   let init: RequestInit = { headers };
   let submitted = false;
   let changed = false;
-  for (let hop = 0; hop < 15; hop++) {
-    const response = await request(url, version, init, { jar, signal, read: 'navigation' });
-    const page = schoolHttpUrl(response.url);
-    if (!trusted(page)) throw fail('UNTRUSTED_LINK');
-    if (submitted && page.href === url && page.origin + page.pathname === CAS_LOGIN && !redirects.has(response.httpStatus)
-      && response.contentType.split(';', 1)[0].trim().toLowerCase() === 'text/html') {
-      const officialMessage = schoolLoginError(response.text);
-      if (officialMessage || response.httpStatus === 200 || response.httpStatus === 401) {
-        throw Object.assign(fail('AUTH_FAILED', response.httpStatus), { officialMessage });
+  const started = Date.now();
+  try {
+    for (let hop = 0; hop < 15; hop++) {
+      const response = await request(url, version, init, { jar, signal, read: 'navigation', logOperation });
+      const page = schoolHttpUrl(response.url);
+      if (!trusted(page)) rejectLink('UNTRUSTED_LANDING', response.httpStatus);
+      if (submitted && page.href === url && page.origin + page.pathname === CAS_LOGIN && !redirects.has(response.httpStatus)
+        && response.contentType.split(';', 1)[0].trim().toLowerCase() === 'text/html') {
+        const officialMessage = schoolLoginError(response.text);
+        if (officialMessage || response.httpStatus === 200 || response.httpStatus === 401) {
+          throw Object.assign(fail('AUTH_FAILED', response.httpStatus), { officialMessage });
+        }
       }
+      if (exam && response.httpStatus === 401) throw fail('AUTH_REQUIRED', 401);
+      if (exam && page.origin === examOrigin && response.httpStatus === 403) throw fail('EXAM_ACCESS_DENIED', 403);
+      changed = setSchoolCookies(jar, page.href, response.headers) || changed;
+      if (redirects.has(response.httpStatus)) {
+        if (!response.location) throw fail('INVALID_RESPONSE');
+        let target: URL;
+        try { target = new URL(response.location, page); }
+        catch { return rejectLink('UNTRUSTED_REDIRECT_URL', response.httpStatus); }
+        // The exam launcher can report denial via a first-party 403 page, including over HTTP.
+        if (exam && page.origin === examOrigin && (target.origin === examOrigin || target.origin === 'http://jw.xmu.edu.cn')
+          && !target.username && !target.password && target.pathname === '/resources/html/403.html') {
+          throw fail('EXAM_ACCESS_DENIED', response.httpStatus);
+        }
+        let next: URL;
+        try { next = schoolHttpUrl(target.href); }
+        catch { return rejectLink('UNTRUSTED_REDIRECT_URL', response.httpStatus); }
+        if (!trusted(next)) rejectLink('UNTRUSTED_REDIRECT_TARGET', response.httpStatus);
+        url = next.href;
+        init = { headers };
+        continue;
+      }
+      if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
+      const landed = lnt ? page.origin === lntOrigin && page.pathname === '/user/index'
+        : page.origin === examOrigin && page.pathname === (exam ? examLanding : '/gsapp/sys/wdkbapp/*default/index.do');
+      if ((submitted || previous) && landed && (lnt
+        ? jar.getCookiesSync(endpoints.profile).some(cookie => cookie.key === 'session' && cookie.value)
+        : response.contentType.includes('html') && hasJwSession(jar, page.href, exam ? '/jwapp/' : '/gsapp/'))) {
+        if (entryOperation) void logRuntime(entryOperation, 'success', undefined, Date.now() - started);
+        return { jar, changed };
+      }
+      if (submitted && page.origin + page.pathname === CAS_LOGIN) throw fail('AUTH_FAILED', response.httpStatus);
+      if (submitted || page.origin + page.pathname !== CAS_LOGIN) throw fail('INVALID_RESPONSE');
+      const credentials = getCredentials?.();
+      if (!exam && !credentials) throw fail('AUTH_REQUIRED', response.httpStatus);
+      const services = page.searchParams.getAll('service');
+      if (services.length !== 1) rejectLink('UNTRUSTED_SERVICE', response.httpStatus);
+      let service: URL;
+      try { service = schoolHttpUrl(services[0]); }
+      catch { return rejectLink('UNTRUSTED_SERVICE', response.httpStatus); }
+      const serviceTarget = service.origin + service.pathname;
+      const target = lnt ? 'https://c-identity.xmu.edu.cn/auth/realms/xmu/broker/cas-client/endpoint' : JW_LOGIN;
+      if (serviceTarget !== target && !(exam && serviceTarget === examOrigin + examLanding)) {
+        rejectLink('UNTRUSTED_SERVICE', response.httpStatus);
+      }
+      if (!credentials) throw fail('AUTH_REQUIRED', response.httpStatus);
+      const { fields, salt } = extractSchoolLoginForm(response.text);
+      const bytes = await Crypto.getRandomBytesAsync(80);
+      const password = encryptSchoolPassword(credentials.password, salt, bytes);
+      url = page.href;
+      init = {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Origin: page.origin, Referer: url },
+        body: new URLSearchParams({ ...fields, username: credentials.username, password, cllt: 'userNameLogin', _eventId: 'submit' }).toString(),
+      };
+      submitted = true;
     }
-    if (exam && response.httpStatus === 401) throw fail('AUTH_REQUIRED', 401);
-    changed = setSchoolCookies(jar, page.href, response.headers) || changed;
-    if (redirects.has(response.httpStatus)) {
-      if (!response.location) throw fail('INVALID_RESPONSE');
-      let next: URL;
-      try { next = schoolHttpUrl(new URL(response.location, page).href); }
-      catch { throw fail('UNTRUSTED_LINK'); }
-      if (!trusted(next)) throw fail('UNTRUSTED_LINK');
-      url = next.href;
-      init = { headers };
-      continue;
-    }
-    if (response.httpStatus !== 200) throw fail('HTTP_ERROR', response.httpStatus);
-    const landed = lnt ? page.origin === lntOrigin && page.pathname === '/user/index'
-      : page.origin === examOrigin && page.pathname === (exam ? examLanding : '/gsapp/sys/wdkbapp/*default/index.do');
-    if ((submitted || previous) && landed && (exam
-      ? response.contentType.includes('html') && hasExamSession(jar)
-      : jar.getCookiesSync(lnt ? endpoints.profile : endpoints.jwTerms)
-        .some(cookie => cookie.key === (lnt ? 'session' : 'GS_SESSIONID') && cookie.value))) return { jar, changed };
-    if (submitted && page.origin + page.pathname === CAS_LOGIN) throw fail('AUTH_FAILED', response.httpStatus);
-    if (submitted || page.origin + page.pathname !== CAS_LOGIN) throw fail('INVALID_RESPONSE');
-    const credentials = getCredentials?.();
-    if (!exam && !credentials) throw fail('AUTH_REQUIRED', response.httpStatus);
-    const services = page.searchParams.getAll('service');
-    if (services.length !== 1) throw fail('UNTRUSTED_LINK');
-    const service = schoolHttpUrl(services[0]);
-    const serviceTarget = service.origin + service.pathname;
-    const target = lnt ? 'https://c-identity.xmu.edu.cn/auth/realms/xmu/broker/cas-client/endpoint' : JW_LOGIN;
-    if (serviceTarget !== target && !(exam && !credentials && serviceTarget === examOrigin + examLanding)) {
-      throw fail('UNTRUSTED_LINK');
-    }
-    if (!credentials) throw fail('AUTH_REQUIRED', response.httpStatus);
-    const { fields, salt } = extractSchoolLoginForm(response.text);
-    const bytes = await Crypto.getRandomBytesAsync(80);
-    const password = encryptSchoolPassword(credentials.password, salt, bytes);
-    url = page.href;
-    init = {
-      method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Origin: page.origin, Referer: url },
-      body: new URLSearchParams({ ...fields, username: credentials.username, password, cllt: 'userNameLogin', _eventId: 'submit' }).toString(),
-    };
-    submitted = true;
+    throw fail('INVALID_RESPONSE');
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (entryOperation) void logRuntime(entryOperation, code === 'CANCELLED' ? 'cancelled' : 'failed',
+      blockedLink ?? error, Date.now() - started);
+    if (code === 'UNTRUSTED_LANDING') throw fail('UNTRUSTED_LINK');
+    throw error;
   }
-  throw fail('INVALID_RESPONSE');
 }
 
 async function bindSessions(credentials: Credentials, { lnt, jw }: SchoolSessions, retainSession?: System) {
@@ -638,16 +692,19 @@ export const schoolDevice: SchoolDevice = {
     return restoreCache(await readCache(), version);
   },
   async readExams(account, jwTermCode, operation = {}) {
+    const started = Date.now();
     const version = generation;
     try {
       if (!boundSession(version, account).jw) throw fail('SESSION_MISSING');
       const term = examTermCode(jwTermCode);
       check(version);
-      const result = await query(examQuery, { version, account, operation }, {
+      const result = await query(examQuery, { version, account, operation, logOperation: 'jw-exam-request' }, {
         method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ XNXQDM: term }).toString(),
       });
-      return { term, rows: examsFrom(result, term, account.studentNumber) };
+      const rows = examsFrom(result, term, account.studentNumber);
+      void logRuntime('jw-exams', 'success', rows.length ? undefined : { code: 'EMPTY_EXAMS' }, Date.now() - started);
+      return { term, rows };
     } catch (error) { throw systemError('jw', error); }
   },
   async saveExams(account, exams) {

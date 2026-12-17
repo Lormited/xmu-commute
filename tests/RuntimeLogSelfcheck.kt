@@ -40,6 +40,16 @@ fun main() {
     check("\"operation\":\"school-request\",\"result\":\"failed\",\"durationMs\":123,\"httpStatus\":403,\"code\":\"HTTP_ERROR\"" in requestLogs)
     check("\"operation\":\"school-request\",\"result\":\"cancelled\",\"code\":\"CANCELLED\"" in requestLogs)
 
+    RuntimeLog.append(directory, "jw-exam-entry", "failed", 31, 302, "UNTRUSTED_REDIRECT_URL")
+    RuntimeLog.append(directory, "jw-timetable", "success")
+    RuntimeLog.append(directory, "jw-course-group", "success", code = "GROUP_NOT_PROVIDED")
+    RuntimeLog.append(directory, "jw-course-group", "failed", code = "private-group-value")
+    val schoolLogs = RuntimeLog.read(directory)
+    check("\"operation\":\"jw-exam-entry\",\"result\":\"failed\",\"durationMs\":31,\"httpStatus\":302,\"code\":\"UNTRUSTED_REDIRECT_URL\"" in schoolLogs)
+    check("\"operation\":\"jw-timetable\",\"result\":\"success\"" in schoolLogs)
+    check("\"operation\":\"jw-course-group\",\"result\":\"success\",\"code\":\"GROUP_NOT_PROVIDED\"" in schoolLogs)
+    check("private-group-value" !in schoolLogs)
+
     RuntimeLog.append(directory, "school-request", "success", 1, 200)
     val currentLine = RuntimeLog.read(directory).trimEnd().lineSequence().last() + "\n"
     val saved = File(directory, "runtime-logs.txt")

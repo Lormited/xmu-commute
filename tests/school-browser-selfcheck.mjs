@@ -37,9 +37,11 @@ const cacheName = 'school-learning.json';
 const envelope = f => JSON.parse(f.files.get(cacheName) ?? 'null');
 const selectedEntry = f => envelope(f)?.accounts.find(entry => entry.account.lntId === envelope(f).selectedId);
 const savedSession = f => selectedEntry(f)?.session;
-const examEntry = 'https://jw.xmu.edu.cn/appShow?appId=4768574631264620';
-const examLanding = 'https://jw.xmu.edu.cn/jwapp/sys/cjcx/*default/index.do';
+const examEntry = 'https://jw.xmu.edu.cn/appShow?appId=4768687067472349';
+const examLanding = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/*default/index.do';
 const examUrl = 'https://jw.xmu.edu.cn/jwapp/sys/studentWdksapApp/modules/wdksap/cxxsksap.do';
+const examCookies = (session = 'fixture-exam', weu = 'fixture') =>
+  [['Set-Cookie', `GS_SESSIONID=${session}; Path=/jwapp/`], ['Set-Cookie', `_WEU=${weu}; Path=/jwapp/`]];
 const jwLogin = 'https://jw.xmu.edu.cn/login';
 const lntRoot = 'https://lnt.xmu.edu.cn/';
 const rollcallsUrl = lntRoot + 'api/radar/rollcalls?api_version=1.1.0';
@@ -711,13 +713,40 @@ test('教务课表并发失效只重新登录教务一次，重放一次并保�
   await reopened.schoolDevice.load();
   await reopened.schoolDevice.read('jwTerms', undefined, recoveryAccount);
   await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
-  assert.equal(requestCookie(reopened.calls[0]), 'GS_SESSIONID=fixture-jw');
+  assert.equal(requestCookie(reopened.calls[0]), 'GS_SESSIONID=fixture-jw; _WEU=fixture-timetable; JSESSIONID=cached-jw');
   assert.match(requestCookie(reopened.calls[1]), /session=fresh/);
+});
+
+test('教务课表会话失效后用已有 CASTGC 恢复并重放一次', async () => {
+  const f = apiFixture();
+  await loginFixture(f);
+  f.calls.length = 0;
+  const termsUrl = 'https://jw.xmu.edu.cn/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do';
+  let restored = false;
+  f.handler = (url, options) => {
+    if (url === termsUrl) return restored ? response(url, academicTerms) : redirect(url, jwFormUrl);
+    if (url === JW_APP) return redirect(url, jwFormUrl);
+    if (url === jwFormUrl) {
+      assert.equal(options.method ?? 'GET', 'GET');
+      assert.match(new Headers(options.headers).get('cookie'), /CASTGC=fixture-jw/);
+      return redirect(url, academicPage);
+    }
+    if (url === academicPage) {
+      restored = true;
+      return response(url, '<html>课表</html>', 200, 'text/html', [
+        ['Set-Cookie', 'GS_SESSIONID=fresh-jw; Path=/gsapp/'], ['Set-Cookie', '_WEU=fresh-jw; Path=/gsapp/'],
+      ]);
+    }
+  };
+  assert.deepEqual(await f.schoolDevice.read('jwTerms', undefined, recoveryAccount), academicTerms);
+  assert.deepEqual(f.calls.map(call => call.url), [termsUrl, JW_APP, jwFormUrl, academicPage, termsUrl]);
+  assert.match(requestCookie(f.calls.at(-1)), /GS_SESSIONID=fresh-jw; _WEU=fresh-jw/);
 });
 
 test('考试续登后重新进入考试应用，重放沿用考试 Cookie 而不带课表 Cookie', async () => {
   const examCas = casLogin + '?service=' + encodeURIComponent(examLanding);
-  for (const expired of ['entry', 'entry-form', 'query', 'cas', 'again']) {
+  for (const expired of ['entry', 'entry-form', 'entry-exam-form', 'query', 'cas', 'again']) {
+    const directExamForm = expired === 'entry-exam-form';
     const f = apiFixture();
     await loginFixture(f);
     f.handler = url => response(url, academicTerms, 200, 'application/json',
@@ -729,20 +758,22 @@ test('考试续登后重新进入考试应用，重放沿用考试 Cookie 而不
       if (url === examEntry) {
         if (++visits === 1) {
           if (expired === 'entry') return response(url, {}, 401);
-          if (expired === 'entry-form') return redirect(url, examCas);
+          if (expired.startsWith('entry-')) return redirect(url, examCas);
           return redirect(url, examLanding);
         }
-        return redirect(url, jwLogin);
+        return directExamForm ? redirect(url, examCas) : redirect(url, jwLogin);
       }
       if (url === jwLogin) return redirect(url, jwFormUrl, [['Set-Cookie', 'JSESSIONID=renewed-jw; Path=/']]);
       if (url === jwFormUrl && options.method === 'POST') return redirect(url, examCas,
         [['Set-Cookie', 'CASTGC=renewed-ids; Path=/authserver']]);
-      if (url === examCas && options.method !== 'POST') return visits === 1
-        ? response(url, formHtml, 200, 'text/html')
-        : redirect(url, examLanding);
-      if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html', visits === 1
-        ? [['Set-Cookie', 'GS_SESSIONID=old-exam; Path=/jwapp/']]
-        : [['Set-Cookie', 'GS_SESSIONID=renewed-exam; Path=/jwapp/'], ['Set-Cookie', '_WEU=renewed; Path=/jwapp/']]);
+      if (url === examCas) {
+        if (options.method === 'POST') return redirect(url, examLanding,
+          [['Set-Cookie', 'CASTGC=renewed-ids; Path=/authserver']]);
+        if (visits === 1 || directExamForm) return response(url, formHtml, 200, 'text/html');
+        return redirect(url, examLanding);
+      }
+      if (url === examLanding) return response(url, '<html>考试安排</html>', 200, 'text/html',
+        visits === 1 ? examCookies('old-exam') : examCookies('renewed-exam', 'renewed'));
       if (url === examUrl) {
         attempts++;
         if (visits === 2) {
@@ -763,16 +794,18 @@ test('考试续登后重新进入考试应用，重放沿用考试 Cookie 而不
     assert.equal(attempts, expired.startsWith('entry') ? 1 : 2);
     assert.equal(visits, 2);
     assert.deepEqual(f.calls.map(call => call.url), [
-      examEntry, ...(expired === 'entry' ? [] : expired === 'entry-form' ? [examCas] : [examLanding, examUrl]),
-      examEntry, jwLogin, jwFormUrl, jwFormUrl, examCas, examLanding, examUrl,
+      examEntry, ...(expired === 'entry' ? [] : expired.startsWith('entry-') ? [examCas] : [examLanding, examUrl]),
+      examEntry, ...(directExamForm ? [examCas, examCas] : [jwLogin, jwFormUrl, jwFormUrl, examCas]), examLanding, examUrl,
     ]);
-    assert.equal(requestCookie(f.calls.at(-1)), 'GS_SESSIONID=renewed-exam; _WEU=renewed; JSESSIONID=renewed-jw');
-    assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [jwFormUrl]);
+    assert.equal(requestCookie(f.calls.at(-1)), `GS_SESSIONID=renewed-exam; _WEU=renewed${directExamForm ? '' : '; JSESSIONID=renewed-jw'}`);
+    assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url),
+      [directExamForm ? examCas : jwFormUrl]);
     assert.ok(f.calls.every(call => !call.url.startsWith(lntRoot)));
     const reopened = fixture(f.files);
     await reopened.schoolDevice.load();
     await reopened.schoolDevice.read('jwTerms', undefined, recoveryAccount);
-    assert.equal(requestCookie(reopened.calls[0]), 'GS_SESSIONID=fixture-jw; scope=fixture-jw-root; JSESSIONID=renewed-jw');
+    assert.equal(requestCookie(reopened.calls[0]),
+      `GS_SESSIONID=fixture-jw; _WEU=fixture-timetable; scope=fixture-jw-root${directExamForm ? '' : '; JSESSIONID=renewed-jw'}`);
   }
 });
 
@@ -788,8 +821,7 @@ test('共享周历续登已用掉考试和课表的同一轮续登额度', async
       return response(url, {}, 401);
     }
     if (url === examEntry) return redirect(url, examLanding);
-    if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html',
-      [['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/']]);
+    if (url === examLanding) return response(url, '<html>考试安排</html>', 200, 'text/html', examCookies());
     if (url === examUrl || url.endsWith('/queryXspkjg.do')) return response(url, {}, 401);
     return apiResponse(url, options);
   };
@@ -806,6 +838,30 @@ test('共享周历续登已用掉考试和课表的同一轮续登额度', async
   assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [jwFormUrl]);
   assert.equal(f.learning.getSnapshot().examMessage, '教务登录失效，请稍后重试');
   assert.equal(f.learning.getSnapshot().message, '教务登录失效，请稍后重试');
+});
+
+test('a denied exam renewal does not block a concurrent timetable request', async () => {
+  const f = await boundFixture();
+  const renewalStarted = deferred(), finishRenewal = deferred();
+  let visits = 0;
+  f.handler = async (url, options) => {
+    if (url === examEntry) {
+      if (++visits === 1) return redirect(url, examLanding);
+      renewalStarted.resolve();
+      await finishRenewal.promise;
+      return response(url, '<html>拒绝</html>', 403, 'text/html');
+    }
+    if (url === examLanding) return response(url, '<html>考试安排</html>', 200, 'text/html', examCookies());
+    if (url === examUrl) return response(url, {}, 401);
+    return apiResponse(url, options);
+  };
+  const exam = assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { code: 'EXAM_ACCESS_DENIED' });
+  await Promise.race([renewalStarted.promise, exam.then(() => assert.fail('未进入考试续登'))]);
+  const timetable = f.schoolDevice.read('jwTerms', undefined, recoveryAccount);
+  finishRenewal.resolve();
+  await exam;
+  assert.deepEqual(await timetable, academicTerms);
+  assert.equal(f.calls.filter(call => call.url.includes('kfdxnxqcx')).length, 1);
 });
 
 test('考试与课表并发失效，课表续登完成后考试先预热再重放', async () => {
@@ -828,8 +884,8 @@ test('考试与课表并发失效，课表续登完成后考试先预热再重�
         examPaused.resolve();
         await resumeExam.promise;
       }
-      if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html',
-        [['Set-Cookie', `GS_SESSIONID=${visits === 1 ? 'old-exam' : 'fresh-exam'}; Path=/jwapp/`]]);
+      if (url === examLanding) return response(url, '<html>考试安排</html>', 200, 'text/html',
+        examCookies(visits === 1 ? 'old-exam' : 'fresh-exam'));
       if (url === examUrl) {
         if (visits === 1) return response(url, {}, 401);
         return response(url, { code: '0', datas: { cxxsksap: { rows: [], totalSize: 0 } } });
@@ -856,8 +912,8 @@ test('考试与课表并发失效，课表续登完成后考试先预热再重�
     assert.equal(scheduleAttempts, 2);
     assert.equal(visits, 2);
     assert.deepEqual(f.calls.filter(call => call.url === examUrl).map(requestCookie), [
-      ...(pausedUrl === examUrl ? ['GS_SESSIONID=old-exam; JSESSIONID=cached-jw'] : []),
-      'GS_SESSIONID=fresh-exam',
+      ...(pausedUrl === examUrl ? ['GS_SESSIONID=old-exam; _WEU=fixture; JSESSIONID=cached-jw'] : []),
+      'GS_SESSIONID=fresh-exam; _WEU=fixture; JSESSIONID=cached-jw',
     ]);
     assert.deepEqual(f.calls.filter(call => call.url.startsWith(casLogin) && call.options.method === 'POST').map(call => call.url), [jwFormUrl]);
   }
@@ -969,7 +1025,7 @@ test('首次读取中续登只更新内存，最终连同学习数据一次保�
   await reopened.schoolDevice.load();
   await reopened.schoolDevice.read('todos', undefined, recoveryAccount);
   await reopened.schoolDevice.read('jwTerms', undefined, recoveryAccount);
-  assert.deepEqual(reopened.calls.map(requestCookie), ['session=renewed', 'GS_SESSIONID=fixture-jw']);
+  assert.deepEqual(reopened.calls.map(requestCookie), ['session=renewed', 'GS_SESSIONID=fixture-jw; _WEU=fixture-timetable']);
 });
 
 test('课程分页共用一次续登额度，后页再次失效时结束本次读取', async () => {
@@ -2688,9 +2744,8 @@ test('timetable requests require the bound account and send only the term', asyn
 test('timetable refresh stores each teaching class group once and restores the association', async () => {
   const f = await boundFixture(learningFixture({ refreshSchedule: true }));
   await f.learning.restore();
-  let now = Date.parse('2026-11-16T07:30:00+08:00');
   let groupPublished = false, unavailable = false;
-  f.learningNow = () => now;
+  f.learningNow = () => Date.parse('2026-11-16T07:30:00+08:00');
   const path = '/gsapp/sys/wdkbapp/wdkcb/acquireJxbxx.do';
   const row = { WID: 'class-row', BJDM: course.course_code, KCMC: '测试课程', XQ: 1,
     KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
@@ -2698,10 +2753,10 @@ test('timetable refresh stores each teaching class group once and restores the a
     if (url.endsWith('/queryXspkjg.do')) return response(url, { success: true, pkjgList: [
       { ...row, WID: 'empty-class', BJDM: 'empty-class' },
       { ...row, WID: 'failed-class', BJDM: 'failed-class' },
+      { ...row, WID: 'missing-field', BJDM: 'missing-field' },
       row, { ...row, WID: 'second-row', XQ: 2 },
       { ...row, WID: 'other-row', BJDM: 'other-class', KBBZ: 'QQ: 987654321' },
       { ...row, WID: 'unrecognized-format', BJDM: 'unrecognized-format' },
-      { ...row, WID: 'missing-field', BJDM: 'missing-field' },
     ] });
     if (url.endsWith(path)) {
       assert.equal(options.method, 'POST');
@@ -2710,42 +2765,40 @@ test('timetable refresh stores each teaching class group once and restores the a
       if (options.body === 'BJDM=empty-class') return response(url, { success: true, data: [] });
       if (options.body === 'BJDM=failed-class') return response(url, { success: false }, 500);
       if (options.body === 'BJDM=unrecognized-format') return response(url, { success: true, data: [{ BJQH: '请加 QQ: 987654321' }] });
-      if (options.body === 'BJDM=missing-field') return response(url, { success: true, data: [{}] });
-      const group = options.body === 'BJDM=001-A' ? groupPublished ? 'unknown' : ' QQ: 123456789 ' : groupPublished ? ' QQ: 567890123 ' : null;
+      if (options.body === 'BJDM=missing-field') return response(url, '<html></html>', 200, 'text/html');
+      const group = options.body === 'BJDM=001-A' ? groupPublished ? null : ' QQ: 123456789 ' : groupPublished ? ' QQ: 567890123 ' : null;
       return response(url, { success: true, data: [{ BJQH: group, KBBZ: null }] });
     }
   };
   const requests = () => f.calls.filter(call => call.url.endsWith(path)).map(call => call.options.body);
   assert.equal(await f.learning.refresh(), true);
   await tick();
-  const initialRequests = ['BJDM=empty-class', 'BJDM=failed-class', 'BJDM=001-A', 'BJDM=other-class', 'BJDM=unrecognized-format', 'BJDM=missing-field'];
+  const initialRequests = ['BJDM=empty-class', 'BJDM=failed-class', 'BJDM=missing-field', 'BJDM=001-A', 'BJDM=other-class', 'BJDM=unrecognized-format'];
   assert.deepEqual(requests(), initialRequests);
   const reopened = fixture(f.files);
   await reopened.learning.restore();
   const view = scheduleModule.schoolScheduleView(reopened.learning.getSnapshot());
   assert.equal(view.courseFor('3').qqGroup, '123456789');
+  assert.deepEqual(reopened.learning.getSnapshot().schedule.qqGroups, { '001-A': { number: '123456789' } });
   assert.equal(view.courseFor('jw:other-class').qqGroup, undefined);
   assert.equal(view.courseFor('jw:unrecognized-format').qqGroup, undefined);
   assert.equal(await f.learning.refresh(), true);
   await tick();
-  assert.deepEqual(requests().slice(initialRequests.length), ['BJDM=empty-class', 'BJDM=failed-class', 'BJDM=unrecognized-format', 'BJDM=missing-field'],
-    'reuse confirmed values within a week and retry inconclusive classes');
-  const week = 7 * 86_400_000;
-  now += week;
+  assert.deepEqual(requests().slice(initialRequests.length), initialRequests, 'the next timetable refresh reads all classes again');
   unavailable = true;
   const beforeFailure = requests().length;
-  assert.equal(await f.learning.refresh(), true, 'the supplementary request cannot fail timetable refresh');
+  assert.equal(await f.learning.refresh(), true, 'a failed class detail request still saves the valid timetable');
   await tick();
   assert.deepEqual(requests().slice(beforeFailure), ['BJDM=empty-class'], 'transport failure stops the remaining lookups');
   let nextView = scheduleModule.schoolScheduleView(f.learning.getSnapshot());
-  assert.equal(nextView.courseFor('3').qqGroup, '123456789');
+  assert.equal(nextView.courseFor('3').qqGroup, undefined);
   assert.equal(nextView.courseFor('jw:other-class').qqGroup, undefined);
   unavailable = false;
   groupPublished = true;
   assert.equal(await f.learning.refresh(), true);
   await tick();
   nextView = scheduleModule.schoolScheduleView(f.learning.getSnapshot());
-  assert.equal(nextView.courseFor('3').qqGroup, '123456789', 'unknown data preserves a confirmed group after expiration');
+  assert.equal(nextView.courseFor('3').qqGroup, undefined, 'a group removed by the school is no longer shown');
   assert.equal(nextView.courseFor('jw:other-class').qqGroup, '567890123', 'a group published after the first refresh becomes visible');
 });
 
@@ -2812,10 +2865,7 @@ test('decrement at the minimum teaching week keeps following the calendar into M
 });
 
 test('school timetable reaches today, selected weeks and conflict details through the provider', async () => {
-  const f = fixture(), group = deferred();
-  let classSyncs = 0, schoolSyncs = 0;
-  f.syncClassReminders = async () => { classSyncs++; return true; };
-  const app = pages(f, { reminders: { sync: async () => { schoolSyncs++; } } });
+  const f = fixture(), app = pages(f);
   const morning = Date.parse('2026-11-16T07:30:00+08:00');
   app.todoClock.now = Date.parse('2026-11-15T23:55:00+08:00');
   app.render();
@@ -2826,20 +2876,13 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const englishTermName = 'Fall semester of the 2026-2027 academic year';
   f.handler = async (url, options) => url.includes('kfdxnxqcx') ? response(url, { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName, XNXQYWMC: englishTermName }] } } })
     : url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'monday-later', ZCMC: '10周' }, { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '学校教室 102', ZCMC: '8-10周，双周' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
-    : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? await group.promise : null }] })
+    : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? ' QQ: 123456789 ' : null }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = loginFixture(f);
   app.todoClock.now = morning;
   assert.equal(await login, true);
   let context = app.render();
   app.runStartupEffects();
-  assert.equal(context.timetable.sessionsForWeek(8).length, 3);
-  const reminderSyncs = [classSyncs, schoolSyncs];
-  group.resolve(' QQ: 123456789 ');
-  await tick();
-  context = app.render();
-  app.runStartupEffects();
-  assert.deepEqual([classSyncs, schoolSyncs], reminderSyncs);
   assert.equal(context.todos.length, 0);
   assert.equal(context.timetable.currentWeek, 8);
   assert.equal(context.week, 8);
@@ -3898,11 +3941,8 @@ test('each exam refresh warms appShow before the POST even with a cached /jwapp/
     }
     if (url === examLanding) {
       const cookie = new Headers(options.headers).get('cookie');
-      if (visits === 1 && cookie.includes('legacy-direct')) return redirect(url, examCas, [
-        ['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/'],
-        ['Set-Cookie', '_WEU=fixture; Path=/jwapp/'],
-      ]);
-      return response(url, '<html>成绩查询</html>', 200, 'text/html');
+      if (visits === 1 && cookie.includes('legacy-direct')) return redirect(url, examCas, examCookies());
+      return response(url, '<html>考试安排</html>', 200, 'text/html');
     }
     if (url === examCas) {
       assert.equal(options.method ?? 'GET', 'GET');
@@ -3916,7 +3956,7 @@ test('each exam refresh warms appShow before the POST even with a cached /jwapp/
       assert.equal(headers.get('cookie'), 'GS_SESSIONID=fixture-exam; _WEU=fixture; JSESSIONID=cached-jw');
       assert.equal(options.body, 'XNXQDM=' + term);
       if (postResult === 'denied') return response(url, '<html>拒绝</html>', 403, 'text/html');
-      if (postResult === 'html') return response(url, '<html>成绩查询</html>', 200, 'text/html');
+      if (postResult === 'html') return response(url, '<html>考试安排</html>', 200, 'text/html');
       return response(url, { code: '0', datas: { cxxsksap: { rows: [row], totalSize: 1 } } });
     }
   };
@@ -3933,32 +3973,66 @@ test('each exam refresh warms appShow before the POST even with a cached /jwapp/
     assert.equal(await f.learning.refreshExams(), result === 'json');
     assert.deepEqual(requestPaths(f), businessPaths);
     assert.equal(f.learning.getSnapshot().exams.rows[0].course, row.KCM);
-    if (result === 'denied') assert.equal(f.learning.getSnapshot().examMessage, '学校服务异常');
+    if (result === 'denied') assert.equal(f.learning.getSnapshot().examMessage, '教务拒绝访问');
   }
   assert.equal(visits, 4);
-  assert.ok(f.runtimeRecords.some(([op, result, , status]) => op === 'school-request' && result === 'failed' && status === 403));
+  assert.ok(f.runtimeRecords.some(([op, result, , status]) => op === 'jw-exam-request' && result === 'failed' && status === 403));
 });
 
-test('the exam page requires GS_SESSIONID scoped to /jwapp/ before sending its POST', async () => {
-  const f = await boundFixture();
-  f.handler = url => {
-    if (url === examEntry) return redirect(url, examLanding);
-    if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html',
-      [['Set-Cookie', 'GS_SESSIONID=root-only; Path=/']]);
+test('timetable renewal does not replay when the app landing lacks its scoped _WEU', async () => {
+  const f = apiFixture();
+  await loginFixture(f);
+  f.calls.length = 0;
+  f.handler = (url, options) => {
+    if (url.includes('kfdxnxqcx')) return response(url, {}, 401);
+    if (url === academicPage) {
+      assert.doesNotMatch(new Headers(options.headers).get('cookie') ?? '', /GS_SESSIONID|_WEU/);
+      return response(url, '<html>课表</html>', 200, 'text/html', [
+        ['Set-Cookie', 'GS_SESSIONID=fresh-jw; Path=/gsapp/'], ['Set-Cookie', '_WEU=wrong-path; Path=/'],
+      ]);
+    }
+    return apiResponse(url, options);
   };
-  await assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { system: 'jw', code: 'INVALID_RESPONSE' });
-  assert.deepEqual(f.calls.map(call => call.url), [examEntry, examLanding]);
+  await assert.rejects(f.schoolDevice.read('jwTerms', undefined, recoveryAccount),
+    { system: 'jw', code: 'INVALID_RESPONSE' });
+  assert.equal(f.calls.filter(call => call.url.includes('kfdxnxqcx')).length, 1);
 });
 
-test('other 教务 HTML cannot establish the exam session', async () => {
+test('the exam page requires both application cookies scoped to /jwapp/ before sending its POST', async () => {
+  const [session, weu] = examCookies();
+  for (const cookies of [[session], [weu], [['Set-Cookie', 'GS_SESSIONID=root-only; Path=/'], weu]]) {
+    const f = await boundFixture();
+    f.handler = url => {
+      if (url === examEntry) return redirect(url, examLanding);
+      if (url === examLanding) return response(url, '<html>考试安排</html>', 200, 'text/html', cookies);
+    };
+    await assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { system: 'jw', code: 'INVALID_RESPONSE' });
+    assert.deepEqual(f.calls.map(call => call.url), [examEntry, examLanding]);
+  }
+});
+
+test('the grades page cannot establish the exam session', async () => {
   const f = await boundFixture();
+  const gradesPage = 'https://jw.xmu.edu.cn/jwapp/sys/cjcx/*default/index.do';
   f.handler = url => {
-    if (url === examEntry) return redirect(url, academicPage);
-    if (url === academicPage) return response(url, '<html>课表</html>', 200, 'text/html',
-      [['Set-Cookie', 'GS_SESSIONID=unexpected; Path=/jwapp/']]);
+    if (url === examEntry) return redirect(url, gradesPage);
+    if (url === gradesPage) return response(url, '<html>成绩查询</html>', 200, 'text/html', examCookies());
   };
   await assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { system: 'jw', code: 'INVALID_RESPONSE' });
-  assert.deepEqual(f.calls.map(call => call.url), [examEntry, academicPage]);
+  assert.deepEqual(f.calls.map(call => call.url), [examEntry, gradesPage]);
+  assert.ok(f.runtimeRecords.some(([op, result, , , code]) => op === 'jw-exam-entry' && result === 'failed' && code === 'INVALID_RESPONSE'));
+});
+
+test('an untrusted exam response URL is reported at the entry without calling the exam data endpoint', async () => {
+  const f = await boundFixture();
+  f.handler = url => url === examEntry
+    ? response('https://example.invalid/?ticket=private-ticket', '<html></html>', 200, 'text/html')
+    : undefined;
+  await assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { code: 'UNTRUSTED_LINK', system: 'jw' });
+  assert.deepEqual(f.calls.map(call => call.url), [examEntry]);
+  assert.ok(f.runtimeRecords.some(([op, result, , status, code]) =>
+    op === 'jw-exam-entry' && result === 'failed' && status === 200 && code === 'UNTRUSTED_LANDING'));
+  assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /private-ticket|example.invalid/);
 });
 
 test('exam entry rejects an unrelated IDS service without sending credentials or the exam POST', async () => {
@@ -3970,6 +4044,62 @@ test('exam entry rejects an unrelated IDS service without sending credentials or
   };
   await assert.rejects(f.schoolDevice.readExams(recoveryAccount, '20261'), { code: 'UNTRUSTED_LINK', system: 'jw' });
   assert.deepEqual(f.calls.map(call => [call.url, call.options.method]), [[examEntry, undefined], [login, undefined]]);
+});
+
+test('the official exam denial stays on the exams page without following the HTTP error link', async () => {
+  const f = fixture();
+  f.handler = url => url === examEntry ? redirect(url, 'http://jw.xmu.edu.cn/resources/html/403.html') : undefined;
+  assert.equal(await loginFixture(f), true);
+  assert.ok(f.learning.getSnapshot().schedule);
+  assert.equal(f.learning.getSnapshot().exams, null);
+  assert.equal(f.learning.getSnapshot().examMessage, '教务拒绝访问');
+  assert.ok(!f.calls.some(call => call.url === examUrl || call.url.startsWith('http:')));
+  assert.ok(f.runtimeRecords.some(([op, result, , status, code]) =>
+    op === 'jw-exam-entry' && result === 'failed' && status === 302 && code === 'EXAM_ACCESS_DENIED'));
+  const app = pages(f); app.render();
+  assert.match(JSON.stringify(app.examsPage()), /教务拒绝访问/);
+});
+
+test('diagnostics distinguish a blocked exam entry from a committed timetable and class group outcomes', async () => {
+  const f = fixture();
+  const row = { WID: 'school-row', BJDM: course.course_code, KCMC: '私密课程名', XQ: 1,
+    KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  f.handler = (url, options) => {
+    if (url === examEntry) return redirect(url, 'https://example.invalid/?ticket=private-ticket');
+    if (url.endsWith('/queryXspkjg.do')) return response(url, { success: true, pkjgList: [
+      row, { ...row, WID: 'two', BJDM: 'private-empty-class' }, { ...row, WID: 'three', BJDM: 'private-bad-class' },
+    ] });
+    if (url.endsWith('/acquireJxbxx.do')) return response(url, { success: true, data: [
+      options.body === 'BJDM=001-A' ? { BJQH: 'QQ: 123456789' }
+        : options.body === 'BJDM=private-empty-class' ? { BJQH: null } : {},
+    ] });
+  };
+  configureRuntimeLogger((...fields) => f.runtimeRecords.push(fields));
+  try {
+    assert.equal(await loginFixture(f), true);
+    await tick();
+    const events = f.runtimeRecords.map(([operation, result, , status, code]) => [operation, result, status, code]);
+    assert.ok(events.some(event => JSON.stringify(event) === JSON.stringify(['jw-exam-entry', 'failed', 302, 'UNTRUSTED_REDIRECT_URL'])));
+    assert.ok(events.some(([op, result, , code]) => op === 'jw-exams' && result === 'failed' && code === 'UNTRUSTED_LINK'));
+    assert.ok(events.some(([op, result]) => op === 'jw-timetable' && result === 'success'));
+    assert.deepEqual(events.filter(([op]) => op === 'jw-course-group').map(([, result, , code]) => [result, code]), [
+      ['success', 'GROUP_FOUND'], ['success', 'GROUP_NOT_PROVIDED'], ['failed', 'INVALID_GROUP_FIELD'],
+    ]);
+    const schedule = f.learning.getSnapshot().schedule;
+    assert.equal(schedule.rows.length, 3);
+    assert.equal(schedule.qqGroups['001-A'].number, '123456789');
+    assert.equal(f.learning.getSnapshot().exams, null);
+    assert.doesNotMatch(JSON.stringify(f.runtimeRecords), /private-|私密课程名|123456789|001-A/);
+    assert.ok(events.some(([op, result]) => op === 'login' && result === 'failed'));
+    assert.ok(!f.calls.some(call => call.url === examUrl));
+
+    f.handler = apiWithExams;
+    assert.equal(await f.learning.refreshExams(), true);
+    assert.ok(f.runtimeRecords.some(([op, result, , , code]) => op === 'jw-exams' && result === 'success' && code === 'EMPTY_EXAMS'));
+    assert.equal(await f.learning.setSettings({ refreshSchedule: true }), true);
+    assert.equal(await f.learning.refresh(), true);
+    assert.ok(f.runtimeRecords.some(([op, result, , , code]) => op === 'jw-timetable' && result === 'success' && code === 'EMPTY_TIMETABLE'));
+  } finally { configureRuntimeLogger(() => {}); }
 });
 
 test('malformed exam cache is dropped without disabling other local account data', async () => {
@@ -4003,7 +4133,7 @@ test('full login waits for LNT, overlaps both JW resources and saves exams with 
     if (url.includes('/student/42/rollcalls')) { historyStarted.resolve(); await historyDone.promise; }
     if (url.endsWith('queryXspkjg.do')) { scheduleStarted.resolve(); await scheduleDone.promise; }
     if (url === entry) return redirect(url, examLanding);
-    if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html', [['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/']]);
+    if (url === examLanding) return response(url, '<html>考试安排</html>', 200, 'text/html', examCookies());
     if (url === examUrl) {
       assert.equal(new URLSearchParams(options.body).get('XNXQDM'), term);
       return response(url, { code: '0', datas: { cxxsksap: { rows: [row], totalSize: 1 } } });
@@ -4377,7 +4507,7 @@ test('API 绑定畅课身份并保存，重开后各系统只发送自己的 Coo
   assert.ok(!JSON.stringify(loaded).includes(credentials.password));
   await reopened.schoolDevice.read('todos', undefined, loaded.account);
   await reopened.schoolDevice.read('jwTerms', undefined, loaded.account);
-  assert.deepEqual(reopened.calls.map(requestCookie), ['session=fixture-lnt', 'GS_SESSIONID=fixture-jw']);
+  assert.deepEqual(reopened.calls.map(requestCookie), ['session=fixture-lnt', 'GS_SESSIONID=fixture-jw; _WEU=fixture-timetable']);
   assert.ok(f.files.get(cacheName).includes(credentials.password));
 });
 
@@ -4397,7 +4527,7 @@ test('API 仅教务成功时按已保存的登录账号绑定，缺少畅课会�
   assert.deepEqual(structuredClone(binding.learning), learningFixture());
   await assert.rejects(reopened.schoolDevice.read('todos', undefined, binding.account), { code: 'AUTH_REQUIRED' });
   await reopened.schoolDevice.read('jwTerms', undefined, binding.account);
-  assert.deepEqual(reopened.calls.map(requestCookie), ['GS_SESSIONID=fixture-jw']);
+  assert.deepEqual(reopened.calls.map(requestCookie), ['GS_SESSIONID=fixture-jw; _WEU=fixture-timetable']);
 });
 
 const credentials = { username: 'fixture-user', password: '模拟+&🔐' };
@@ -4419,8 +4549,7 @@ function apiFixture(files) {
 }
 function apiWithExams(url, options) {
   if (url === examEntry) return redirect(url, examLanding);
-  if (url === examLanding) return response(url, '<html>成绩查询</html>', 200, 'text/html',
-    [['Set-Cookie', 'GS_SESSIONID=fixture-exam; Path=/jwapp/']]);
+  if (url === examLanding) return response(url, '<html>考试安排</html>', 200, 'text/html', examCookies());
   if (url === examUrl) return response(url, { code: '0', datas: { cxxsksap: { rows: [], totalSize: 0 } } });
   return apiResponse(url, options);
 }
@@ -4429,7 +4558,9 @@ function apiResponse(url, options) {
     if (url === jwFormUrl) return options.method === 'POST'
       ? redirect(url, academicPage, [['Set-Cookie', 'CASTGC=fixture-jw; Path=/authserver']])
       : response(url, formHtml, 200, 'text/html');
-    if (url === academicPage) return response(url, '<html></html>', 200, 'text/html', [['Set-Cookie', 'GS_SESSIONID=fixture-jw; Path=/gsapp/']]);
+    if (url === academicPage) return response(url, '<html></html>', 200, 'text/html', [
+      ['Set-Cookie', 'GS_SESSIONID=fixture-jw; Path=/gsapp/'], ['Set-Cookie', '_WEU=fixture-timetable; Path=/gsapp/'],
+    ]);
     if (url === lntRoot) return redirect(url, formUrl);
     if (url === formUrl) return options.method === 'POST'
       ? redirect(url, 'https://c-identity.xmu.edu.cn/auth/finish')
@@ -4554,7 +4685,7 @@ test('API 教务独立登录，畅课的统一认证 Cookie 不进入教务请�
   const f = apiFixture();
   const lnt = await f.schoolDevice.openSession('lnt', credentials);
   const jw = await f.schoolDevice.openSession('jw', credentials);
-  assert.equal(jw.getCookieStringSync(academicPage), 'GS_SESSIONID=fixture-jw');
+  assert.equal(jw.getCookieStringSync(academicPage), 'GS_SESSIONID=fixture-jw; _WEU=fixture-timetable');
   assert.equal(jw.getCookieStringSync(lntRoot), '');
   assert.equal(lnt.getCookieStringSync(casLogin), 'route=fixture');
   assert.equal(jw.getCookieStringSync(casLogin), 'CASTGC=fixture-jw');

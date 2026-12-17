@@ -49,12 +49,10 @@ function useSchoolData(demo: boolean) {
       for (const message of messages) if (message) showSystemToast(message);
     });
   }, [demo, learning]);
-  // Group metadata can change without changing the timetable used by reminders.
-  const scheduleRows = data.schedule?.rows;
   useEffect(() => {
     if (!schoolRemindersAvailable || !data.ready) return;
     void syncSchoolReminders().catch(() => {});
-  }, [data.ready, data.account?.lntId, data.authenticated, data.loggingIn, scheduleRows]);
+  }, [data.ready, data.account?.lntId, data.authenticated, data.loggingIn, data.schedule]);
   useEffect(() => {
     if (!data.ready) return;
     void syncExamReminders();
@@ -62,7 +60,7 @@ function useSchoolData(demo: boolean) {
   useEffect(() => {
     if (!data.ready) return;
     void syncClassReminders();
-  }, [data.ready, data.account?.lntId, data.loggingIn, scheduleRows]);
+  }, [data.ready, data.account?.lntId, data.loggingIn, data.schedule]);
   useEffect(() => {
     if (!data.ready) return;
     const subscription = AppState.addEventListener('change', status => {

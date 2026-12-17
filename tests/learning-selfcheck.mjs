@@ -968,105 +968,94 @@ test('late term, week, or course responses cannot restore courses after logout',
     assert.equal(f.learning.getSnapshot().coursesAt, null);
   }
 });
-test('login publishes timetable, LNT and exams while the teaching-class lookup is pending', async () => {
-  const f = fixture(), group = deferred();
-  const read = f.device.read;
+test('login saves the timetable and course group in one write', async () => {
+  const f = fixture(), group = deferred(), lookupStarted = deferred();
+  const { read } = f.device;
   const exams = { term: '2026-2027-1', rows: [] };
   f.device.readExams = async () => exams;
-  f.device.read = async (action, params) => action === 'jwClass' ? group.promise : read(action, params);
+  f.device.read = async (action, params) => {
+    if (action !== 'jwClass') return read(action, params);
+    lookupStarted.resolve();
+    return group.promise;
+  };
   const login = f.learning.login(credentials);
-  await tick();
   try {
-    const snapshot = f.learning.getSnapshot();
-    assert.equal(snapshot.loggingIn, false);
-    assert.equal(snapshot.refreshing, false);
-    assert.equal(snapshot.schedule.rows[0].BJDM, '001-A');
-    assert.deepEqual(snapshot.courses, [course]);
-    assert.deepEqual(snapshot.exams, exams);
-    assert.deepEqual((await f.device.load()).exams, exams);
-    assert.equal(JSON.parse(f.stored()).schedule.rows[0].BJDM, '001-A');
-    assert.equal(await login, true);
+    await lookupStarted.promise;
+    await tick();
+    assert.equal(f.calls.filter(action => action === 'save').length, 0);
+    assert.equal(f.learning.getSnapshot().schedule, null);
   } finally {
     group.resolve({ success: true, data: [{ BJQH: 'QQ: 123456789' }] });
     await login;
-    await tick();
   }
+  assert.equal(await login, true);
+  assert.equal(f.calls.filter(action => action === 'save').length, 1);
   const snapshot = f.learning.getSnapshot();
-  assert.equal(snapshot.scheduleAt, 2000);
+  assert.deepEqual(snapshot.courses, [course]);
+  assert.deepEqual(snapshot.exams, exams);
   assert.equal(schoolScheduleView(snapshot).courseFor('3').qqGroup, '123456789');
   assert.equal(JSON.parse(f.stored()).schedule.qqGroups['001-A'].number, '123456789');
+
+  f.calls.length = 0;
+  assert.equal(await f.learning.refresh(), true);
+  assert.ok(!f.calls.includes('jwClass'));
 });
 
-test('a newer refresh cancels the old class lookup and only saves the groups for its own timetable', async () => {
-  const f = fixture(previous), oldGroup = deferred(), newGroup = deferred();
-  const read = f.device.read, signals = [];
-  let row = scheduleRow;
-  f.device.read = async (action, params, account, signal) => {
-    if (action === 'jwSchedule') return { success: true, pkjgList: [row] };
-    if (action === 'jwClass') {
-      signals.push(signal);
-      return signals.length === 1 ? oldGroup.promise : newGroup.promise;
-    }
-    return read(action, params);
+test('logging out during the timetable group read discards the entire result', async () => {
+  const f = fixture(previous), group = deferred(), lookupStarted = deferred();
+  const { read } = f.device;
+  let pendingSignal;
+  f.device.read = async (action, params, account, signal, operation) => {
+    if (action !== 'jwClass') return read(action, params);
+    pendingSignal = operation?.signal ?? signal;
+    lookupStarted.resolve();
+    return group.promise;
   };
   await f.learning.restore();
   await f.learning.setSettings({ refreshSchedule: true });
+  const refresh = f.learning.refresh();
+  await lookupStarted.promise;
   try {
-    assert.equal(await f.learning.refresh(), true);
-    row = { ...row, WID: 'new-row', JASMC: '新教室' };
-    assert.equal(await f.learning.refresh(), true);
-    assert.deepEqual(signals.map(signal => signal?.aborted), [true, false]);
-    assert.equal(f.learning.getSnapshot().refreshing, false);
-    assert.equal(f.learning.getSnapshot().schedule.rows[0].JASMC, '新教室');
-    newGroup.resolve({ success: true, data: [{ BJQH: 'QQ: 234567890' }] });
-    await tick();
+    assert.equal(await f.learning.logout(), true);
   } finally {
-    newGroup.resolve({ success: true, data: [] });
-    oldGroup.resolve({ success: true, data: [{ BJQH: 'QQ: 123456789' }] });
-    await tick();
+    group.resolve({ success: true, data: [{ BJQH: 'QQ: 123456789' }] });
   }
-  assert.equal(schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, '234567890');
-  assert.equal(JSON.parse(f.stored()).schedule.rows[0].WID, 'new-row');
-  assert.equal(JSON.parse(f.stored()).schedule.qqGroups['001-A'].number, '234567890');
+  assert.equal(await refresh, false);
+  assert.ok(pendingSignal);
+  assert.equal(f.learning.getSnapshot().schedule, null);
+  assert.equal(f.stored(), null);
 });
 
 for (const change of ['term', 'account']) {
-  test(`the same teaching-class code does not carry a cached or late group across a new ${change}`, async () => {
-    const f = fixture(), oldGroup = deferred(), signals = [];
-    let clock = Date.parse('2026-11-16T08:00:00+08:00'), termCode = '20261';
+  test(`a cached group is not shared with a new ${change} that uses the same teaching-class code`, async () => {
+    const f = fixture();
+    let clock = Date.parse('2026-11-16T08:00:00+08:00'), termCode = '20261', group = 'QQ: 123456789';
     f.learning = createLearning(f.device, () => clock);
-    const read = f.device.read;
-    f.device.read = async (action, params, account, signal) => {
+    const { read } = f.device;
+    f.device.read = async (action, params) => {
       if (action === 'jwTerms' && termCode === '20262') {
         return { code: '0', datas: { kfdxnxqcx: { rows: [{ XNXQDM: termCode, XNXQDM_DISPLAY: '新学期' }] } } };
       }
-      if (action !== 'jwClass') return read(action, params);
-      signals.push(signal);
-      if (signals.length === 2) return oldGroup.promise;
-      return { success: true, data: [{ BJQH: signals.length === 1 ? 'QQ: 123456789' : null }] };
+      if (action === 'jwClass') return { success: true, data: [{ BJQH: group }] };
+      return read(action, params);
     };
     assert.equal(await f.learning.login(credentials), true);
-    await f.learning.setSettings({ refreshSchedule: true });
-    await tick();
-    clock += 7 * 86_400_000;
-    assert.equal(await f.learning.refresh(), true);
     assert.equal(schoolScheduleView(f.learning.getSnapshot()).courseFor('3').qqGroup, '123456789');
+    group = null;
     if (change === 'term') {
       termCode = '20262';
       clock += 20 * 7 * 86_400_000;
+      await f.learning.setSettings({ refreshSchedule: true });
       assert.equal(await f.learning.refresh(), true);
     } else {
       f.loginAs({ lntId: 99, studentNumber: '009999', name: '新账号' });
       assert.equal(await f.learning.login(credentials), true);
     }
-    assert.equal(signals[1].aborted, true);
-    oldGroup.resolve({ success: true, data: [{ BJQH: 'QQ: 234567890' }] });
-    await tick();
     const snapshot = f.learning.getSnapshot();
     assert.equal(snapshot.schedule.jwTermCode, termCode);
     assert.equal(snapshot.account.lntId, change === 'term' ? 42 : 99);
     assert.equal(schoolScheduleView(snapshot).courseFor('3').qqGroup, undefined);
-    assert.deepEqual(JSON.parse(f.stored()).schedule.qqGroups, { '001-A': { number: null, checkedAt: clock } });
+    assert.equal(JSON.parse(f.stored()).schedule.qqGroups, undefined);
   });
 }
 
@@ -1099,7 +1088,7 @@ test('enabled refresh preserves the calendar across weeks and recalibrates beyon
   await tick();
   f.calls.length = 0;
   assert.equal(await f.learning.login(credentials), true);
-  assert.deepEqual(f.calls, ['lnt', 'jw', 'bind', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwSchedule', 'save']);
+  assert.deepEqual(f.calls, ['lnt', 'jw', 'bind', 'todos', 'lntTerms', 'rollcalls', 'homework', 'courses', 'history', 'jwSchedule', 'jwClass', 'save']);
   assert.equal(f.learning.getSnapshot().schedule.weekAt, initial.weekAt);
   const current = JSON.parse(f.stored());
   const reopened = fixture(JSON.stringify({ ...current, schedule: { ...current.schedule, extra: ['unused'] } }));
@@ -1615,7 +1604,7 @@ test('disabled ordinary refresh reads the core batch without timetable requests 
     assert.equal(await reopened.learning.setSettings({ refreshSchedule: true }), true);
     const enabled = fixture(reopened.stored()); await enabled.learning.restore();
     assert.equal(await enabled.learning.refresh(), true);
-    assert.deepEqual(enabled.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'homework', ...(!oldSchedule ? ['jwClass'] : []), 'jwSchedule', ...(!oldSchedule ? ['jwTerms', 'jwWeek'] : []), 'lntTerms', 'rollcalls', 'todos']);
+    assert.deepEqual(enabled.calls.filter(action => !['load', 'save'].includes(action)).sort(), ['courses', 'homework', 'jwClass', 'jwSchedule', ...(!oldSchedule ? ['jwTerms', 'jwWeek'] : []), 'lntTerms', 'rollcalls', 'todos']);
     assert.equal(enabled.learning.getSnapshot().scheduleAt, 2000);
     assert.equal(await enabled.learning.setSettings({ refreshSchedule: false }), true);
     enabled.calls.length = 0;
