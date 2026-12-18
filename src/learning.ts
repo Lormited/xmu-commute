@@ -210,9 +210,9 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
   }
   for (const item of rollcalls) {
     const candidates = courseSessions.get(item.courseId);
-    if (!candidates) continue;
+    if (!candidates || recorded.has(item.courseId + ':' + item.id)) continue;
     const id = match(candidates, item.time, readToday);
-    if (id && !recorded.has(item.courseId + ':' + item.id)) statuses.set(id, 'not-signed');
+    if (id) statuses.set(id, 'not-signed');
   }
   return statuses;
 }
@@ -1068,13 +1068,11 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     attendanceDismissed(context: { ids: string[] } | { openIds: string[] }) {
       const pendingIds = Object.keys(state.pendingAttendance);
       if (!pendingIds.length && !submissions.size) return;
-      const ids = [...new Set([...pendingIds, ...submissions.keys()])]
-        .filter(id => 'openIds' in context ? !context.openIds.includes(id) : context.ids.includes(id));
-      for (const id of ids) {
-        const submission = submissions.get(id);
-        if (submission) submission.dismissed = true;
+      const isDismissed = (id: string) => 'openIds' in context ? !context.openIds.includes(id) : context.ids.includes(id);
+      for (const [id, submission] of submissions) {
+        if (isDismissed(id)) submission.dismissed = true;
       }
-      const dismissed = ids.filter(id => state.pendingAttendance[id]);
+      const dismissed = pendingIds.filter(isDismissed);
       if (!dismissed.length) return;
       const attendance = { ...state.attendance }, pendingAttendance = { ...state.pendingAttendance };
       let successful = false;
