@@ -1926,7 +1926,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     AppState: { currentState: 'active', addEventListener(_event, listener) {
     todoClock.listeners.add(listener);
     return { remove() { todoClock.listeners.delete(listener); } };
-  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
+  } }, Platform: { OS: 'android', Version: f.androidVersion ?? 36 }, View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400, height: f.windowHeight ?? 800 }) };
   const systemToast = loadPage('../src/system-toast.ts', { 'react-native': native });
@@ -2031,11 +2031,22 @@ function pages(f, { development = true, reminders = null } = {}) {
       useDerivedValue: factory => ({ get: factory }), useAnimatedStyle: factory => factory(),
       withTiming: value => value, Easing: { bezier: () => value => value } },
   });
+  const reminderQueue = loadPage('../src/scheduled-reminder-queue.ts', { 'react-native': native, 'expo-notifications': {
+    AndroidImportance: { NONE: 0, DEFAULT: 3 },
+    getPermissionsAsync: async () => { f.notificationAccessReads?.push('permission'); return { granted: true, status: 'granted' }; },
+    getNotificationChannelsAsync: async () => {
+      f.notificationAccessReads?.push('channels');
+      await f.notificationAccessGate;
+      return [{ id: 'school-attendance', name: '签到提醒' }, { id: 'school-exam', name: '考试提醒' }, { id: 'school-class', name: '课前提醒' }]
+        .map(channel => ({ ...channel, importance: f.blockedReminders?.includes(channel.name) ? 0 : 3 }));
+    },
+  } });
   const settingsPage = loadPage('../app/settings.tsx', { ...pageMocks, '@/homework-limit': homeworkLimit,
+    react: { ...react, useCallback: (callback, deps) => memo(() => callback, deps), useLayoutEffect: (effect, deps) => memo(effect, deps) },
     'expo-router': { router, useFocusEffect: callback => settingsFocusEffects.push(callback) },
     '@/haptics': haptics, '@/class-reminder-settings': classSettings,
     '@/school-reminder-device': { isBatteryOptimizationExempt: () => f.batteryExempt === true },
-    '@/scheduled-reminder-queue': { getBlockedReminderChannels: async () => f.blockedReminders ?? [] },
+    '@/scheduled-reminder-queue': reminderQueue,
   });
   const examsPage = loadPage('../app/exams.tsx', pageMocks);
   const learningMocks = { react, 'react-native': native, 'expo-router': { router }, './learning-context': learningContext,
@@ -2072,6 +2083,14 @@ function pages(f, { development = true, reminders = null } = {}) {
       : page === 'learning' ? renderLearning() : renderProfile();
     return root.type(root.props);
   }
+  let focusedSettings = false, settingsEffect, settingsCleanup;
+  function syncSettingsFocus() {
+    const next = settingsFocusEffects.at(-1);
+    if (!focusedSettings || next === settingsEffect) return;
+    settingsCleanup?.();
+    settingsEffect = next;
+    settingsCleanup = next?.();
+  }
   return {
     navigations, toasts, copied, openedUrls, find, expand, todoClock, derivations,
     resourceBlock: (tree, resource) => find(tree, (props, node) => node.type === ui.ResourceBlock && props.resource === resource),
@@ -2104,8 +2123,11 @@ function pages(f, { development = true, reminders = null } = {}) {
       cursor = reopened ? 240 : 110;
       return expand(loadPage('../app/homework-limit.tsx', { ...pageMocks, '@/homework-limit': homeworkLimit }).default());
     },
-    settings() { cursor = 100; settingsFocusEffects.length = 0; return settingsPage.default(); },
-    focusSettings() { const cleanups = settingsFocusEffects.map(effect => effect()); return () => cleanups.forEach(cleanup => cleanup?.()); },
+    settings() { cursor = 100; settingsFocusEffects.length = 0; const page = settingsPage.default(); syncSettingsFocus(); return page; },
+    focusSettings() {
+      focusedSettings = true; syncSettingsFocus();
+      return () => { focusedSettings = false; settingsCleanup?.(); settingsEffect = undefined; };
+    },
     examsPage: () => examsPage.default(),
     profile: renderProfile,
     tabBar(navigateToTab, defaultPrevented = false) {
@@ -2543,11 +2565,46 @@ test('notification settings show background permission guidance until the batter
 });
 
 
+test('API 24 and 25 explain the Android version limitation for attempted and enabled reminders', async () => {
+  for (const version of [24, 25]) {
+    const f = fixture(); await f.learning.restore();
+    f.androidVersion = version;
+    f.requestReminderAccess = async () => false;
+    const app = pages(f, { reminders: { set: async () => false } });
+    app.render();
+    const note = () => app.find(app.settings(), props => props?.tone === 'warning');
+    const leave = (app.settings(), app.focusSettings());
+    await tick();
+    assert.equal(note(), undefined);
+    const names = ['签到提醒', '考试提醒', '课前提醒'];
+    for (const name of names) {
+      const page = app.settings();
+      const classRows = app.find(page, (_, node) => node.type?.name === 'ClassReminderSettingsRows');
+      const row = app.find(name === '课前提醒' ? classRows.type(classRows.props) : page, props => props?.title === name);
+      row.props.trailing.props.onValueChange(true);
+      await tick(); app.render();
+      assert.match(React.Children.toArray(note().props.children).join(''), new RegExp(name + '.*Android 8'));
+      assert.equal(note().props.action, undefined);
+      assert.equal(note().props.onPress, undefined);
+      assert.equal(app.find(app.settings(), props => props?.action === '打开系统设置'), undefined);
+    }
+    await f.learning.setSettings({ reminders: true, examReminders: true, classReminders: true });
+    leave();
+    const reopened = pages(f); reopened.render(); reopened.settings();
+    const unfocus = reopened.focusSettings(); await tick();
+    const warning = reopened.find(reopened.settings(), props => props?.tone === 'warning');
+    assert.match(React.Children.toArray(warning.props.children).join(''), /签到提醒、考试提醒、课前提醒.*Android 8/);
+    assert.equal(warning.props.action, undefined);
+    unfocus();
+  }
+});
+
 test('blocked reminder switches stay disabled, show system settings, and retain enabled preferences across revocation', async () => {
   const f = fixture(); await f.learning.restore();
   f.batteryExempt = true;
   const names = { attendance: '签到提醒', exam: '考试提醒', class: '课前提醒' };
   let opened = 0;
+  const reads = f.notificationAccessReads = [];
   f.blockedReminders = Object.values(names);
   f.openApplicationSettings = () => { opened++; };
   f.requestReminderAccess = async kind => {
@@ -2576,12 +2633,16 @@ test('blocked reminder switches stay disabled, show system settings, and retain 
   const note = () => app.find(app.settings(), props => props?.action === '打开系统设置');
   const retry = () => tree().some(page => app.find(page, props => /重试.*提醒设置/.test(props?.label ?? '')));
   assert.equal(note(), undefined, 'all reminders are off and none have been attempted');
+  const focusReads = reads.splice(0);
+  app.todoClock.emit('active'); await tick();
+  assert.deepEqual([focusReads, reads.splice(0)], [[], []], 'no notification access reads on idle focus or foreground');
   for (const kind of Object.keys(names)) {
     switchFor(kind).props.onValueChange(true);
     await tick(); app.render();
     assert.equal(switchFor(kind).props.value, false);
     assert.ok(note(), kind);
     assert.match(React.Children.toArray(note().props.children).join(''), new RegExp(names[kind]));
+    assert.deepEqual(reads.splice(0), ['permission', 'channels'], 'one status check on a failed enable');
     note().props.onPress();
     assert.equal(opened, Object.keys(names).indexOf(kind) + 1);
     f.blockedReminders = [];
@@ -2589,12 +2650,16 @@ test('blocked reminder switches stay disabled, show system settings, and retain 
     assert.equal(note(), undefined);
     assert.equal(retry(), false, 'a system denial does not become a scheduling retry after regrant');
     assert.equal(switchFor(kind).props.value, false);
+    assert.deepEqual(reads.splice(0), ['permission', 'channels'], 'one status check on foreground recovery');
+    app.todoClock.emit('active'); await tick();
+    assert.deepEqual(reads.splice(0), [], 'return to idle after the warning clears');
   }
   f.requestReminderAccess = async () => true;
   for (const kind of Object.keys(names)) {
     switchFor(kind).props.onValueChange(true);
     await tick(); app.render();
     assert.equal(switchFor(kind).props.value, true);
+    assert.deepEqual(reads.splice(0), ['permission', 'channels'], 'one status check on a successful enable');
   }
   f.blockedReminders = Object.values(names);
   app.todoClock.emit('active'); await tick(); app.render();
@@ -2609,6 +2674,26 @@ test('blocked reminder switches stay disabled, show system settings, and retain 
   assert.equal(note(), undefined);
   assert.equal(switchFor('attendance').props.value, true);
   assert.equal(switchFor('class').props.value, true);
+  f.blockedReminders = [names.attendance];
+  app.todoClock.emit('active'); await tick();
+  assert.ok(note());
+  for (const kind of ['class', 'attendance']) {
+    switchFor(kind).props.onValueChange(false);
+    await tick(); app.render();
+    assert.equal(switchFor(kind).props.value, false);
+  }
+  assert.equal(note(), undefined);
+  reads.length = 0;
+  f.blockedReminders = [];
+  app.todoClock.emit('active'); await tick();
+  assert.deepEqual(reads.splice(0), [], 'all disabled again');
+  const status = deferred(); f.notificationAccessGate = status.promise;
+  switchFor('attendance').props.onValueChange(true);
+  await tick(); app.render();
+  assert.equal(switchFor('attendance').props.value, true);
+  assert.equal(note(), undefined, 'the old blocked status is not shown while the new enable check is pending');
+  status.resolve(); await tick();
+  assert.deepEqual(reads.splice(0), ['permission', 'channels']);
   leave();
 });
 

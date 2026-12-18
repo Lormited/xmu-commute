@@ -17,9 +17,10 @@ function authorized(permission: Awaited<ReturnType<Notifications['getPermissions
 
 export async function getBlockedReminderChannels() {
   if (Platform.OS !== 'android') return [];
-  const api = await import('expo-notifications');
   const channels = Object.values(reminderChannels);
-  if (!authorized(await api.getPermissionsAsync()) || Number(Platform.Version) < 26) return channels.map(channel => channel.name);
+  if (Number(Platform.Version) < 26) return channels.map(channel => channel.name);
+  const api = await import('expo-notifications');
+  if (!authorized(await api.getPermissionsAsync())) return channels.map(channel => channel.name);
   const blocked = (await api.getNotificationChannelsAsync()).filter(channel => channel.importance === api.AndroidImportance.NONE);
   return channels.filter(channel => blocked.some(item => item.id === channel.id)).map(channel => channel.name);
 }

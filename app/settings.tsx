@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
-import { AppState, Linking, Switch, Text } from 'react-native';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { AppState, Linking, Platform, Switch, Text } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useLearning } from '@/learning-context';
 import { Button, DetailScreen, Note, RowGroup, SettingRow, settingSwitchColors, s } from '@/ui';
@@ -16,7 +16,22 @@ export default function Settings() {
   const [batteryExempt, setBatteryExempt] = useState(() => isBatteryOptimizationExempt());
   const [blockedReminders, setBlockedReminders] = useState<ReminderName[]>([]);
   const [attemptedReminders, setAttemptedReminders] = useState<ReminderName[]>([]);
+  const relevantReminders = [
+    ...(data.reminders ? ['签到提醒'] : []),
+    ...(data.examReminders ? ['考试提醒'] : []),
+    ...(data.classReminders ? ['课前提醒'] : []),
+    ...attemptedReminders,
+  ];
+  const hasRelevantReminders = relevantReminders.length > 0;
+  const shouldCheckAccess = useRef(hasRelevantReminders);
   const accessRequest = useRef(0);
+  useLayoutEffect(() => {
+    shouldCheckAccess.current = hasRelevantReminders;
+    if (!hasRelevantReminders) {
+      accessRequest.current++;
+      setBlockedReminders(current => current.length ? [] : current);
+    }
+  }, [hasRelevantReminders]);
   const checkNotificationAccess = useCallback(async () => {
     const request = ++accessRequest.current;
     try {
@@ -33,12 +48,12 @@ export default function Settings() {
   useFocusEffect(useCallback(() => {
     const check = () => {
       setBatteryExempt(isBatteryOptimizationExempt());
-      void checkNotificationAccess();
+      if (shouldCheckAccess.current) void checkNotificationAccess();
     };
     check();
     const subscription = AppState.addEventListener('change', status => { if (status === 'active') check(); });
     return () => subscription.remove();
-  }, [checkNotificationAccess]));
+  }, [checkNotificationAccess, data.ready]));
   async function finishToggle(name: ReminderName, enabled: boolean, updated: boolean) {
     if (!updated && enabled) setAttemptedReminders(current => current.includes(name) ? current : [...current, name]);
     else if (updated) setAttemptedReminders(current => current.filter(item => item !== name));
@@ -60,18 +75,15 @@ export default function Settings() {
     const blocked = await finishToggle('考试提醒', enabled, updated);
     setExamSave(updated || blocked ? null : enabled);
   }
-  const relevantReminders = [
-    ...(data.reminders ? ['签到提醒'] : []),
-    ...(data.examReminders ? ['考试提醒'] : []),
-    ...(data.classReminders ? ['课前提醒'] : []),
-    ...attemptedReminders,
-  ];
   const visibleBlocked = blockedReminders.filter(name => relevantReminders.includes(name));
+  const channelsUnavailable = Platform.OS === 'android' && Number(Platform.Version) < 26;
   const openSettings = () => { void Linking.openSettings().catch(() => showSystemToast('无法打开系统设置')); };
   return <DetailScreen title="设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>通知</Text>
-    {!batteryExempt && <Note action="打开系统设置" onPress={openSettings}>提醒功能需要允许自启动，并将省电策略设为无限制。</Note>}
-    {visibleBlocked.length > 0 && <Note tone="warning" action="打开系统设置" onPress={openSettings}>{visibleBlocked.join('、')}受系统通知权限或频道限制，请在系统设置中允许通知。</Note>}
+    {!channelsUnavailable && !batteryExempt && <Note action="打开系统设置" onPress={openSettings}>提醒功能需要允许自启动，并将省电策略设为无限制。</Note>}
+    {visibleBlocked.length > 0 && (channelsUnavailable
+      ? <Note tone="warning">{visibleBlocked.join('、')}需要 Android 8.0 或更高版本，当前系统不支持。</Note>
+      : <Note tone="warning" action="打开系统设置" onPress={openSettings}>{visibleBlocked.join('、')}受系统通知权限或频道限制，请在系统设置中允许通知。</Note>)}
     <RowGroup>
       <SettingRow icon="notifications-outline" title="签到提醒" trailing={<Switch disabled={!schoolRemindersAvailable || changingReminder || data.loggingIn} accessibilityLabel="签到提醒" value={data.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
         void toggleReminder(enabled);

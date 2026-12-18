@@ -37,7 +37,7 @@ export type ExamOffset = typeof examOffsets[number];
 export const defaultExamOffsets: ExamOffset[] = [60, 1440];
 
 export function examReminderPlan(accountId: number | null, exams: Exam[], offsets: ExamOffset[], now: number) {
-  if (!accountId) return [];
+  if (!accountId || !offsets.length) return [];
   return exams.filter(exam => exam.startAt > now).flatMap(exam => offsets.map(offset => ({
     identifier: 'school-exam:' + accountId + ':' + exam.id + ':' + offset,
     accountId, exam, offset, at: exam.startAt - offset * 60000,

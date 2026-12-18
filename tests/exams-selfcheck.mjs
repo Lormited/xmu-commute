@@ -34,7 +34,10 @@ test('reconciliation plans selected offsets for exams that have not started in C
     ['school-exam:42:1:15', startAt - 15 * 60000],
   ]);
   assert.deepEqual(examReminderPlan(null, [exam], [15], startAt - 3600000), []);
-  assert.deepEqual(examReminderPlan(42, [exam], [], startAt - 3600000), []);
+  let examReads = 0;
+  const unusedExams = Array.from({ length: 24 }, (_, i) => ({ ...exam, id: String(i), get startAt() { examReads++; return startAt; } }));
+  assert.deepEqual(examReminderPlan(42, unusedExams, [], startAt - 3600000), []);
+  assert.equal(examReads, 0, 'empty offsets need no exam start times');
   assert.deepEqual(examReminderPlan(42, [exam], [15], startAt), []);
 });
 
