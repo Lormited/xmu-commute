@@ -1987,7 +1987,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView', ScrollView: 'AnimatedScrollView' },
       useSharedValue: shared, useAnimatedStyle: factory => factory(), cancelAnimation() {}, withTiming: value => value,
       withRepeat: value => value, Easing: { linear: value => value } },
-    '@expo/vector-icons': {}, 'expo-blur': { BlurView: 'BlurView' }, 'expo-linear-gradient': {},
+    '@expo/vector-icons/Ionicons': {}, 'expo-blur': { BlurView: 'BlurView' }, 'expo-linear-gradient': {},
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }, './press-guard': pressGuard,
     './page-scroll': pageScroll, './status-motion': {}, './haptics': haptics,
   });

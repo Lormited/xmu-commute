@@ -195,7 +195,7 @@ function screen(learning, params, { location = {}, platform = 'android', parent,
       if (name === '@/style-options') return styleOptions;
       if (name === '@/notification-bridge') return { NotificationBridge: () => null };
       if (name === '@/version-update-view') return { VersionUpdateProvider: ({ children }) => children };
-      if (name === 'expo-font' || name === 'expo-status-bar' || name === '@expo/vector-icons' || name === 'react-native-safe-area-context' || name === 'react-native-gesture-handler') return {};
+      if (name === 'expo-font' || name === 'expo-status-bar' || name === '@expo/vector-icons/Ionicons' || name === 'react-native-safe-area-context' || name === 'react-native-gesture-handler') return {};
       return require(name);
     }
   });
