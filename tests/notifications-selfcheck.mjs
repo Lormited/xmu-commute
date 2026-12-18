@@ -1188,7 +1188,6 @@ test('cold and warm taps wait for readiness and accept only the current account 
     'expo-router': { router: { push: route => routes.push(route) }, useRootNavigationState: () => ({ key }) },
     'expo-notifications': api, './learning-context': { useLearning: () => ({ data: { ready } }) },
     './school-reminder-device': { schoolLearning: { getSnapshot: () => ({ authenticated: true, account: { lntId: 41 } }) } },
-    './runtime-logger': { logRuntime: () => {} },
   });
   bridge.NotificationBridge(); await flush();
   assert.equal(listener, undefined);
@@ -1221,12 +1220,13 @@ test('cold and warm taps wait for readiness and accept only the current account 
   listener(last = makeResponse('school-exam:display:41:synthetic', { source: 'school-exam', accountId: 41 }));
   listener(last = makeResponse('school-class:41:synthetic', { source: 'school-class', accountId: 41 }));
   await flush();
+  assert.equal(last, null, 'tapping a class reminder consumes only its response');
   assert.equal(routes.length, 5);
   assert.equal(routes[3].params.id, '81');
   assert.equal(routes[4], '/exams');
   listener(last = makeResponse('button', { source: 'school', rollcallId: '81', accountId: 41 }, monday(10), 'school-attendance-open'));
   assert.equal(routes[5].params.id, '81', 'a new click on the same still-present notification reopens its sheet');
-  assert.deepEqual(dismissed, ['school-class:41:synthetic']);
+  assert.deepEqual(dismissed, [], 'opening the app from a class reminder leaves it presented');
   cleanup();
   assert.equal(removed, 1);
   listener(makeResponse('after-cleanup', { source: 'school', rollcallId: '100' })); await flush();

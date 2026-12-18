@@ -32,10 +32,6 @@ class SchoolNotificationsService : NotificationsService() {
     fun retainClassReminderDeliveries(context: Context, owners: Set<Long>) = synchronized(notificationLock) {
       SchoolNotificationPresentation.retainClassReminderDeliveries(context, owners)
     }
-
-    fun dismissClassNotifications(context: Context) = synchronized(notificationLock) {
-      SchoolNotificationPresentation.dismissClassNotifications(context)
-    }
   }
 
   override fun handleIntent(context: Context, intent: Intent) = synchronized(notificationLock) {
@@ -316,13 +312,6 @@ internal object SchoolNotificationPresentation {
     val pending = classIntent(context, tag, UPDATE_ACTION, PendingIntent.FLAG_NO_CREATE) ?: return
     checkNotNull(context.getSystemService(AlarmManager::class.java)).cancel(pending)
     pending.cancel()
-  }
-
-  fun dismissClassNotifications(context: Context) {
-    val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
-    val active = manager.activeNotifications.mapNotNull { it.tag }.filter(::isClassReminder)
-    val delivered = deliveredClasses(context).all.filter { (_, value) -> value is Long && value > 0 }.keys
-    (active + delivered).distinct().forEach { dismissClassNotification(context, it) }
   }
 
   fun dismissClassNotification(context: Context, tag: String) {

@@ -4,7 +4,6 @@ import { router, useRootNavigationState } from 'expo-router';
 import type { NotificationResponse } from 'expo-notifications';
 import { useLearning } from './learning-context';
 import { schoolLearning } from './school-reminder-device';
-import { logRuntime } from './runtime-logger';
 
 export function NotificationBridge() {
   const { demo, data: { ready } } = useLearning();
@@ -33,8 +32,6 @@ export function NotificationBridge() {
             router.push({ pathname: '/attendance', params: { id: rollcallId } });
           } else if (source === 'school-exam' && snapshot && !snapshot.loggingIn && snapshot.account && accountId === snapshot.account.lntId) {
             router.push('/exams');
-          } else if (source === 'school-class') {
-            void api.dismissNotificationAsync(identifier).catch(error => { void logRuntime('notification', 'failed', error); });
           }
           if (active && sameResponse(api.getLastNotificationResponse())) {
             api.clearLastNotificationResponse();
