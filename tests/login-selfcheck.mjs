@@ -64,8 +64,8 @@ test('未登录的学习数据入口打开同一登录页', async () => {
   await learning.restore();
   const app = page('../app/login.tsx', learning);
   const gate = app.ui.ResourceBlock({ resource: 'lnt', emptyTitle: '暂无作业' });
-  assert.equal(gate.props.action, '学校统一登录');
-  gate.props.onPress();
+  const login = findElement(gate.type(gate.props), node => node.props.label === '学校统一登录');
+  login.props.onPress();
   assert.deepEqual(app.routes, [{ method: 'push', href: '/login' }]);
   assert.equal(learning.getSnapshot().loggingIn, false);
 });

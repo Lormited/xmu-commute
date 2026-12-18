@@ -2058,10 +2058,12 @@ function pages(f, { development = true, reminders = null } = {}) {
     'expo-router': { router, useFocusEffect: callback => scheduleFocusEffects.push(callback) }, '@/swipe-pages': { SwipePages: 'SwipePages' } });
   function renderSchedule() { scheduleFocusEffects.length = 0; return schedulePage.default(); }
   const conflictsPage = loadPage('../app/conflicts.tsx', { ...pageMocks, 'expo-router': { router, useLocalSearchParams: () => params } });
-  function expand(node) {
+  function expand(node, renderedUi = []) {
     if (!React.isValidElement(node)) return node;
-    if (typeof node.type === 'function' && !Object.values(ui).includes(node.type)) return expand(node.type(node.props));
-    return React.cloneElement(node, undefined, ...React.Children.toArray(node.props.children).map(expand));
+    if (typeof node.type === 'function' && (renderedUi.includes(node.type) || !Object.values(ui).includes(node.type))) {
+      return expand(node.type(node.props), renderedUi);
+    }
+    return React.cloneElement(node, undefined, ...React.Children.toArray(node.props.children).map(child => expand(child, renderedUi)));
   }
   const find = (root, predicate) => findElement(root, node => predicate(node.props, node));
   function screen(page) {
@@ -2071,6 +2073,8 @@ function pages(f, { development = true, reminders = null } = {}) {
   }
   return {
     navigations, toasts, copied, openedUrls, find, expand, todoClock, derivations,
+    renderCards: node => expand(node.type === ui.Screen ? React.createElement(React.Fragment, null, node.props.children) : node,
+      [ui.ResourceBlock, ui.AccountCard, ui.StateCard, ui.Glass, ui.Button]),
     get pulses() { return pulses; },
     get sliderTicks() { return sliderTicks; },
     get stateUpdates() { return stateUpdates; },
@@ -2721,7 +2725,7 @@ test('learning tabs use independent school collections, preserve switching, and 
     await f.learning.logout(); app.render();
     page = app.learningPage(); pager = app.find(page, props => typeof props?.children === 'function');
     const loggedOut = pager.props.children(1);
-    assert.equal(loggedOut.type(loggedOut.props).props.action, '学校统一登录');
+    assert.ok(app.find(app.renderCards(loggedOut), props => props?.label === '学校统一登录'));
     assert.doesNotMatch(JSON.stringify(app.courseDetail('3')), /001-A|学校课程/);
   }
 });
@@ -3619,7 +3623,7 @@ test('today renders school course cards by starting section', async () => {
   assert.deepEqual(React.Children.toArray(carousel.props.children).map(card => card.props.children.props.session.start), [0, 1]);
 });
 
-test('today keeps the course card size, position and attendance gap on lesson-free days', async () => {
+test('today shows the course carousel, account-style empty card, or unfetched prompt', async () => {
   const monday = Date.parse('2026-11-16T09:30:00+08:00');
   const tuesday = { WID: 'tuesday', BJDM: '001-A', KCMC: '周二课程', JASMC: '教室', JSXM: '张老师', XQ: 2, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
   for (const [scenario, rows] of [['one lesson', [{ ...tuesday, XQ: 1 }]], ['classes on another day', [tuesday]], ['empty timetable', []], ['no timetable cache', null]]) {
@@ -3638,25 +3642,42 @@ test('today keeps the course card size, position and attendance gap on lesson-fr
     if (rows) {
       const activity = app.find(app.today(), (props, node) => props?.style?.marginTop != null && app.find(node, p => p?.label?.includes('去签到')));
       assert.equal(activity.props.style.marginTop, 2, scenario);
+    }
+    if (scenario === 'one lesson') {
       const carousel = app.find(courseArea, props => props?.horizontal);
-      const card = carousel ? app.find(carousel, props => props?.session) : app.find(courseArea, props => props?.title === '今天没有课程');
+      const card = app.find(carousel, props => props?.session);
       const style = Object.assign({}, ...[card.type(card.props).props.style].flat());
       assert.equal(style.width, 300, scenario);
       assert.equal(style.minHeight, 218, scenario);
-      if (scenario === 'one lesson') {
-        assert.equal(carousel.props.contentContainerStyle.paddingHorizontal, 50);
-        assert.equal(carousel.props.contentContainerStyle.paddingBottom, 20);
-        continue;
-      }
-      assert.equal(style.alignSelf, 'center', scenario);
-      assert.equal(style.marginBottom, 20, scenario);
+      assert.equal(carousel.props.contentContainerStyle.paddingHorizontal, 50);
+      assert.equal(carousel.props.contentContainerStyle.paddingBottom, 20);
+      assert.equal(app.find(courseArea, props => props?.title === '今天没有课程'), undefined);
+      continue;
     }
     const title = rows === null ? '尚未获取数据' : '今天没有课程';
     const card = app.find(courseArea, props => props?.title === title);
     assert.ok(card, scenario);
     const rendered = card.type(card.props);
-    assert.ok(app.find(rendered, props => props?.accessibilityRole === 'header' && props.children === title), scenario);
-    assert.ok(app.find(rendered, props => props?.name === (rows === null ? 'file-tray-outline' : 'sunny-outline')), scenario);
+    const heading = app.find(rendered, props => props?.accessibilityRole === 'header' && props.children === title);
+    assert.ok(heading, scenario);
+    if (rows === null) {
+      assert.ok(app.find(rendered, props => props?.name === 'file-tray-outline'));
+      assert.ok(app.find(rendered, props => props?.children === '请刷新后查看。'));
+    } else {
+      const surface = Object.assign({}, ...rendered.type(rendered.props).props.style);
+      assert.equal(surface.marginHorizontal, 24, scenario);
+      assert.equal(surface.padding, 24, scenario);
+      assert.equal(surface.minHeight, 170, scenario);
+      assert.equal(surface.justifyContent, 'space-between', scenario);
+      assert.equal(surface.backgroundColor, 'rgba(255,255,255,0.52)', scenario);
+      assert.equal(surface.borderRadius, 28, scenario);
+      const icon = app.find(rendered, props => props?.name === 'sparkles-outline');
+      assert.equal(icon?.props.size, 32, scenario);
+      assert.equal(icon?.props.color, '#9d86ae', scenario);
+      assert.equal(heading.props.style.fontSize, 24, scenario);
+      assert.equal(heading.props.style.lineHeight, 32, scenario);
+      assert.equal(heading.props.style.fontWeight, '600', scenario);
+    }
     assert.equal(app.find(courseArea, props => props?.horizontal), undefined, scenario);
   }
 });
@@ -4294,18 +4315,66 @@ test('T38/T39 demo applies the saved Today homework limit and keeps the full Lea
   }
 });
 
+test('six signed-out pages show the profile account card and open school login', async () => {
+  const f = fixture();
+  await f.learning.restore();
+  const app = pages(f);
+  app.todoClock.now = Date.parse('2026-11-16T09:30:00+08:00');
+  for (const accountCardStyle of ['stacked', 'original']) {
+    await f.learning.setSettings({ accountCardStyle });
+    app.render();
+    const profile = app.profile(), history = app.historyPage(), learning = app.learningPage();
+    assert.equal(profile.props.title, '我的');
+    assert.equal(history.props.title, '历史签到');
+    assert.equal(learning.props.title, '学习');
+    assert.match(app.schedulePage().props.title, /^第 \d+ 周$/);
+    assert.equal(app.today().props.title, '11月16日 星期一');
+    assert.equal(app.examsPage().props.title, '考试安排');
+    assert.ok(app.find(profile, props => props?.title === '切换账号'));
+    assert.ok(app.find(profile, props => props?.title === '历史签到'));
+    assert.ok(app.find(profile, props => props?.title === '考试安排'));
+    assert.ok(app.find(learning, props => props?.labels?.join('、') === '作业、课程'));
+    assert.ok(app.find(history, props => props?.labels?.join('、') === '当日、全部'));
+    const learningSegment = app.find(learning, props => props?.max === 1).props.children;
+    const expectedFontSize = accountCardStyle === 'original' ? 22 : 24;
+    const expectedIconSize = accountCardStyle === 'original' ? 28 : 32;
+    for (const [label, page] of [
+      ['我的', profile], ['今日', app.today()], ['课表', app.schedulePage()],
+      ['学习 · 作业', learningSegment(0)], ['学习 · 课程', learningSegment(1)],
+      ['历史签到 · 当日', app.historyContents(0)], ['历史签到 · 全部', app.historyContents(1)],
+      ['考试安排', app.examsPage()],
+    ]) {
+      const tree = app.renderCards(page);
+      const heading = app.find(tree, props => props?.children === '未登录');
+      const surface = app.find(tree, (props, node) => props?.style?.[0]?.borderRadius === 28 &&
+        !!app.find(node, child => child?.children === '未登录'));
+      assert.equal(heading?.props.style.fontSize, expectedFontSize, label);
+      assert.equal(surface?.props.style[1].marginHorizontal, 24, label);
+      assert.equal(surface?.props.style[1].padding, 24, label);
+      const icon = app.find(surface, props => props?.name === 'sparkles-outline');
+      assert.equal(icon?.props.size, expectedIconSize, label);
+      const login = app.find(surface, props => props?.label === '学校统一登录');
+      assert.equal(login?.props.disabled, false, label);
+      login.props.onPress();
+      assert.deepEqual(app.navigations.pop(), ['push', '/login'], label);
+    }
+  }
+  assert.deepEqual(f.calls, []);
+});
+
 test('T39 logged-out demo opens Today, uses saved appearance and closes without persisting a user', async () => {
   const f = fixture();
   await f.learning.restore();
   await f.learning.setSettings({ developerModeUnlocked: true, developerMode: true, showWeekends: true, accountCardStyle: 'original' });
   const app = pages(f);
   app.render();
-  const todayLogin = () => app.find(app.today(), props => props?.action === '学校统一登录');
+  const todayLogin = () => app.find(app.renderCards(app.today()), props => props?.label === '学校统一登录');
   const demo = switchDemo(app, '示例数据');
   assert.equal(todayLogin(), undefined);
   assert.equal(await demo.login(credentials), false);
-  assert.ok(app.find(app.profile(), props => props?.children === '林知夏'));
-  assert.ok(app.find(app.profile(), props => props?.accessibilityLabel === '学号，20260101234567'));
+  const demoProfile = app.renderCards(app.profile());
+  assert.ok(app.find(demoProfile, props => props?.children === '林知夏'));
+  assert.ok(app.find(demoProfile, props => props?.accessibilityLabel === '学号，20260101234567'));
   assert.equal(demo.data.accountCardStyle, 'original');
   assert.equal(demo.data.showWeekends, true);
   assert.equal(pages(f).render().data.account, null);

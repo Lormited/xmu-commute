@@ -5,8 +5,8 @@ import { useLearning } from '@/learning-context';
 import { methodLabel, schoolClock, todayAttendanceLabel, type Course, type Method } from '@/learning-model';
 import { currentCourseIndex, schoolWeekday } from '@/schedule';
 import { todayAttendanceStatuses } from '@/learning';
-import { TodayCourseCard, todayCardHeight } from '@/today-course-card';
-import { Glass, Icon, ResourceBlock, RowGroup, Screen, Section, StateCard, Tap, TodoRow, c, s } from '@/ui';
+import { TodayCourseCard } from '@/today-course-card';
+import { AccountCard, Glass, Icon, ResourceBlock, RowGroup, Screen, Section, Tap, TodayEmptyCard, TodoRow, c, s } from '@/ui';
 
 export default function Today() {
   const { data, simulation, todayDate, todos: list, timetable } = useLearning();
@@ -25,7 +25,7 @@ export default function Today() {
   const title = schoolClock(todayDate).toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'long' }).replace(/\s*星期/, ' 星期');
   const hasAttendance = !!simulation || data.rollcalls.length > 0;
   const courseId = today[courseIndex]?.id;
-  const cardWidth = Math.min((courseId ? carouselWidth : width) - 84, 300);
+  const cardWidth = Math.min(carouselWidth - 84, 300);
   const offset = Math.max(0, courseIndex) * (cardWidth + 12);
   const centerCourse = useCallback(() => carousel.current?.scrollTo({ x: offset, animated: false }), [offset]);
   useEffect(() => { contentWidth.current = null; centerCourse(); }, [centerCourse, courseId, todayDate]);
@@ -47,7 +47,7 @@ export default function Today() {
   </View>;
   if (!data.account) return <Screen tab title={title}>
     {attendanceCards}
-    <StateCard icon="school-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={() => router.push('/login')} />
+    <AccountCard />
   </Screen>;
   const preview = data.homeworkLimit === 'all' ? list : list.slice(0, data.homeworkLimit);
   return <Screen tab resource="jw" title={title}>
@@ -66,7 +66,7 @@ export default function Today() {
             <TodayCourseCard session={session} course={course} width={cardWidth} attendance={status} />
           </Tap>;
         })}
-      </ScrollView> : <StateCard icon="sunny-outline" title="今天没有课程" style={{ alignSelf: 'center', width: cardWidth, minHeight: todayCardHeight, marginBottom: 20 }} />}
+      </ScrollView> : <TodayEmptyCard title="今天没有课程" />}
     </ResourceBlock>
     {attendanceCards}
     <View style={{ marginTop: (list.length || hasAttendance) ? 23 : 43 }}>

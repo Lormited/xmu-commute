@@ -21,6 +21,7 @@ export type IconName = keyof typeof Ionicons.glyphMap;
 export function Icon({ name, size = 21, color = c.icon }: { name: IconName; size?: number; color?: string }) {
   return <Ionicons name={name} size={size} color={color} />;
 }
+const accountCardIcon = { name: 'sparkles-outline', size: 32, color: '#9d86ae' } as const;
 export function Tap({ children, onPress, onLongPress, label, style, disabled = false, testID, hitSlop = 4, role = 'button', accessibilityHint, accessibilityState, haptic = false }: {
   children?: ReactNode; onPress: () => void; onLongPress?: () => void; label?: string; style?: StyleProp<ViewStyle>; disabled?: boolean; testID?: string; hitSlop?: number; role?: AccessibilityRole; accessibilityHint?: string; accessibilityState?: AccessibilityState; haptic?: boolean;
 }) {
@@ -120,6 +121,29 @@ export function Button({ label, onPress, secondary = false, disabled = false, ic
 export function Badge({ children }: { children: ReactNode }) {
   return <View style={s.badge}><Text style={{ fontSize: 11, fontWeight: '500', color: c.secondary, lineHeight: 17 }}>{children}</Text></View>;
 }
+export function AccountCard() {
+  const { data } = useLearning();
+  const { account, accountCardStyle, loggingIn } = data;
+  const original = accountCardStyle === 'original';
+  const number = account?.studentNumber || '学校账号';
+  const studentNumber = <Text selectable accessibilityLabel={account ? '学号，' + number : undefined} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ ...s.accountCardTitle, fontSize: original ? 22 : 24, letterSpacing: 0.2, fontVariant: ['tabular-nums'] }}>{account ? number : '未登录'}</Text>;
+  const name = <Text style={{ fontSize: 13, lineHeight: 20, color: c.muted }}>{account?.name}</Text>;
+  const badge = <Badge>学校账号</Badge>;
+  return <Glass style={s.accountCard}>
+    <View style={[s.between, { gap: 12 }]}>
+      {original ? <View style={{ flex: 1, minWidth: 0 }}>{studentNumber}</View> : <Icon {...accountCardIcon} />}
+      {original ? <Icon {...accountCardIcon} size={28} /> : account && badge}
+    </View>
+    {original ? account && <View style={s.between}>{name}{badge}</View> : <View style={{ gap: 6 }}>{studentNumber}{account && name}</View>}
+    {!account && <Button label="学校统一登录" busy={loggingIn} onPress={() => router.push('/login')} />}
+  </Glass>;
+}
+export function TodayEmptyCard({ title }: { title: string }) {
+  return <Glass style={{ ...s.accountCard, marginBottom: 20 }}>
+    <Icon {...accountCardIcon} />
+    <Text accessibilityRole="header" style={s.accountCardTitle}>{title}</Text>
+  </Glass>;
+}
 export function Note({ children, tone = 'neutral', action, onPress }: { children: ReactNode; tone?: 'neutral' | 'warning' | 'success'; action?: string; onPress?: () => void }) {
   const color = tone === 'warning' ? c.amber : tone === 'success' ? c.green : c.muted;
   return <View style={[s.note, { backgroundColor: tone === 'warning' ? '#faf3e8' : tone === 'success' ? '#edf4ef' : '#f5eff8' }]}><View style={[s.inline, { alignItems: 'flex-start', gap: 9 }]}><Icon name={tone === 'success' ? 'checkmark-circle-outline' : 'information-circle-outline'} color={color} size={18} /><Text selectable style={{ flex: 1, fontSize: 13, lineHeight: 21, color: c.secondary }}>{children}</Text></View>{action && onPress && <Tap onPress={onPress} label={action} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 27 }}><Text style={s.actionText}>{action} →</Text></Tap>}</View>;
@@ -129,7 +153,7 @@ export function SchoolLoginNotice() {
 }
 export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
   const { data } = useLearning();
-  if (!data.account) return <StateCard icon="lock-closed-outline" title="登录后查看学习数据" action="学校统一登录" busy={data.loggingIn} onPress={() => router.push('/login')} />;
+  if (!data.account) return <AccountCard />;
   const [count, fetchedAt] = resource === 'jw' ? [data.schedule?.rows.length, data.scheduleAt]
     : resource === 'courses' ? [data.courses.length, data.coursesAt]
     : resource === 'history' ? [data.history.length, data.historyAt]
@@ -139,8 +163,8 @@ export function ResourceBlock({ resource, children, emptyTitle, emptyDescription
   if (!count && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
   return <>{children}</>;
 }
-export function StateCard({ icon, title, description, action, onPress, busy, haptic = false, style }: { style?: ViewStyle; icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; busy?: boolean; haptic?: boolean }) {
-  return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 16, ...style }}><View style={s.bigIcon}><Icon name={icon} color={c.accent} size={28} /></View><Text accessibilityRole="header" style={s.cardTitle}>{title}</Text>{description && <Text selectable style={s.body}>{description}</Text>}{action && onPress && <Button haptic={haptic} secondary label={action} onPress={onPress} busy={busy} />}</Glass>;
+export function StateCard({ icon, title, description, action, onPress, haptic = false }: { icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; haptic?: boolean }) {
+  return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 16 }}><View style={s.bigIcon}><Icon name={icon} color={c.accent} size={28} /></View><Text accessibilityRole="header" style={s.cardTitle}>{title}</Text>{description && <Text selectable style={s.body}>{description}</Text>}{action && onPress && <Button haptic={haptic} secondary label={action} onPress={onPress} />}</Glass>;
 }
 export function RowGroup({ children }: { children: ReactNode }) {
   const { data } = useLearning();
@@ -179,6 +203,8 @@ export const s = StyleSheet.create({
   inline: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   glass: { backgroundColor: 'rgba(255,255,255,0.52)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.85)', borderRadius: 28, borderCurve: 'continuous', overflow: 'hidden', boxShadow: '0 7px 20px rgba(83,55,95,0.055)' },
+  accountCard: { marginHorizontal: 24, padding: 24, gap: 28, minHeight: 170, justifyContent: 'space-between' },
+  accountCardTitle: { fontSize: 24, lineHeight: 32, color: c.ink, fontWeight: '600' },
   headerTitle: { fontSize: 20, fontWeight: '600', color: c.ink, lineHeight: 29 },
   srStatus: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 },
   title: { fontSize: 23, fontWeight: '600', letterSpacing: -0.5, color: c.ink, lineHeight: 33 },

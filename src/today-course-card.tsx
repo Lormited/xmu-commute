@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { sessionTime, todayAttendanceLabel, type Course, type Session, type TodayAttendance } from './learning-model';
 import { Glass, Icon, c } from './ui';
 
-export const todayCardHeight = 218;
+const todayCardHeight = 218;
 
 export function TodayCourseCard({ session, course, width, attendance }: { session: Session; course: Course; width: number; attendance: TodayAttendance }) {
   const color = attendance === 'signed' ? c.green : attendance === 'not-signed' ? c.red : c.muted;
