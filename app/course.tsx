@@ -1,9 +1,8 @@
 import { useEffect, useMemo } from 'react';
-import { Clipboard, Linking, Text, View } from 'react-native';
+import { Clipboard, Image, Linking, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import Svg, { Path } from 'react-native-svg';
 import { useLearning } from '@/learning-context';
-import { Button, DetailScreen, Note, Tap, c, s } from '@/ui';
+import { Button, DetailScreen, Note, Tap, s } from '@/ui';
 import { lightFeedback } from '@/haptics';
 import { showSystemToast } from '@/system-toast';
 
@@ -37,14 +36,12 @@ export default function CourseDetail() {
             lightFeedback();
             showSystemToast('已复制');
           }}>{groupNumber.text}</Text>{'\u2060'}
-          <Tap label="打开 QQ 群名片" role="link" style={{ width: 24, height: 20, alignItems: 'center', justifyContent: 'center' }} onPress={() => {
+          {/* Inline views sit above the text baseline on Android. */}
+          <Tap label="打开 QQ 群名片" role="link" style={{ width: 24, height: 18, alignItems: 'center', justifyContent: 'center', transform: [{ translateY: 4 }] }} onPress={() => {
             void Linking.openURL(`mqqapi://card/show_pslcard?src_type=internal&version=1&uin=${groupNumber.digits}&card_type=group&source=qrcode`)
               .catch(() => showSystemToast('无法打开 QQ'));
           }}>
-            <Svg width={18} height={18} viewBox="0 0 24 24" accessible={false}>
-              <Path d="M5.5 11c0-5 2.5-8.5 6.5-8.5s6.5 3.5 6.5 8.5l2 4.5c.6 1.4-.7 2.1-2.1 1.5l-1.4-.8c0 1.2-.4 2-1 2.7l2.4 1c.9.4.7 1.6-.3 1.6H5.9c-1 0-1.2-1.2-.3-1.6l2.4-1c-.6-.7-1-1.5-1-2.7l-1.4.8c-1.4.6-2.7-.1-2.1-1.5L5.5 11Z M6 11c3.5 1.4 8.5 1.4 12 0 M15 12l.5 3 M9.5 7.5v.5m5-.5v.5 M11 9.5q1 1 2 0"
-                fill="none" stroke={c.icon} strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />
-            </Svg>
+            <Image source={require('../assets/qq.png')} style={{ width: 15, height: 18 }} resizeMode="contain" accessible={false} />
           </Tap>
           {group.slice(groupNumber.start + groupNumber.text.length)}
         </> : group}</Text>

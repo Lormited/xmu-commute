@@ -1926,7 +1926,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     AppState: { currentState: 'active', addEventListener(_event, listener) {
     todoClock.listeners.add(listener);
     return { remove() { todoClock.listeners.delete(listener); } };
-  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
+  } }, Platform: { OS: 'android' }, View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', Switch: 'Switch', TextInput: 'TextInput', Pressable: 'Pressable',
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: value => value }, useWindowDimensions: () => ({ width: 400, height: f.windowHeight ?? 800 }) };
   const systemToast = loadPage('../src/system-toast.ts', { 'react-native': native });
@@ -2050,7 +2050,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   });
   function renderLearning() { cursor = 180; return learningPage.default(); }
   const params = { id: '3' };
-  const courseDetail = loadPage('../app/course.tsx', { ...pageMocks, '@/haptics': haptics, 'react-native-svg': { default: 'Svg', Path: 'SvgPath' },
+  const courseDetail = loadPage('../app/course.tsx', { ...pageMocks, '@/haptics': haptics, '../assets/qq.png': 1,
     'expo-router': { router, useLocalSearchParams: () => params } });
   const todoDetails = loadPage('../app/todo.tsx', { ...pageMocks, react, 'expo-file-system': { Directory: { pickDirectoryAsync: async () => f.todoDirectory } }, '@/school-reminder-device': { schoolLearning: f.learning }, '@/learning': learningModule,
     'expo-router': { useLocalSearchParams: () => params } });
@@ -2745,6 +2745,8 @@ test('timetable refresh stores each teaching class group once and restores the a
   const f = await boundFixture(learningFixture({ refreshSchedule: true }));
   await f.learning.restore();
   let groupPublished = false, unavailable = false;
+  const firstStarted = deferred(), finishFirst = deferred();
+  let pauseFirst = true;
   f.learningNow = () => Date.parse('2026-11-16T07:30:00+08:00');
   const path = '/gsapp/sys/wdkbapp/wdkcb/acquireJxbxx.do';
   const row = { WID: 'class-row', BJDM: course.course_code, KCMC: '测试课程', XQ: 1,
@@ -2761,8 +2763,14 @@ test('timetable refresh stores each teaching class group once and restores the a
     if (url.endsWith(path)) {
       assert.equal(options.method, 'POST');
       assert.equal(new Headers(options.headers).get('Content-Type'), 'application/x-www-form-urlencoded');
-      if (unavailable) throw Error('offline');
-      if (options.body === 'BJDM=empty-class') return response(url, { success: true, data: [] });
+      if (options.body === 'BJDM=empty-class') {
+        if (pauseFirst) {
+          firstStarted.resolve();
+          await finishFirst.promise;
+        }
+        if (unavailable) throw Error('offline');
+        return response(url, { success: true, data: [] });
+      }
       if (options.body === 'BJDM=failed-class') return response(url, { success: false }, 500);
       if (options.body === 'BJDM=unrecognized-format') return response(url, { success: true, data: [{ BJQH: '请加 QQ: 987654321' }] });
       if (options.body === 'BJDM=missing-field') return response(url, '<html></html>', 200, 'text/html');
@@ -2771,10 +2779,18 @@ test('timetable refresh stores each teaching class group once and restores the a
     }
   };
   const requests = () => f.calls.filter(call => call.url.endsWith(path)).map(call => call.options.body);
-  assert.equal(await f.learning.refresh(), true);
-  await tick();
   const initialRequests = ['BJDM=empty-class', 'BJDM=failed-class', 'BJDM=missing-field', 'BJDM=001-A', 'BJDM=other-class', 'BJDM=unrecognized-format'];
-  assert.deepEqual(requests(), initialRequests);
+  const refreshing = f.learning.refresh();
+  try {
+    await firstStarted.promise;
+    await tick();
+    assert.deepEqual(requests(), initialRequests, 'every class starts while the first request is pending');
+    assert.equal(f.learning.getSnapshot().schedule, null);
+  } finally {
+    pauseFirst = false;
+    finishFirst.resolve();
+    assert.equal(await refreshing, true);
+  }
   const reopened = fixture(f.files);
   await reopened.learning.restore();
   const view = scheduleModule.schoolScheduleView(reopened.learning.getSnapshot());
@@ -2789,9 +2805,9 @@ test('timetable refresh stores each teaching class group once and restores the a
   const beforeFailure = requests().length;
   assert.equal(await f.learning.refresh(), true, 'a failed class detail request still saves the valid timetable');
   await tick();
-  assert.deepEqual(requests().slice(beforeFailure), ['BJDM=empty-class'], 'transport failure stops the remaining lookups');
+  assert.deepEqual(requests().slice(beforeFailure), initialRequests, 'one failed request does not discard the other class results');
   let nextView = scheduleModule.schoolScheduleView(f.learning.getSnapshot());
-  assert.equal(nextView.courseFor('3').qqGroup, undefined);
+  assert.equal(nextView.courseFor('3').qqGroup, ' QQ: 123456789 ');
   assert.equal(nextView.courseFor('jw:other-class').qqGroup, undefined);
   unavailable = false;
   groupPublished = true;
@@ -2802,7 +2818,7 @@ test('timetable refresh stores each teaching class group once and restores the a
   assert.equal(nextView.courseFor('jw:other-class').qqGroup, ' QQ: 567890123 ', 'a group published after the first refresh becomes visible');
 });
 
-test('the first expired teaching-class request stops the lookups without renewing or replaying', async () => {
+test('expired teaching-class requests settle without renewing or replaying', async () => {
   const f = await boundFixture(learningFixture({ refreshSchedule: true }));
   await f.learning.restore();
   const row = { WID: 'first', BJDM: '001-A', KCMC: '测试课程', XQ: 1,
@@ -2814,7 +2830,7 @@ test('the first expired teaching-class request stops the lookups without renewin
   assert.equal(await f.learning.refresh(), true);
   await tick();
   assert.deepEqual(f.calls.filter(call => new URL(call.url).hostname !== 'lnt.xmu.edu.cn').map(call => new URL(call.url).pathname.split('/').at(-1)),
-    ['kfdxnxqcx.do', 'getZcxx.do', 'queryXspkjg.do', 'acquireJxbxx.do']);
+    ['kfdxnxqcx.do', 'getZcxx.do', 'queryXspkjg.do', 'acquireJxbxx.do', 'acquireJxbxx.do']);
   assert.equal(f.learning.getSnapshot().message, null);
   assert.equal(f.learning.getSnapshot().schedule.rows.length, 2);
 });
@@ -2876,7 +2892,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const englishTermName = 'Fall semester of the 2026-2027 academic year';
   f.handler = async (url, options) => url.includes('kfdxnxqcx') ? response(url, { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName, XNXQYWMC: englishTermName }] } } })
     : url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'monday-later', ZCMC: '10周' }, { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '学校教室 102', ZCMC: '8-10周，双周' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
-    : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? ' 请加群 １２３４５６７８９，备注姓名 ' : '群号待定，联系 123456789 或 ９８７６５４３２１' }] })
+    : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? ' 请加群 \n１２３４５６７８９，备注姓名 ' : '群号待定，联系 123456789 或 ９８７６５４３２１' }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = loginFixture(f);
   app.todoClock.now = morning;
@@ -2914,8 +2930,12 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.equal(app.pulses, copyPulses + 1);
   assert.equal(app.toasts.at(-1), '已复制');
   const qq = app.find(detail, props => props?.label === '打开 QQ 群名片');
-  assert.ok(app.find(qq, props => props?.fill === 'none' && props?.stroke));
-  assert.match(details, / 请加群 .*１２３４５６７８９.*\u2060.*打开 QQ 群名片.*，备注姓名 /);
+  assert.ok(app.find(qq, props => props?.source === 1 && props?.resizeMode === 'contain'));
+  assert.equal(qq.props.style.transform[0].translateY, 4);
+  assert.ok(app.find(detail, (props, node) => node.type === React.Fragment
+    && props.children?.[0] === ' 请加群 \n' && props.children?.[1]?.props?.children === '１２３４５６７８９'
+    && props.children?.[2] === '\u2060' && props.children?.[3]?.props?.label === '打开 QQ 群名片'
+    && props.children?.[4] === '，备注姓名 '));
   qq.props.onPress();
   assert.deepEqual(app.openedUrls, ['mqqapi://card/show_pslcard?src_type=internal&version=1&uin=123456789&card_type=group&source=qrcode']);
   assert.match(details, /08:00 — 09:40/); assert.match(details, /10:10 — 11:50/); assert.match(details, /学校教室 101/); assert.match(details, /学校教室 102/); assert.match(details, /张老师/);
@@ -3014,6 +3034,7 @@ test('course list details retain the original fields and linked teacher outside 
   assert.ok(empty, 'a lesson-free today shows the empty card when the term has schedule rows');
   const details = JSON.stringify(app.courseDetail('3'));
   assert.match(details, /周二 08:00 — 08:45/); assert.match(details, /1-15周，单周/);
+  assert.doesNotMatch(details, /课程群号/);
   assert.doesNotMatch(details, /授课周|1、3、5、7、9、11、13、15|教学班代码|001-A/);
   assert.match(JSON.stringify(app.courseList()), /王老师/);
   assert.match(details, /学校教室 301/);
@@ -4084,8 +4105,8 @@ test('diagnostics distinguish a blocked exam entry from a committed timetable an
     assert.ok(events.some(event => JSON.stringify(event) === JSON.stringify(['jw-exam-entry', 'failed', 302, 'UNTRUSTED_REDIRECT_URL'])));
     assert.ok(events.some(([op, result, , code]) => op === 'jw-exams' && result === 'failed' && code === 'UNTRUSTED_LINK'));
     assert.ok(events.some(([op, result]) => op === 'jw-timetable' && result === 'success'));
-    assert.deepEqual(events.filter(([op]) => op === 'jw-course-group').map(([, result, , code]) => [result, code]), [
-      ['success', 'GROUP_FOUND'], ['success', 'GROUP_NOT_PROVIDED'], ['failed', 'INVALID_GROUP_FIELD'],
+    assert.deepEqual(events.filter(([op]) => op === 'jw-course-group').map(([, result, , code]) => [result, code]).sort(), [
+      ['failed', 'INVALID_GROUP_FIELD'], ['success', 'GROUP_FOUND'], ['success', 'GROUP_NOT_PROVIDED'],
     ]);
     const schedule = f.learning.getSnapshot().schedule;
     assert.equal(schedule.rows.length, 3);

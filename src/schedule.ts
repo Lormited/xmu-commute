@@ -105,29 +105,27 @@ export async function readSchedule(device: Pick<SchoolDevice, 'read'>, account: 
   const rows = scheduleRowsFrom(await device.read('jwSchedule', { jwTermCode }, account));
   const classes = new Set(rows.map(row => row.BJDM).filter(code => code.trim()));
   const groups = new Map<string, string>();
-  for (const code of classes) {
+  await Promise.all([...classes].map(async code => {
     let response;
     try {
       response = await device.read('jwClass', { classCode: code }, account) as { success?: unknown; data?: { BJQH?: unknown }[] } | null;
     } catch (error) {
       if (typeof error !== 'symbol') void logRuntime('jw-course-group', 'failed', error);
-      const failure = error as { code?: string; httpStatus?: number } | null;
-      if (failure?.code === 'INVALID_RESPONSE' || (failure?.code === 'HTTP_ERROR' && failure.httpStatus === 500)) continue;
-      break;
+      return;
     }
     if (response?.success !== true || !Array.isArray(response.data)) {
       void logRuntime('jw-course-group', 'failed', Error('INVALID_RESPONSE'));
-      continue;
+      return;
     }
     const values = response.data.map(row => row?.BJQH);
     const contents = values.filter((value): value is string => typeof value === 'string' && !!value.trim());
     if (!contents.length && values.some(value => value !== null && typeof value !== 'string')) {
       void logRuntime('jw-course-group', 'failed', { code: 'INVALID_GROUP_FIELD' });
-      continue;
+      return;
     }
     if (contents.length) groups.set(code, [...new Set(contents)].join('\n'));
     void logRuntime('jw-course-group', 'success', { code: contents.length ? 'GROUP_FOUND' : 'GROUP_NOT_PROVIDED' });
-  }
+  }));
   void logRuntime('jw-timetable', 'success', rows.length ? undefined : { code: 'EMPTY_TIMETABLE' }, Date.now() - started);
   return { jwTermCode, name, currentWeek, weeks, weekAt, rows, ...(groups.size ? { qqGroups: Object.fromEntries(groups) } : {}) };
 }
