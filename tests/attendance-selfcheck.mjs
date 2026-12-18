@@ -53,6 +53,7 @@ function screen(learning, params, { location = {}, platform = 'android', parent,
   const stackState = parent?.stackState ?? { routes: [{ key: 'tabs-1', name: '(tabs)' }], index: 0 };
   let route, nativeScene;
   const queries = [], toasts = [];
+  let settingsRequests = 0;
   const systemToast = { showSystemToast: message => toasts.push(message) };
   const screenHooks = [], providerHooks = [];
   let hooks = screenHooks, context;
@@ -112,7 +113,9 @@ function screen(learning, params, { location = {}, platform = 'android', parent,
     Date: class extends Date { static now() { return locationEpoch + now; } },
     require(name) {
       if (name === 'react') return react;
-      if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: platform }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value } };
+      if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: platform }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value },
+        Linking: { openSettings: async () => { settingsRequests++; } },
+      };
       if (name === 'expo-router') return { useLocalSearchParams: () => route.params, useNavigation: () => navigation, useIsFocused: () => focused };
       if (name === 'expo-location') return { Accuracy: { High: 4 }, ...location };
       if (name === 'expo-location/next') {
@@ -241,6 +244,7 @@ function screen(learning, params, { location = {}, platform = 'android', parent,
     get context() { return context; },
     rerender: render,
     page, navigationLog, toasts,
+    get settingsRequests() { return settingsRequests; },
     async flush() { await new Promise(resolve => setImmediate(resolve)); render(); },
     find,
     get backRequests() { return backRequests; },
@@ -701,7 +705,10 @@ function locationFix(position, timestamp = locationEpoch) {
 test('location attendance requests one high-accuracy Android system fix on tap and shows the school receipt', async () => {
   const calls = [];
   const { app, answers } = await realScreen(undefined, 'radar', '81', {
-    requestForegroundPermissions: async () => { calls.push('permission'); return { granted: true }; },
+    requestForegroundPermissions: async () => {
+      calls.push('permission');
+      return { status: 'granted', granted: true, canAskAgain: true, scope: 'whenInUse', accuracy: 'full', expires: 'never' };
+    },
     setLocationProvider: provider => calls.push(provider),
     getPosition: async options => {
       calls.push({ ...options });
@@ -714,6 +721,7 @@ test('location attendance requests one high-accuracy Android system fix on tap a
   assert.ok(app.find(node => node.type === 'Text' && node.props.children === '正在获取位置'));
   await app.flush();
   assert.deepEqual(calls, ['permission', 'Android', { profile: 'otherNavigation', timeout: 15, maxCachedAge: 0 }]);
+  assert.equal(app.find(node => node.props?.label === '继续签到'), undefined);
   assert.deepEqual(answers, [{ id: '81', position: {
     latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: 18, altitudeAccuracy: 3, heading: 0, speed: 0,
   } }]);
@@ -791,6 +799,104 @@ test('denied location permission and a failed location fix leave a retryable she
   assert.deepEqual(app.toasts, ['定位权限未允许', '无法获取当前位置', '无法获取当前位置']);
   assert.equal(reads, 2); assert.equal(answers.length, 0);
   assert.equal(app.state.rollcalls.length, 2);
+});
+
+test('permanent location denial offers system settings and requires a new tap after authorization', async () => {
+  const position = { latitude: 24.441, longitude: 118.103, accuracy: 7, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
+  let granted = false, reads = 0, permissions = 0;
+  const { app, answers } = await realScreen(undefined, 'radar', '81', {
+    requestForegroundPermissions: async () => {
+      permissions++;
+      return { status: granted ? 'granted' : 'denied', granted, canAskAgain: granted, scope: granted ? 'whenInUse' : 'notGranted', accuracy: granted ? 'full' : 'notGranted', expires: 'never' };
+    },
+    getPosition: async () => { reads++; return locationFix(position); },
+  });
+  const tap = () => app.find(node => node.props?.label === '获取位置并签到').props.onPress();
+  tap(); await app.flush();
+  assert.ok(app.find(node => node.type === 'Text' && typeof node.props.children === 'string' && /系统设置/.test(node.props.children)));
+  app.find(node => node.props?.label === '取消').props.onPress();
+  await app.flush();
+  assert.equal(app.settingsRequests, 0);
+  assert.equal(reads, 0); assert.deepEqual(answers, []);
+
+  tap(); await app.flush();
+  app.find(node => node.props?.label === '打开系统设置').props.onPress();
+  await app.flush();
+  assert.equal(app.settingsRequests, 1);
+  assert.equal(reads, 0); assert.deepEqual(answers, []);
+  granted = true;
+  app.blur(); app.focus(); await app.flush();
+  assert.equal(permissions, 2, 'returning from settings does not start attendance');
+  tap(); await app.flush();
+  assert.equal(reads, 1);
+  assert.deepEqual(answers, [{ id: '81', position }]);
+});
+
+test('approximate location needs explicit consent before one fix and submission', async () => {
+  const position = { latitude: 24.441, longitude: 118.103, accuracy: 1500, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
+  for (const platform of ['android', 'ios']) {
+    let reads = 0, permissions = 0;
+    const permission = { status: 'granted', granted: true, canAskAgain: true, expires: 'never' };
+    const { app, answers } = await realScreen(undefined, 'radar', '81', {
+      requestForegroundPermissions: async () => { permissions++; return { ...permission, accuracy: 'reduced', scope: 'whenInUse' }; },
+      requestForegroundPermissionsAsync: async () => { permissions++; return { ...permission, ios: { accuracy: 'reduced', scope: 'whenInUse' } }; },
+      getPosition: async () => { reads++; return locationFix(position); },
+      getCurrentPositionAsync: async () => { reads++; return { coords: position, timestamp: locationEpoch }; },
+    }, false, platform);
+    const start = () => app.find(node => node.props?.label === '获取位置并签到').props.onPress;
+    const tap = start(); tap(); tap(); await app.flush();
+    assert.ok(app.find(node => node.type === 'Text' && typeof node.props.children === 'string' && /签到范围/.test(node.props.children)));
+    assert.equal(permissions, 1); assert.equal(reads, 0); assert.deepEqual(answers, []);
+    app.find(node => node.props?.label === '取消').props.onPress(); await app.flush();
+    assert.equal(reads, 0); assert.deepEqual(answers, []);
+
+    start()(); await app.flush();
+    const confirm = app.find(node => node.props?.label === '继续签到').props.onPress;
+    confirm(); confirm(); tap(); await app.flush();
+    assert.equal(permissions, 2);
+    assert.equal(reads, 1);
+    assert.deepEqual(answers, [{ id: '81', position }]);
+  }
+});
+
+test('a closed or covered location sheet cannot act on a late permission choice', async () => {
+  const position = { latitude: 24.441, longitude: 118.103, accuracy: 1500, altitude: null, altitudeAccuracy: null, heading: null, speed: null };
+  for (const kind of ['approximate', 'denied']) for (const leave of ['close', 'blur', 'system-back', 'gesture']) {
+    let reads = 0, permissions = 0;
+    const { app, answers } = await realScreen(undefined, 'radar', '81', {
+      requestForegroundPermissions: async () => {
+        permissions++;
+        return kind === 'approximate'
+          ? { status: 'granted', granted: true, canAskAgain: true, scope: 'whenInUse', accuracy: 'reduced', expires: 'never' }
+          : { status: 'denied', granted: false, canAskAgain: false, scope: 'notGranted', accuracy: 'notGranted', expires: 'never' };
+      },
+      getPosition: async () => { reads++; return locationFix(position); },
+    });
+    const tap = () => app.find(node => node.props?.label === '获取位置并签到').props.onPress();
+    tap(); await app.flush();
+    const action = kind === 'approximate' ? '继续签到' : '打开系统设置';
+    const choiceButton = () => app.find(node => node.props?.label === action);
+    const oldChoice = choiceButton().props.onPress;
+    if (leave === 'close') app.close();
+    else if (leave === 'blur') {
+      app.blur();
+      assert.equal(choiceButton(), undefined, 'the prompt belongs to the focused sheet');
+      app.focus(); tap(); await app.flush();
+      assert.ok(choiceButton());
+    } else app.nativeDismiss(leave === 'gesture');
+    oldChoice(); await app.flush();
+    assert.equal(reads, 0, kind + ' ' + leave);
+    assert.equal(app.settingsRequests, 0);
+    assert.deepEqual(answers, []);
+    if (leave === 'blur') {
+      assert.equal(app.find(node => node.props?.label === '获取位置并签到'), undefined, 'old choice cannot unlock a new request');
+      assert.equal(permissions, 2);
+      choiceButton().props.onPress(); await app.flush();
+      assert.equal(reads, kind === 'approximate' ? 1 : 0);
+      assert.equal(app.settingsRequests, kind === 'denied' ? 1 : 0);
+      assert.deepEqual(answers, kind === 'approximate' ? [{ id: '81', position }] : []);
+    }
+  }
 });
 
 test('leaving during permission or location lookup prevents a late location from submitting', async () => {
