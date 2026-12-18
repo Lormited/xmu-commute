@@ -18,11 +18,17 @@ const releaseConfig = configFor();
 assert.equal(devConfig.name, '厦课 Dev');
 assert.equal(devConfig.android.package, 'lormited.xmuc.dev');
 assert.equal(devConfig.extra.xmucVariant, 'dev');
+assert.equal(devConfig.android.blockedPermissions, undefined);
 assert.equal(releaseConfig.name, '厦课');
 assert.equal(releaseConfig.android.package, 'lormited.xmuc');
 assert.equal(releaseConfig.version, packageVersion);
 assert.equal(releaseConfig.android.versionCode, versionCode(packageVersion));
 assert.equal(releaseConfig.extra.xmucVariant, 'release');
+assert.deepEqual(releaseConfig.android.blockedPermissions, [
+  'android.permission.SYSTEM_ALERT_WINDOW',
+  'android.permission.READ_EXTERNAL_STORAGE',
+  'android.permission.WRITE_EXTERNAL_STORAGE',
+]);
 assert.equal(releaseAssetName('0.10.0'), 'xmuc-v0.10.0-android.apk');
 assert.equal(releaseAssetUrl('0.10.0'), 'https://github.com/Lormited/xmu-commute/releases/download/v0.10.0/xmuc-v0.10.0-android.apk');
 const nativeSource = readFileSync(new URL('../modules/version-update/android/src/main/java/expo/modules/versionupdate/VersionUpdateModule.kt', import.meta.url), 'utf8');
