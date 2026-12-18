@@ -66,7 +66,6 @@ function useSchoolData(demo: boolean) {
     const subscription = AppState.addEventListener('change', status => {
       if (status !== 'active') return;
       if (!demo) void refreshAttendanceNotices();
-      if (schoolRemindersAvailable && learning.getSnapshot().reminders) void syncSchoolReminders().catch(() => {});
       void syncExamReminders();
       void syncClassReminders();
     });

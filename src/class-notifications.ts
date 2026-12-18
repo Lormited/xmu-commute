@@ -48,7 +48,7 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot) {
     }
     for (const item of await api.getPresentedNotificationsAsync()) {
       const { identifier, content: { data } } = item.request;
-      if (identifier.startsWith(channelId + ':') && (data?.accountId !== accountId || !classReminders)) await api.dismissNotificationAsync(identifier);
+      if (identifier.startsWith(channelId + ':') && data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
     }
     return !classReminders || !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });

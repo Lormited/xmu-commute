@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { File, Paths } from 'expo-file-system';
 import { moveAsync } from 'expo-file-system/legacy';
-import { Platform } from 'react-native';
+import { Alert, Linking, Platform } from 'react-native';
 import { methodLabel, type Rollcall } from './learning-model';
 import { createLearning, type Account } from './learning';
 import { nextReminderWindow } from './schedule';
@@ -70,12 +70,20 @@ async function save(value: SavedReminders) {
 export async function requestReminderAccess(kind: ReminderKind) {
   if (Platform.OS !== 'android') return false;
   const { id, name } = reminderChannels[kind];
-  try {
-    return await prepareReminderChannel(await notifications(), id, name, true, true);
-  } catch (error) {
-    void logRuntime('notification', 'failed', error);
+  if (Number(Platform.Version) < 26) {
+    Alert.alert('无法开启提醒', `${name}需要 Android 8.0 或更高版本，当前系统不支持。`);
     return false;
   }
+  try {
+    if (await prepareReminderChannel(await notifications(), id, name, true, true)) return true;
+    Alert.alert('无法开启提醒', `请在系统设置中允许应用通知及${name}频道。`, [
+      { text: '取消', style: 'cancel' },
+      { text: '打开系统设置', onPress: () => { void Linking.openSettings().catch(() => Alert.alert('无法打开系统设置')); } },
+    ]);
+  } catch (error) {
+    void logRuntime('notification', 'failed', error);
+  }
+  return false;
 }
 
 async function permitted() {

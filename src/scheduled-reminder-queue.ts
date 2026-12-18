@@ -9,21 +9,6 @@ export const reminderChannels = {
 } as const;
 
 export type ReminderKind = keyof typeof reminderChannels;
-export type ReminderName = (typeof reminderChannels)[ReminderKind]['name'];
-
-function authorized(permission: Awaited<ReturnType<Notifications['getPermissionsAsync']>>) {
-  return permission.granted && permission.status !== 'denied';
-}
-
-export async function getBlockedReminderChannels() {
-  if (Platform.OS !== 'android') return [];
-  const channels = Object.values(reminderChannels);
-  if (Number(Platform.Version) < 26) return channels.map(channel => channel.name);
-  const api = await import('expo-notifications');
-  if (!authorized(await api.getPermissionsAsync())) return channels.map(channel => channel.name);
-  const blocked = (await api.getNotificationChannelsAsync()).filter(channel => channel.importance === api.AndroidImportance.NONE);
-  return channels.filter(channel => blocked.some(item => item.id === channel.id)).map(channel => channel.name);
-}
 
 export async function prepareReminderChannel(api: Notifications, id: string, name: string, enabled: boolean, prompt: boolean) {
   if (!enabled) return false;
@@ -33,7 +18,7 @@ export async function prepareReminderChannel(api: Notifications, id: string, nam
   let permission = await api.getPermissionsAsync();
   if (prompt && !permission.granted && permission.canAskAgain !== false) permission = await api.requestPermissionsAsync();
   const channel = await api.getNotificationChannelAsync(id);
-  return authorized(permission) && !!channel && channel.importance !== api.AndroidImportance.NONE;
+  return permission.granted && permission.status !== 'denied' && !!channel && channel.importance !== api.AndroidImportance.NONE;
 }
 
 export function createScheduledReminderQueue(channelId: string) {
