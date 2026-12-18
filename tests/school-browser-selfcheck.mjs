@@ -1944,7 +1944,7 @@ function pages(f, { development = true, reminders = null } = {}) {
       }
     } }, 'react-native': native, './learning-model': model,
     './demo': demo, './schedule': schedule, './learning': learningViews, './system-toast': systemToast,
-    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: reminders !== null, syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
+    './school-reminder-device': { schoolLearning: f.learning, schoolRemindersAvailable: reminders !== null, requestReminderAccess: kind => f.requestReminderAccess?.(kind) ?? Promise.resolve(true), syncClassReminders: f.syncClassReminders ?? (async () => true), syncExamReminders: f.syncExamReminders ?? (async () => true),
       syncSchoolReminders: reminders?.sync ?? (async () => reminders),
       refreshAttendanceNotices: f.refreshAttendanceNotices ?? (async () => {}),
       setSchoolReminders: reminders?.set },
@@ -2035,6 +2035,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     'expo-router': { router, useFocusEffect: callback => settingsFocusEffects.push(callback) },
     '@/haptics': haptics, '@/class-reminder-settings': classSettings,
     '@/school-reminder-device': { isBatteryOptimizationExempt: () => f.batteryExempt === true },
+    '@/scheduled-reminder-queue': { getBlockedReminderChannels: async () => f.blockedReminders ?? [] },
   });
   const examsPage = loadPage('../app/exams.tsx', pageMocks);
   const learningMocks = { react, 'react-native': native, 'expo-router': { router }, './learning-context': learningContext,
@@ -2541,6 +2542,75 @@ test('notification settings show background permission guidance until the batter
   assert.equal(reopened.find(reopened.settings(), props => props?.action === '打开系统设置'), undefined);
 });
 
+
+test('blocked reminder switches stay disabled, show system settings, and retain enabled preferences across revocation', async () => {
+  const f = fixture(); await f.learning.restore();
+  f.batteryExempt = true;
+  const names = { attendance: '签到提醒', exam: '考试提醒', class: '课前提醒' };
+  let opened = 0;
+  f.blockedReminders = Object.values(names);
+  f.openApplicationSettings = () => { opened++; };
+  f.requestReminderAccess = async kind => {
+    f.blockedReminders = [names[kind]];
+    return false;
+  };
+  const app = pages(f, { reminders: { set: async enabled => {
+    if (enabled && !await f.requestReminderAccess('attendance')) return false;
+    return f.learning.setSettings({ reminders: enabled });
+  } } });
+  app.render();
+  app.runStartupEffects(); await tick();
+  app.render();
+  app.settings();
+  const leave = app.focusSettings();
+  await tick();
+  const tree = () => {
+    const page = app.settings();
+    const classRows = app.find(page, (_, node) => node.type?.name === 'ClassReminderSettingsRows');
+    return [page, classRows.type(classRows.props)];
+  };
+  const switchFor = kind => {
+    const [page, classRows] = tree();
+    return app.find(kind === 'class' ? classRows : page, props => props?.title === names[kind]).props.trailing;
+  };
+  const note = () => app.find(app.settings(), props => props?.action === '打开系统设置');
+  const retry = () => tree().some(page => app.find(page, props => /重试.*提醒设置/.test(props?.label ?? '')));
+  assert.equal(note(), undefined, 'all reminders are off and none have been attempted');
+  for (const kind of Object.keys(names)) {
+    switchFor(kind).props.onValueChange(true);
+    await tick(); app.render();
+    assert.equal(switchFor(kind).props.value, false);
+    assert.ok(note(), kind);
+    assert.match(React.Children.toArray(note().props.children).join(''), new RegExp(names[kind]));
+    note().props.onPress();
+    assert.equal(opened, Object.keys(names).indexOf(kind) + 1);
+    f.blockedReminders = [];
+    app.todoClock.emit('active'); await tick();
+    assert.equal(note(), undefined);
+    assert.equal(retry(), false, 'a system denial does not become a scheduling retry after regrant');
+    assert.equal(switchFor(kind).props.value, false);
+  }
+  f.requestReminderAccess = async () => true;
+  for (const kind of Object.keys(names)) {
+    switchFor(kind).props.onValueChange(true);
+    await tick(); app.render();
+    assert.equal(switchFor(kind).props.value, true);
+  }
+  f.blockedReminders = Object.values(names);
+  app.todoClock.emit('active'); await tick(); app.render();
+  assert.ok(note());
+  for (const kind of Object.keys(names)) assert.equal(switchFor(kind).props.value, true);
+  switchFor('exam').props.onValueChange(false);
+  await tick(); app.render();
+  assert.equal(switchFor('exam').props.value, false);
+  assert.doesNotMatch(React.Children.toArray(note().props.children).join(''), /考试提醒/);
+  f.blockedReminders = [];
+  app.todoClock.emit('active'); await tick();
+  assert.equal(note(), undefined);
+  assert.equal(switchFor('attendance').props.value, true);
+  assert.equal(switchFor('class').props.value, true);
+  leave();
+});
 
 test('the reminder toggle owns its sync without a second Provider effect', async () => {
   const f = fixture();
@@ -4240,8 +4310,9 @@ test('real reminder settings report failed scheduling and retry the saved prefer
   const f = fixture();
   const calls = [];
   let succeeds = false;
-  f.syncExamReminders = async prompt => { calls.push(['exam', prompt]); return succeeds; };
-  f.syncClassReminders = async prompt => { calls.push(['class', prompt]); return succeeds; };
+  f.requestReminderAccess = async kind => { calls.push(['permission', kind]); return true; };
+  f.syncExamReminders = async () => { calls.push(['exam']); return succeeds; };
+  f.syncClassReminders = async () => { calls.push(['class']); return succeeds; };
   const app = pages(f);
   app.render();
   await f.learning.restore();
@@ -4252,7 +4323,7 @@ test('real reminder settings report failed scheduling and retry the saved prefer
   assert.equal(await current.setSettings({ examOffsets: [15, 30] }), false);
   assert.equal(await current.setSettings({ classReminders: true }), false);
   assert.equal(await current.setSettings({ classReminderMinutes: 25 }), false);
-  assert.deepEqual(calls, [['exam', true], ['exam', false], ['class', true], ['class', false]]);
+  assert.deepEqual(calls, [['permission', 'exam'], ['exam'], ['exam'], ['permission', 'class'], ['class'], ['class']]);
   succeeds = true;
   assert.equal(await current.setSettings({ examOffsets: [15, 30] }), true);
   assert.equal(await current.setSettings({ classReminderMinutes: 25 }), true);

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AccessibilityInfo, AppState } from 'react-native';
 import { historyDate, type AttendanceResult, type Method } from './learning-model';
 import { todoView, type Credentials, type GlobalSettings } from './learning';
-import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
+import { schoolLearning, schoolRemindersAvailable, setSchoolReminders, requestReminderAccess, syncSchoolReminders, syncExamReminders, syncClassReminders, refreshAttendanceNotices } from './school-reminder-device';
 import { demoSnapshot, type DemoMode } from './demo';
 import { schoolScheduleView } from './schedule';
 import { showSystemToast } from './system-toast';
@@ -66,6 +66,7 @@ function useSchoolData(demo: boolean) {
     const subscription = AppState.addEventListener('change', status => {
       if (status !== 'active') return;
       if (!demo) void refreshAttendanceNotices();
+      if (schoolRemindersAvailable && learning.getSnapshot().reminders) void syncSchoolReminders().catch(() => {});
       void syncExamReminders();
       void syncClassReminders();
     });
@@ -88,10 +89,17 @@ function useLearningValue() {
     return updated;
   }
   async function setSettings(patch: Partial<GlobalSettings>) {
+    const current = learning.getSnapshot();
+    const enablingExam = patch.examReminders === true && !current.examReminders;
+    const enablingClass = patch.classReminders === true && !current.classReminders;
+    if (enablingExam && !await requestReminderAccess('exam') || enablingClass && !await requestReminderAccess('class')) {
+      showSystemToast('提醒设置失败');
+      return false;
+    }
     const saved = await learning.setSettings(patch);
     if (!saved) return false;
-    const examSynced = !('examReminders' in patch || 'examOffsets' in patch) || await syncExamReminders(patch.examReminders === true);
-    const classSynced = !('classReminders' in patch || 'classReminderMinutes' in patch) || await syncClassReminders(patch.classReminders === true);
+    const examSynced = !('examReminders' in patch || 'examOffsets' in patch) || await syncExamReminders();
+    const classSynced = !('classReminders' in patch || 'classReminderMinutes' in patch) || await syncClassReminders();
     if (!examSynced || !classSynced) showSystemToast('提醒设置失败');
     return examSynced && classSynced;
   }

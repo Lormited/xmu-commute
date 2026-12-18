@@ -8,7 +8,7 @@ const { id: channelId, name: channelName } = reminderChannels.exam;
 const { serialize, settleAccount: settleExamAccount } = createScheduledReminderQueue(channelId);
 export { settleExamAccount };
 
-export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
+export function syncExamReminders(getSnapshot: () => LearningSnapshot) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
   return serialize(async () => {
     const api = await import('expo-notifications');
@@ -17,7 +17,7 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
     const { account, exams, examReminders, examOffsets } = snapshot;
     const accountId = account?.lntId ?? null;
     const plan = examReminderPlan(accountId, exams?.rows ?? [], examReminders ? examOffsets : [], Date.now());
-    const permitted = await prepareReminderChannel(api, channelId, channelName, examReminders, prompt);
+    const permitted = await prepareReminderChannel(api, channelId, channelName, examReminders, false);
     const current = await api.getAllScheduledNotificationsAsync();
     await reconcileExamSchedules(plan, current.map(item => ({
       identifier: item.identifier, at: Number(item.content.data?.at), revision: String(item.content.data?.revision ?? ''),
@@ -38,7 +38,7 @@ export function syncExamReminders(getSnapshot: () => LearningSnapshot, prompt = 
     });
     for (const item of await api.getPresentedNotificationsAsync()) {
       const { identifier, content: { data } } = item.request;
-      if (identifier.startsWith(channelId + ':') && data?.accountId !== accountId) await api.dismissNotificationAsync(identifier);
+      if (identifier.startsWith(channelId + ':') && (data?.accountId !== accountId || !examReminders)) await api.dismissNotificationAsync(identifier);
     }
     return !examReminders || !!permitted;
   }).catch(error => { void logRuntime('notification', 'failed', error); return false; });

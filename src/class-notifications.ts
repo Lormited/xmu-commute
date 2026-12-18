@@ -8,7 +8,7 @@ const { id: channelId, name: channelName } = reminderChannels.class;
 const { serialize, settleAccount: settleClassAccount } = createScheduledReminderQueue(channelId);
 export { settleClassAccount };
 
-export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt = false) {
+export function syncClassReminders(getSnapshot: () => LearningSnapshot) {
   if (Platform.OS !== 'android') return Promise.resolve(false);
   return serialize(async () => {
     const api = await import('expo-notifications');
@@ -17,7 +17,7 @@ export function syncClassReminders(getSnapshot: () => LearningSnapshot, prompt =
     const { account, schedule, classReminders, classReminderMinutes } = snapshot;
     const accountId = account?.lntId ?? null;
     const plan = classReminderPlan(classReminders ? accountId : null, schedule, classReminderMinutes, Date.now());
-    const permitted = await prepareReminderChannel(api, channelId, channelName, classReminders, prompt);
+    const permitted = await prepareReminderChannel(api, channelId, channelName, classReminders, false);
     const desired = new Map(plan.map(item => {
       const room = item.rooms.join('、');
       const body = (room || '地点待定') + ' ' + item.time.replace(/^0(?=\d:)/, '');

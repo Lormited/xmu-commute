@@ -28,7 +28,7 @@ function load(path, dependencies, globals = {}) {
   return exports;
 }
 
-function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course', '10:00', '10:50')], reminderApi) {
+function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course', '10:00', '10:50')], reminderApi, nativeJob = !reminderApi) {
   let now = monday(9), current = 'job-1', onStop;
   const scheduled = [], finished = [], notices = [], dismissed = [], calls = [], timers = new Map(), presented = [];
   const runtimeRecords = [];
@@ -112,7 +112,7 @@ function schoolFixture(files = new Map(), accountId = 41, rows = [lesson('course
       throw Error('UNEXPECTED_READ');
     } };
   const dependencies = {
-    'react-native': { Platform: { OS: 'android' } }, expo: { requireOptionalNativeModule: () => reminderApi ? null : job },
+    'react-native': { Platform: { OS: 'android' } }, expo: { requireOptionalNativeModule: () => nativeJob ? job : null },
     'expo-file-system': { File, Paths: { document: '' } },
     'expo-file-system/legacy': { moveAsync: options => fixture.moveFile(options) },
     'expo-notifications': { AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
@@ -1362,7 +1362,7 @@ for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-login
   });
 }
 
-async function foregroundFixture(rows = [], { examCache = null } = {}) {
+async function foregroundFixture(rows = [], { examCache = null, attendance = false } = {}) {
   const reads = [], planned = new Map(), shown = new Map();
   const api = {
     AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
@@ -1375,12 +1375,12 @@ async function foregroundFixture(rows = [], { examCache = null } = {}) {
     cancelScheduledNotificationAsync: async id => { planned.delete(id); },
     dismissNotificationAsync: async id => { shown.delete(id); },
   };
-  const fixture = schoolFixture(new Map(), 41, rows, api);
+  const fixture = schoolFixture(new Map(), 41, rows, api, attendance);
   const other = await schoolFixture(new Map(), 42, []).loadLearning();
   const loadAccount = fixture.loadLearning;
   const accounts = [fixture.account, other.account];
   fixture.loadLearning = async () => ({ ...await loadAccount(), accounts, exams: examCache });
-  fixture.selectAccount = async () => ({ ...other, accounts });
+  fixture.selectAccount = async () => ({ ...other, accounts, settings: (await loadAccount()).settings });
   await fixture.schoolLearning.restore();
   const listeners = new Set();
   const states = [];
@@ -1416,15 +1416,156 @@ async function foregroundFixture(rows = [], { examCache = null } = {}) {
     active: () => { for (const listener of listeners) listener('active'); } };
 }
 
+test('initial reminder enable leaves disabled settings untouched when authorization or the channel is blocked', async () => {
+  for (const kind of ['attendance', 'exam', 'class']) {
+    const f = await foregroundFixture([lesson('course', '10:00', '10:50')], { attendance: true });
+    const switchOn = () => kind === 'attendance' ? f.context.changeSchoolReminders(true)
+      : kind === 'exam' ? f.context.changeExamReminders(true) : f.context.setSettings({ classReminders: true });
+    const key = { attendance: 'reminders', exam: 'examReminders', class: 'classReminders' }[kind];
+    const before = f.fixture.files.get('settings');
+    let permission = { granted: false, status: 'denied', canAskAgain: true };
+    let prompts = 0;
+    f.api.getPermissionsAsync = async () => permission;
+    f.api.requestPermissionsAsync = async () => { prompts++; return permission; };
+    assert.equal(await switchOn(), false);
+    assert.equal(f.fixture.schoolLearning.getSnapshot()[key], false);
+    assert.equal(f.fixture.files.get('settings'), before);
+    assert.equal(prompts, 1);
+    permission = { granted: true, status: 'denied', canAskAgain: false };
+    assert.equal(await switchOn(), false, 'app-wide notifications are disabled despite the granted runtime permission');
+    assert.equal(prompts, 1);
+    permission = { granted: true, status: 'granted', canAskAgain: true };
+    f.api.getNotificationChannelAsync = async id => ({ importance: id === 'school-' + kind ? 0 : 3 });
+    assert.equal(await switchOn(), false);
+    assert.equal(f.fixture.schoolLearning.getSnapshot()[key], false);
+    assert.equal(f.fixture.files.get('settings'), before);
+    assert.equal(f.planned.size, 0);
+    assert.equal(f.fixture.scheduled.length, 0);
+    f.api.getNotificationChannelAsync = async () => ({ importance: 3 });
+    assert.equal(await switchOn(), true);
+    assert.equal(f.fixture.schoolLearning.getSnapshot()[key], true);
+  }
+});
+
+test('each reminder queue rechecks permission when authorization changes during the initial preference save', async () => {
+  const examCache = { term: '2026-2027-1', rows: [{
+    id: 'real-exam', course: 'Synthetic exam', date: '2026-11-16', time: '14:00-16:00', room: 'B101', startAt: monday(14),
+  }] };
+  for (const kind of ['attendance', 'exam', 'class']) {
+    const f = await foregroundFixture([lesson('course', '10:00', '10:50')], { examCache, attendance: true });
+    const save = f.fixture.saveSettings;
+    const saving = Promise.withResolvers(), release = Promise.withResolvers();
+    let granted = true;
+    f.api.getPermissionsAsync = async () => ({ granted, status: granted ? 'granted' : 'denied' });
+    f.fixture.saveSettings = async patch => { saving.resolve(); await release.promise; return save(patch); };
+    const enabling = kind === 'attendance' ? f.context.changeSchoolReminders(true)
+      : kind === 'exam' ? f.context.changeExamReminders(true) : f.context.setSettings({ classReminders: true });
+    await saving.promise;
+    granted = false;
+    f.active();
+    await flush();
+    release.resolve();
+    await enabling;
+    assert.equal(f.planned.size, 0, kind);
+    assert.equal(f.fixture.scheduled.length, 0, kind);
+    const key = { attendance: 'reminders', exam: 'examReminders', class: 'classReminders' }[kind];
+    assert.equal(f.fixture.schoolLearning.getSnapshot()[key], true, 'the accepted preference survives later revocation');
+    granted = true;
+    f.active();
+    await flush();
+    assert.ok(kind === 'attendance' ? f.fixture.scheduled.length : f.planned.size, 'foreground regrant restores the plan');
+  }
+});
+
+test('channel revocation retains enabled preferences and keeps the other reminder queues working across regrant and account switch', async () => {
+  const examCache = { term: '2026-2027-1', rows: [{
+    id: 'real-exam', course: 'Synthetic exam', date: '2026-11-16', time: '14:00-16:00', room: 'B101', startAt: monday(14),
+  }] };
+  const f = await foregroundFixture([lesson('course', '10:00', '10:50')], { examCache, attendance: true });
+  const snapshot = f.fixture.schoolLearning.getSnapshot;
+  let blocked = '';
+  f.api.getNotificationChannelAsync = async id => ({ importance: id === blocked ? 0 : 3 });
+  await f.context.changeSchoolReminders(true);
+  await f.context.setSettings({ examReminders: true, examOffsets: [60], classReminders: true });
+  assert.equal(f.planned.size, 2);
+  assert.ok(f.fixture.scheduled.length);
+  for (const kind of ['attendance', 'exam', 'class']) {
+    blocked = 'school-' + kind;
+    f.planned.clear();
+    const scheduled = f.fixture.scheduled.length;
+    f.active();
+    await flush();
+    assert.deepEqual([snapshot().reminders, snapshot().examReminders, snapshot().classReminders], [true, true, true]);
+    assert.equal(f.planned.size, kind === 'attendance' ? 2 : 1);
+    assert.equal(f.fixture.scheduled.length, scheduled + (kind === 'attendance' ? 0 : 1));
+    blocked = '';
+    f.active();
+    await flush();
+    assert.equal(f.planned.size, 2);
+    assert.equal(f.fixture.scheduled.length, scheduled + (kind === 'attendance' ? 1 : 2));
+  }
+  blocked = 'school-exam';
+  for (const kind of ['school-exam:display', 'school-class', 'unrelated']) {
+    const request = noticeRequest(kind, 41);
+    f.shown.set(request.identifier, { request });
+  }
+  const attendance = { identifier: 'school-attendance:41:81', content: { data: { source: 'school', accountId: 41, rollcallId: '81' } } };
+  f.shown.set(attendance.identifier, { request: attendance });
+  assert.equal(await f.context.selectAccount(42), true);
+  assert.equal(snapshot().account.lntId, 42);
+  assert.deepEqual([snapshot().reminders, snapshot().examReminders, snapshot().classReminders], [true, true, true]);
+  assert.deepEqual([...f.shown.keys()], ['unrelated:41:old']);
+  assert.equal(f.planned.size, 0);
+  blocked = '';
+  f.active();
+  await flush();
+  assert.equal(f.planned.size, 0, 'regrant does not recreate the former account plans');
+  assert.deepEqual([...f.shown.keys()], ['unrelated:41:old']);
+  assert.equal(await f.context.changeSchoolReminders(false), true);
+  assert.equal(await f.context.setSettings({ examReminders: false, classReminders: false }), true);
+  assert.deepEqual([snapshot().reminders, snapshot().examReminders, snapshot().classReminders], [false, false, false]);
+});
+
+test('read-only notification status reports only the blocked channels, or all when app authorization is denied', async () => {
+  let permission = { granted: true, status: 'granted' };
+  const channels = [
+    { id: 'school-attendance', importance: 5 },
+    { id: 'school-exam', importance: 2 },
+    { id: 'unrelated', importance: 2 },
+  ];
+  const { getBlockedReminderChannels } = load('../src/scheduled-reminder-queue.ts', {
+    'react-native': { Platform: { OS: 'android', Version: 36 } },
+    'expo-notifications': {
+      AndroidImportance: { NONE: 2, DEFAULT: 5 },
+      getPermissionsAsync: async () => permission,
+      getNotificationChannelsAsync: async () => channels,
+    },
+  });
+  assert.deepEqual(Array.from(await getBlockedReminderChannels()), ['考试提醒']);
+  permission = { granted: true, status: 'denied' };
+  assert.deepEqual(Array.from(await getBlockedReminderChannels()), ['签到提醒', '考试提醒', '课前提醒']);
+  permission = { granted: true, status: 'granted' };
+  channels[1].importance = 5;
+  assert.deepEqual(Array.from(await getBlockedReminderChannels()), []);
+});
+
 test('T39 foreground after permission recovery schedules the real exam and class during demo', async () => {
   const examCache = { term: '2026-2027-1', rows: [{
     id: 'real-exam', course: '学校考试', date: '2026-11-16', time: '14:00-16:00', room: 'B101', startAt: monday(14),
   }] };
   const f = await foregroundFixture([lesson('course', '10:00', '10:50')], { examCache });
-  let granted = false;
+  let granted = true;
   f.api.getPermissionsAsync = async () => ({ granted });
-  assert.equal(await f.context.setSettings({ examReminders: true, examOffsets: [60] }), false);
-  assert.equal(await f.context.setSettings({ classReminders: true, classReminderMinutes: 10 }), false);
+  assert.equal(await f.context.setSettings({ examReminders: true, examOffsets: [60] }), true);
+  assert.equal(await f.context.setSettings({ classReminders: true, classReminderMinutes: 10 }), true);
+  assert.equal(f.planned.size, 2);
+  granted = false;
+  // Simulate native removal/delivery while authorization is revoked.
+  f.planned.clear();
+  f.active();
+  await flush();
+  assert.equal(f.fixture.schoolLearning.getSnapshot().examReminders, true);
+  assert.equal(f.fixture.schoolLearning.getSnapshot().classReminders, true);
   f.context.setDemo('sample');
   const context = f.render();
   await flush();
@@ -1604,11 +1745,11 @@ test('test delivery registers the channel before checking permission and preserv
   assert.deepEqual(calls, ['register', 'permission']);
 });
 
-test('exam reminder off cancels future alarms while delivered notices remain for the current account', async () => {
+test('exam reminder off cancels future alarms and dismisses displayed notices for the current account', async () => {
   const account = { lntId: 41, studentNumber: 'synthetic', name: '合成账号' };
   const exam = { id: 'exam', course: '合成考试', date: '2027-01-05', time: '08:00-10:00', room: 'B101', startAt: Date.parse('2027-01-05T08:00:00+08:00') };
   const planned = new Map();
-  const delivered = new Set(['school-exam:41:past:60']);
+  const delivered = new Set(['school-exam:41:past:60', 'school-exam:display:41:past', 'unrelated:41:past']);
   const cancelled = [];
   let now = Date.parse('2027-01-01T08:00:00+08:00');
   const api = {
@@ -1648,7 +1789,7 @@ test('exam reminder off cancels future alarms while delivered notices remain for
   snapshot.loggingIn = true;
   await reminders.syncExamReminders(() => snapshot);
   assert.equal(planned.size, 2);
-  assert.equal(delivered.size, 1);
+  assert.equal(delivered.size, 3);
   snapshot.loggingIn = false;
   snapshot.examReminders = false;
   const cancel = api.cancelScheduledNotificationAsync;
@@ -1658,7 +1799,7 @@ test('exam reminder off cancels future alarms while delivered notices remain for
   api.cancelScheduledNotificationAsync = cancel;
   assert.equal(await reminders.syncExamReminders(() => snapshot), true);
   assert.equal(planned.size, 0);
-  assert.equal(delivered.size, 1);
+  assert.deepEqual([...delivered], ['unrelated:41:past']);
   snapshot.examReminders = true;
   await reminders.syncExamReminders(() => snapshot);
   assert.deepEqual([...planned.keys()].sort(), ['school-exam:41:exam:15', 'school-exam:41:exam:30']);

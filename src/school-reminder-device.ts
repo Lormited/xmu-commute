@@ -9,7 +9,7 @@ import { schoolDevice } from './school-device';
 import { settleExamAccount, syncExamReminders as syncExams } from './exam-notifications';
 import { settleClassAccount, syncClassReminders as syncClasses } from './class-notifications';
 import { logRuntime } from './runtime-logger';
-import { prepareReminderChannel, reminderChannels } from './scheduled-reminder-queue';
+import { prepareReminderChannel, reminderChannels, type ReminderKind } from './scheduled-reminder-queue';
 
 type JobData = { token: string };
 type NativeJob = {
@@ -33,8 +33,8 @@ export function isBatteryOptimizationExempt() {
 let foregroundAttendanceAccount: Account | null = null;
 export const schoolLearning = createLearning(schoolDevice, Date.now,
   account => running?.scope?.valid() === true || foregroundAttendanceAccount === account, stopSchoolReminders, settleReminderAccount);
-export const syncExamReminders = (prompt = false) => syncExams(schoolLearning.getSnapshot, prompt);
-export const syncClassReminders = (prompt = false) => syncClasses(schoolLearning.getSnapshot, prompt);
+export const syncExamReminders = () => syncExams(schoolLearning.getSnapshot);
+export const syncClassReminders = () => syncClasses(schoolLearning.getSnapshot);
 const file = (id: number) => new File(Paths.document, `school-reminders-${id}.json`);
 const temporaryFile = (id: number) => new File(Paths.document, `school-reminders-${id}.tmp`);
 const notifications = () => import('expo-notifications');
@@ -67,8 +67,19 @@ async function save(value: SavedReminders) {
     await moveAsync({ from: temporary.uri, to: file(value.accountId).uri });
   } finally { if (temporary.exists) temporary.delete(); }
 }
-async function permitted(prompt = false) {
-  return prepareReminderChannel(await notifications(), channelId, channelName, true, prompt);
+export async function requestReminderAccess(kind: ReminderKind) {
+  if (Platform.OS !== 'android') return false;
+  const { id, name } = reminderChannels[kind];
+  try {
+    return await prepareReminderChannel(await notifications(), id, name, true, true);
+  } catch (error) {
+    void logRuntime('notification', 'failed', error);
+    return false;
+  }
+}
+
+async function permitted() {
+  return prepareReminderChannel(await notifications(), channelId, channelName, true, false);
 }
 function nextAt(now = Date.now()) {
   const window = nextReminderWindow(schoolLearning.getSnapshot().schedule, now);
@@ -175,7 +186,7 @@ export function syncSchoolReminders() {
 }
 
 export async function setSchoolReminders(enabled: boolean) {
-  if (!schoolRemindersAvailable || enabled && !await permitted(true)) return false;
+  if (!schoolRemindersAvailable || enabled && !await requestReminderAccess('attendance')) return false;
   if (!await schoolLearning.setSettings({ reminders: enabled })) return false;
   await syncSchoolReminders();
   return true;

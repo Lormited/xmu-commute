@@ -5,7 +5,7 @@ import { withLightFeedback } from './haptics';
 import type { GlobalSettings } from './learning';
 import { Button, c, SettingRow, settingSwitchColors, s } from './ui';
 
-export function ClassReminderSettingsRows() {
+export function ClassReminderSettingsRows({ finishToggle }: { finishToggle: (enabled: boolean, updated: boolean) => Promise<boolean> }) {
   const { data, setSettings } = useLearning();
   const [draft, setDraft] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
@@ -15,7 +15,8 @@ export function ClassReminderSettingsRows() {
     const version = ++request.current;
     setRetry(null);
     const ok = await setSettings(change);
-    if (version === request.current) setRetry(ok ? null : change);
+    const blocked = change.classReminders !== undefined && await finishToggle(change.classReminders, ok);
+    if (version === request.current) setRetry(ok || blocked ? null : change);
   }
   async function toggle(enabled: boolean) {
     setChanging(true);

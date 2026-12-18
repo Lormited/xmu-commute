@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { AppState, Linking, Switch, Text } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useLearning } from '@/learning-context';
@@ -8,36 +8,70 @@ import { withLightFeedback } from '@/haptics';
 import { homeworkLimitLabel, usePendingHomeworkLimit } from '@/homework-limit';
 import { ClassReminderSettingsRows } from '@/class-reminder-settings';
 import { isBatteryOptimizationExempt } from '@/school-reminder-device';
+import { getBlockedReminderChannels } from '@/scheduled-reminder-queue';
 
 export default function Settings() {
   const { setSettings, data, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders } = useLearning();
   const homeworkLimit = usePendingHomeworkLimit() ?? data.homeworkLimit;
   const [batteryExempt, setBatteryExempt] = useState(() => isBatteryOptimizationExempt());
+  const [blockedReminders, setBlockedReminders] = useState<string[]>([]);
+  const [attemptedReminders, setAttemptedReminders] = useState<string[]>([]);
+  const accessRequest = useRef(0);
+  const checkNotificationAccess = useCallback(async () => {
+    const request = ++accessRequest.current;
+    try {
+      const blocked = await getBlockedReminderChannels();
+      if (request === accessRequest.current) {
+        setBlockedReminders(blocked);
+        setAttemptedReminders(current => current.filter(name => blocked.includes(name)));
+      }
+      return blocked;
+    } catch {
+      return [];
+    }
+  }, []);
   useFocusEffect(useCallback(() => {
-    const check = () => setBatteryExempt(isBatteryOptimizationExempt());
+    const check = () => {
+      setBatteryExempt(isBatteryOptimizationExempt());
+      void checkNotificationAccess();
+    };
     check();
     const subscription = AppState.addEventListener('change', status => { if (status === 'active') check(); });
     return () => subscription.remove();
-  }, []));
+  }, [checkNotificationAccess]));
+  async function finishToggle(name: string, enabled: boolean, updated: boolean) {
+    if (!updated && enabled) setAttemptedReminders(current => current.includes(name) ? current : [...current, name]);
+    else if (updated) setAttemptedReminders(current => current.filter(item => item !== name));
+    return enabled && (await checkNotificationAccess()).includes(name);
+  }
   const [changingReminder, setChangingReminder] = useState(false);
   const [examSave, setExamSave] = useState<boolean | 'saving' | null>(null);
   async function toggleReminder(enabled: boolean) {
     if (changingReminder) return;
     setChangingReminder(true);
-    await changeSchoolReminders(enabled);
+    const updated = await changeSchoolReminders(enabled);
+    await finishToggle('签到提醒', enabled, updated);
     setChangingReminder(false);
   }
   async function toggleExam(enabled: boolean) {
     if (examSave === 'saving') return;
     setExamSave('saving');
     const updated = await changeExamReminders(enabled);
-    setExamSave(updated ? null : enabled);
+    const blocked = await finishToggle('考试提醒', enabled, updated);
+    setExamSave(updated || blocked ? null : enabled);
   }
+  const relevantReminders = [
+    ...(data.reminders ? ['签到提醒'] : []),
+    ...(data.examReminders ? ['考试提醒'] : []),
+    ...(data.classReminders ? ['课前提醒'] : []),
+    ...attemptedReminders,
+  ];
+  const visibleBlocked = blockedReminders.filter(name => relevantReminders.includes(name));
+  const openSettings = () => { void Linking.openSettings().catch(() => showSystemToast('无法打开系统设置')); };
   return <DetailScreen title="设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>通知</Text>
-    {!batteryExempt && <Note action="打开系统设置" onPress={() => {
-      void Linking.openSettings().catch(() => showSystemToast('无法打开系统设置'));
-    }}>提醒功能需要允许自启动，并将省电策略设为无限制。</Note>}
+    {!batteryExempt && <Note action="打开系统设置" onPress={openSettings}>提醒功能需要允许自启动，并将省电策略设为无限制。</Note>}
+    {visibleBlocked.length > 0 && <Note tone="warning" action="打开系统设置" onPress={openSettings}>{visibleBlocked.join('、')}受系统通知权限或频道限制，请在系统设置中允许通知。</Note>}
     <RowGroup>
       <SettingRow icon="notifications-outline" title="签到提醒" trailing={<Switch disabled={!schoolRemindersAvailable || changingReminder || data.loggingIn} accessibilityLabel="签到提醒" value={data.reminders} onValueChange={withLightFeedback((enabled: boolean) => {
         void toggleReminder(enabled);
@@ -46,7 +80,7 @@ export default function Settings() {
         accessibilityLabel="考试提醒" disabled={examSave === 'saving' || data.loggingIn} value={data.examReminders}
         onValueChange={withLightFeedback((enabled: boolean) => { void toggleExam(enabled); })} {...settingSwitchColors} />} />
       {data.examReminders && <SettingRow haptic icon="calendar-outline" title="提前时间" value={`已选 ${data.examOffsets.length} 项`} onPress={() => router.push('/exam-reminder-settings')} />}
-      <ClassReminderSettingsRows />
+      <ClassReminderSettingsRows finishToggle={(enabled, updated) => finishToggle('课前提醒', enabled, updated)} />
     </RowGroup>
     {typeof examSave === 'boolean' && <Button secondary label="重试考试提醒设置" onPress={() => void toggleExam(examSave)} />}
     <Text accessibilityRole="header" style={s.sectionTitle}>通用</Text>
