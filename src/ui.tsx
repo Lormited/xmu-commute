@@ -151,7 +151,7 @@ export function Note({ children, tone = 'neutral', action, onPress }: { children
 export function SchoolLoginNotice() {
   return <Button secondary label="退出账号" onPress={() => router.push({ pathname: '/accounts', params: { mode: 'logout' } })} />;
 }
-export function ResourceBlock({ resource, children, emptyTitle, emptyDescription, showEmptyState = true }: { resource: Resource; children: ReactNode; emptyTitle: string; emptyDescription?: string; showEmptyState?: boolean }) {
+export function ResourceBlock({ resource, children, emptyTitle }: { resource: Resource; children: ReactNode; emptyTitle?: string }) {
   const { data } = useLearning();
   if (!data.account) return <AccountCard />;
   const [count, fetchedAt] = resource === 'jw' ? [data.schedule?.rows.length, data.scheduleAt]
@@ -160,7 +160,7 @@ export function ResourceBlock({ resource, children, emptyTitle, emptyDescription
     : [data.todos.length, data.todosAt];
   if (!count && resource === 'history' && data.historyRefreshing) return <Glass style={{ marginHorizontal: 24, padding: 24, gap: 18 }}><View style={s.inline}><ActivityIndicator color={c.accent} /><Text accessibilityLiveRegion="polite" style={s.body}>正在加载</Text></View>{[1, 0.75, 0.45].map((size, i) => <View key={i} style={{ height: 14, width: (size * 100 + '%') as '100%', borderRadius: 7, backgroundColor: '#e9e1ed' }} />)}</Glass>;
   if (fetchedAt === null) return <StateCard icon="file-tray-outline" title="尚未获取数据" description="请刷新后查看。" />;
-  if (!count && showEmptyState) return <StateCard icon={resource === 'jw' ? 'sunny-outline' : 'file-tray-outline'} title={emptyTitle} description={emptyDescription} />;
+  if (!count && emptyTitle) return <StateCard icon="file-tray-outline" title={emptyTitle} />;
   return <>{children}</>;
 }
 export function StateCard({ icon, title, description, action, onPress, haptic = false }: { icon: IconName; title: string; description?: string; action?: string; onPress?: () => void; haptic?: boolean }) {

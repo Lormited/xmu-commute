@@ -52,7 +52,7 @@ export default function Today() {
   const preview = data.homeworkLimit === 'all' ? list : list.slice(0, data.homeworkLimit);
   return <Screen tab resource="jw" title={title}>
     <Section title="今日课程" action="全部课表" onPress={() => router.navigate('/schedule')} />
-    <ResourceBlock resource="jw" emptyTitle="今天没有课程" showEmptyState={false}>
+    <ResourceBlock resource="jw">
       {courseId ? <ScrollView ref={carousel} onLayout={event => setCarouselWidth(event.nativeEvent.layout.width)} onContentSizeChange={width => {
         if (contentWidth.current === width) return;
         contentWidth.current = width;

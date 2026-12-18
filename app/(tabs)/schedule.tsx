@@ -22,7 +22,7 @@ export default function Schedule() {
     accessibilityActions: [{ name: 'increment', label: '下一周' }, { name: 'decrement', label: '上一周' }],
     onAccessibilityAction: event => selectWeek(week + (event.nativeEvent.actionName === 'increment' ? 1 : -1)),
   }}>
-    <ResourceBlock resource="jw" emptyTitle="本周没有课程" showEmptyState={false}>
+    <ResourceBlock resource="jw">
       <SwipePages index={week} min={timetable.minWeek} max={timetable.weeks} onChange={selectWeek}>{week => <WeekGrid week={week} />}</SwipePages>
     </ResourceBlock>
   </Screen>;

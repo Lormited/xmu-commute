@@ -2073,6 +2073,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   }
   return {
     navigations, toasts, copied, openedUrls, find, expand, todoClock, derivations,
+    resourceBlock: (tree, resource) => find(tree, (props, node) => node.type === ui.ResourceBlock && props.resource === resource),
     renderCards: node => expand(node.type === ui.Screen ? React.createElement(React.Fragment, null, node.props.children) : node,
       [ui.ResourceBlock, ui.AccountCard, ui.StateCard, ui.Glass, ui.Button]),
     get pulses() { return pulses; },
@@ -2921,7 +2922,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   assert.ok(carousel, 'the first timetable after login uses the new day');
   const card = app.find(today, props => props?.label === '查看学校课程课程详情，未发起签到');
   assert.ok(card, 'today displays school lessons even when there are no todos');
-  const schoolBlock = app.find(today, props => props?.resource === 'jw' && props?.emptyTitle);
+  const schoolBlock = app.resourceBlock(today, 'jw');
   assert.equal(schoolBlock.type(schoolBlock.props).props.title, undefined, 'the resource gate exposes school lessons');
   const pulses = app.pulses;
   card.type(card.props).props.onPress();
@@ -3055,7 +3056,7 @@ test('course list details retain the original fields and linked teacher outside 
   const context = app.render();
   assert.equal(context.data.schedule.rows.length, 1);
   assert.equal(context.timetable.sessionsForWeek(context.timetable.currentWeek).length, 0);
-  const schoolBlock = app.find(app.today(), props => props?.resource === 'jw' && props?.emptyTitle);
+  const schoolBlock = app.resourceBlock(app.today(), 'jw');
   const empty = app.find(schoolBlock.type(schoolBlock.props), props => props?.title === '今天没有课程');
   assert.ok(empty, 'a lesson-free today shows the empty card when the term has schedule rows');
   const details = JSON.stringify(app.courseDetail('3'));
@@ -3637,7 +3638,7 @@ test('today shows the course carousel, account-style empty card, or unfetched pr
     const context = app.render();
     assert.equal(context.data.schedule?.rows.length ?? null, rows?.length ?? null, scenario);
     if (rows?.length) assert.equal(context.timetable.sessionsForWeek(8).length, 1, scenario);
-    const courseBlock = app.find(app.today(), props => props?.resource === 'jw' && props?.emptyTitle);
+    const courseBlock = app.resourceBlock(app.today(), 'jw');
     const courseArea = courseBlock.type(courseBlock.props);
     if (rows) {
       const activity = app.find(app.today(), (props, node) => props?.style?.marginTop != null && app.find(node, p => p?.label?.includes('去签到')));
@@ -4405,11 +4406,10 @@ test('empty demo shows loaded empty pages, switches to sample data, and restores
   assert.ok(sample.timetable.sessionsForWeek(sample.week).length > 0);
   assert.deepEqual(Array.from(empty.timetable.sessionsForWeek(empty.week)), []);
   const emptyTitle = (tree, title) => app.find(tree, props => props?.title === title);
-  const resource = (tree, name) => app.find(tree, props => props?.resource === name && props?.emptyTitle);
   const today = app.today();
   assert.ok(emptyTitle(today, '今天没有课程'));
   assert.equal(app.attendanceEntry('计算机网络'), undefined);
-  const todayTodos = resource(today, 'lnt');
+  const todayTodos = app.resourceBlock(today, 'lnt');
   assert.equal(todayTodos.type(todayTodos.props).props.title, '暂无作业');
   const pager = app.find(app.learningPage(), props => props?.max === 1);
   for (const [index, title] of [[0, '暂无作业'], [1, '暂无课程']]) {
