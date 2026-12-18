@@ -1671,23 +1671,36 @@ test('overlapping foreground events clean up a new delivery after an exam permis
 test('test delivery registers the channel before checking permission and preserves the baseline refusal on channel-less API 24/25', async () => {
   const calls = [];
   let channel = { importance: 3 };
+  let permission = { granted: true };
   const api = {
     AndroidImportance: { DEFAULT: 3, NONE: 0 }, AndroidNotificationVisibility: { PRIVATE: 0 },
     setNotificationChannelAsync: async () => { calls.push('register'); return channel; },
-    getPermissionsAsync: async () => { calls.push('permission'); return { granted: true }; },
-    getNotificationChannelAsync: async () => channel,
+    getPermissionsAsync: async () => { calls.push('permission'); return permission; },
+    requestPermissionsAsync: async () => { calls.push('request'); return permission; },
+    getNotificationChannelAsync: async () => { calls.push('read channel'); return channel; },
     scheduleNotificationAsync: async () => calls.push('send'),
   };
   const { sendTestReminder } = load('../src/test-reminders.ts', {
     'react-native': { Platform: { OS: 'android' } }, 'expo-notifications': api, './learning-model': learningModel,
   });
   assert.equal(await sendTestReminder('exam'), true);
-  assert.deepEqual(calls, ['register', 'permission', 'send']);
+  assert.deepEqual(calls, ['register', 'permission', 'read channel', 'send']);
   // minSdk 24 includes both releases. Expo returns null for both channel operations below API 26.
   channel = null;
   calls.length = 0;
   assert.equal(await sendTestReminder('exam'), false);
-  assert.deepEqual(calls, ['register', 'permission']);
+  assert.deepEqual(calls, ['register', 'permission', 'read channel']);
+  channel = { importance: 3 };
+  for (const [response, expected] of [
+    [{ granted: false, status: 'denied', canAskAgain: true }, ['register', 'permission', 'request']],
+    [{ granted: false, status: 'denied', canAskAgain: false }, ['register', 'permission']],
+    [{ granted: true, status: 'denied', canAskAgain: false }, ['register', 'permission']],
+  ]) {
+    permission = response;
+    calls.length = 0;
+    assert.equal(await sendTestReminder('exam'), false);
+    assert.deepEqual(calls, expected);
+  }
 });
 
 test('exam reminder off cancels future alarms while delivered notices remain for the current account', async () => {

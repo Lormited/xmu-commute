@@ -17,8 +17,9 @@ export async function prepareReminderChannel(api: Notifications, id: string, nam
   });
   let permission = await api.getPermissionsAsync();
   if (prompt && !permission.granted && permission.canAskAgain !== false) permission = await api.requestPermissionsAsync();
+  if (!permission.granted || permission.status === 'denied') return false;
   const channel = await api.getNotificationChannelAsync(id);
-  return permission.granted && permission.status !== 'denied' && !!channel && channel.importance !== api.AndroidImportance.NONE;
+  return !!channel && channel.importance !== api.AndroidImportance.NONE;
 }
 
 export function createScheduledReminderQueue(channelId: string) {
