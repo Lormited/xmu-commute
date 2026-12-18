@@ -178,20 +178,19 @@ export function historyView(item: SchoolHistory): HistoryItem {
     type, status: historyStatus(item.status), detail: item.student_status_detail };
 }
 export function todayAttendanceStatuses(sessions: Session[], history: SchoolHistory[], rollcalls: Rollcall[], date: Date, rollcallsAt: number | null) {
+  const statuses = new Map<string, TodayAttendance>();
+  if (!sessions.length) return statuses;
   const day = historyDate(date);
   const readToday = rollcallsAt !== null && historyDate(new Date(rollcallsAt)) === day;
-  const statuses = new Map<string, TodayAttendance>();
   const courseSessions = new Map<string, Session[]>();
   for (const session of sessions) {
     const group = courseSessions.get(session.courseId);
     if (group) group.push(session); else courseSessions.set(session.courseId, [session]);
   }
   const recorded = new Set<string>();
-  function match(courseId: string, time: string, allowUntimed = false) {
+  function match(candidates: Session[], time: string, allowUntimed = false) {
     const at = /(?:Z|[+-]\d{2}:\d{2})$/.test(time) ? Date.parse(time) : NaN;
     if (Number.isFinite(at) ? historyDate(new Date(at)) !== day : !allowUntimed || !!time) return;
-    const candidates = courseSessions.get(courseId);
-    if (!candidates) return;
     const matches = candidates.length === 1 ? candidates : candidates.filter(session => {
       const [start, end] = sessionTime(session).split(' — ');
       return at >= Date.parse(`${day}T${start}:00+08:00`) && at <= Date.parse(`${day}T${end}:00+08:00`);
@@ -199,8 +198,10 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
     return matches.length === 1 ? matches[0].id : undefined;
   }
   for (const item of history) {
+    const candidates = courseSessions.get(String(item.course_id));
+    if (!candidates) continue;
     if (rollcalls.length && item.status !== 'absent') recorded.add(item.course_id + ':' + item.rollcall_id);
-    const id = match(String(item.course_id), item.rollcall_time);
+    const id = match(candidates, item.rollcall_time);
     if (!id || statuses.get(id) === 'not-signed') continue;
     const status = historyStatus(item.status);
     if (status === 'absent') statuses.set(id, 'not-signed');
@@ -208,7 +209,9 @@ export function todayAttendanceStatuses(sessions: Session[], history: SchoolHist
     else if (!statuses.has(id)) statuses.set(id, 'signed');
   }
   for (const item of rollcalls) {
-    const id = match(item.courseId, item.time, readToday);
+    const candidates = courseSessions.get(item.courseId);
+    if (!candidates) continue;
+    const id = match(candidates, item.time, readToday);
     if (id && !recorded.has(item.courseId + ':' + item.id)) statuses.set(id, 'not-signed');
   }
   return statuses;
@@ -1063,17 +1066,25 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
       return submitAttendance(id, 'radar', isPosition(position), account => device.submitLocation(id, position, account));
     },
     attendanceDismissed(context: { ids: string[] } | { openIds: string[] }) {
-      const ids = [...new Set([...Object.keys(state.pendingAttendance), ...submissions.keys()])]
+      const pendingIds = Object.keys(state.pendingAttendance);
+      if (!pendingIds.length && !submissions.size) return;
+      const ids = [...new Set([...pendingIds, ...submissions.keys()])]
         .filter(id => 'openIds' in context ? !context.openIds.includes(id) : context.ids.includes(id));
-      const attendance = { ...state.attendance }, pendingAttendance = { ...state.pendingAttendance };
       for (const id of ids) {
         const submission = submissions.get(id);
         if (submission) submission.dismissed = true;
-        if (pendingAttendance[id]) { attendance[id] = pendingAttendance[id]; delete pendingAttendance[id]; }
       }
       const dismissed = ids.filter(id => state.pendingAttendance[id]);
-      const successful = dismissed.some(id => state.pendingAttendance[id] === 'success');
-      if (dismissed.length) publish({ attendance, pendingAttendance });
+      if (!dismissed.length) return;
+      const attendance = { ...state.attendance }, pendingAttendance = { ...state.pendingAttendance };
+      let successful = false;
+      for (const id of dismissed) {
+        const result = pendingAttendance[id];
+        attendance[id] = result;
+        delete pendingAttendance[id];
+        successful ||= result === 'success';
+      }
+      publish({ attendance, pendingAttendance });
       if (successful) refreshAfterAttendance();
     },
     async logout(ids?: number[]): Promise<boolean> {
