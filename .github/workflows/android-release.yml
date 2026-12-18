@@ -96,7 +96,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           XMUC_VARIANT: release
-          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > previous-tags.txt
           gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' > release-tags.txt
@@ -119,6 +118,11 @@ jobs:
           }
           appendFileSync(process.env.GITHUB_ENV, `RELEASE_TAG=${tag}\nRELEASE_VERSION_CODE=${expo.android.versionCode}\n`);
           JS
+
+      - name: Validate release APK
+        env:
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
           version=$(node -p "require('./package.json').version")
           apk=unsigned/xmuc-v${version}-android.apk
           test -f "$apk"
