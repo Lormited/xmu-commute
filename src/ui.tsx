@@ -21,11 +21,18 @@ export type IconName = keyof typeof Ionicons.glyphMap;
 export function Icon({ name, size = 21, color = c.icon }: { name: IconName; size?: number; color?: string }) {
   return <Ionicons name={name} size={size} color={color} />;
 }
-export function Tap({ children, onPress, label, style, disabled = false, testID, hitSlop = 4, role = 'button', accessibilityState, haptic = false }: {
-  children?: ReactNode; onPress: () => void; label?: string; style?: StyleProp<ViewStyle>; disabled?: boolean; testID?: string; hitSlop?: number; role?: AccessibilityRole; accessibilityState?: AccessibilityState; haptic?: boolean;
+export function Tap({ children, onPress, onLongPress, label, style, disabled = false, testID, hitSlop = 4, role = 'button', accessibilityHint, accessibilityState, haptic = false }: {
+  children?: ReactNode; onPress: () => void; onLongPress?: () => void; label?: string; style?: StyleProp<ViewStyle>; disabled?: boolean; testID?: string; hitSlop?: number; role?: AccessibilityRole; accessibilityHint?: string; accessibilityState?: AccessibilityState; haptic?: boolean;
 }) {
   const guard = usePressGuard(onPress, haptic);
-  return <Pressable {...guard} testID={testID} accessibilityRole={role} accessibilityLabel={label} accessibilityState={{ ...accessibilityState, disabled }} aria-selected={accessibilityState?.selected} aria-checked={accessibilityState?.checked} aria-busy={accessibilityState?.busy} disabled={disabled} hitSlop={hitSlop} pressRetentionOffset={8} style={[style, { opacity: disabled ? 0.4 : 1 }]}>{children}</Pressable>;
+  const longPress = disabled ? undefined : onLongPress;
+  return <Pressable {...guard} onLongPress={longPress} testID={testID} accessibilityRole={role} accessibilityLabel={label} accessibilityHint={accessibilityHint}
+    accessibilityActions={longPress ? [{ name: 'longpress' }] : undefined}
+    onAccessibilityAction={longPress ? ({ nativeEvent }) => {
+      if (nativeEvent.actionName === 'longpress') longPress();
+    } : undefined}
+    accessibilityState={{ ...accessibilityState, disabled }} aria-selected={accessibilityState?.selected} aria-checked={accessibilityState?.checked} aria-busy={accessibilityState?.busy}
+    disabled={disabled} hitSlop={hitSlop} pressRetentionOffset={8} style={[style, { opacity: disabled ? 0.4 : 1 }]}>{children}</Pressable>;
 }
 export function Glass({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   return <View style={[s.glass, style]}>{Platform.OS === 'ios' && <BlurView pointerEvents="none" intensity={24} tint="light" style={StyleSheet.absoluteFill} />}{children}</View>;

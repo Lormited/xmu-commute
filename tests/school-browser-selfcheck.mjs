@@ -2050,7 +2050,7 @@ function pages(f, { development = true, reminders = null } = {}) {
   });
   function renderLearning() { cursor = 180; return learningPage.default(); }
   const params = { id: '3' };
-  const courseDetail = loadPage('../app/course.tsx', { ...pageMocks, '@/haptics': haptics, '../assets/qq.png': 1,
+  const courseDetail = loadPage('../app/course.tsx', { ...pageMocks, '@/haptics': haptics, '@/press-guard': pressGuard, '../assets/qq.png': 1,
     'expo-router': { router, useLocalSearchParams: () => params } });
   const todoDetails = loadPage('../app/todo.tsx', { ...pageMocks, react, 'expo-file-system': { Directory: { pickDirectoryAsync: async () => f.todoDirectory } }, '@/school-reminder-device': { schoolLearning: f.learning }, '@/learning': learningModule,
     'expo-router': { useLocalSearchParams: () => params } });
@@ -2118,7 +2118,7 @@ function pages(f, { development = true, reminders = null } = {}) {
     lab() { cursor = 160; return labPage.default(); },
     simulationSheet() { cursor = 165; return simulationPage.default(); },
     courseList: (preview = false) => courseList.CourseList({ preview }),
-    courseDetail: (id, session, week) => { Object.assign(params, { id, session, week }); return courseDetail.default(); },
+    courseDetail: (id, session, week) => { cursor = 76; Object.assign(params, { id, session, week }); return courseDetail.default(); },
     todoDetail: (id, accountId) => { cursor = 70; Object.assign(params, { id, accountId }); return todoDetails.default(); },
     today: () => renderToday(),
     schedulePage: renderSchedule,
@@ -2889,9 +2889,14 @@ test('school timetable reaches today, selected weeks and conflict details throug
   await tick();
   const weekday = 1;
   const row = { WID: 'school-row', BJDM: '001-A', KCMC: '学校课程', JASMC: '学校教室 101', JSXM: '张老师', XQ: weekday, KSJCDM: 1, JSJCDM: 2, KSSJ: '0800', JSSJ: '0940', ZCMC: '8周', JCFADM: 'a' };
+  const wednesdayRow = { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '西部片区2号楼109', ZCMC: '8-10周，双周' };
   const englishTermName = 'Fall semester of the 2026-2027 academic year';
   f.handler = async (url, options) => url.includes('kfdxnxqcx') ? response(url, { code: 'fixture-status', datas: { kfdxnxqcx: { rows: [{ XNXQDM: '20261', XNXQDM_DISPLAY: englishTermName, XNXQYWMC: englishTermName }] } } })
-    : url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [row, { ...row, WID: 'monday-later', ZCMC: '10周' }, { ...row, WID: 'second-room', XQ: 3, KSJCDM: 3, JSJCDM: 4, KSSJ: '1010', JSSJ: '1150', JASMC: '学校教室 102', ZCMC: '8-10周，双周' }, { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' }] })
+    : url.includes('queryXspkjg.do') ? response(url, { success: true, pkjgList: [
+      row, { ...row, WID: 'monday-later', ZCMC: '10周' },
+      wednesdayRow, { ...wednesdayRow, WID: 'same-building', JASMC: '西部片区2号楼102' },
+      { ...row, WID: 'overlap', BJDM: 'other-class', KCMC: '重叠课程', JSXM: '李老师', JASMC: '学校教室 202' },
+    ] })
     : url.endsWith('/acquireJxbxx.do') ? response(url, { success: true, data: [{ BJQH: options.body === 'BJDM=001-A' ? ' 请加群 \n１２３４５６７８９，备注姓名 ' : '群号待定，联系 123456789 或 ９８７６５４３２１' }] })
     : url.includes('/todos') ? response(url, { todo_list: [] }) : undefined;
   const login = loginFixture(f);
@@ -2923,12 +2928,9 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const detail = app.courseDetail(route.params.id, route.params.session, route.params.week);
   const details = JSON.stringify(detail);
   assert.match(details, /授课学期.*课程群号.*１２３４５６７８９/);
-  const groupNumber = app.find(detail, props => props?.children === '１２３４５６７８９' && typeof props.onLongPress === 'function');
-  const copyPulses = app.pulses;
-  groupNumber.props.onLongPress();
-  assert.deepEqual(app.copied, ['123456789']);
-  assert.equal(app.pulses, copyPulses + 1);
-  assert.equal(app.toasts.at(-1), '已复制');
+  const groupNumber = app.find(detail, props => props?.children === '１２３４５６７８９');
+  assert.equal(groupNumber.props.style.textDecorationLine, 'underline');
+  assert.equal(groupNumber.props.accessibilityRole, 'link');
   const qq = app.find(detail, props => props?.label === '打开 QQ 群名片');
   assert.ok(app.find(qq, props => props?.source === 1 && props?.resizeMode === 'contain'));
   assert.equal(qq.props.style.transform[0].translateY, 4);
@@ -2936,15 +2938,35 @@ test('school timetable reaches today, selected weeks and conflict details throug
     && props.children?.[0] === ' 请加群 \n' && props.children?.[1]?.props?.children === '１２３４５６７８９'
     && props.children?.[2] === '\u2060' && props.children?.[3]?.props?.label === '打开 QQ 群名片'
     && props.children?.[4] === '，备注姓名 '));
-  qq.props.onPress();
-  assert.deepEqual(app.openedUrls, ['mqqapi://card/show_pslcard?src_type=internal&version=1&uin=123456789&card_type=group&source=qrcode']);
-  assert.match(details, /08:00 — 09:40/); assert.match(details, /10:10 — 11:50/); assert.match(details, /学校教室 101/); assert.match(details, /学校教室 102/); assert.match(details, /张老师/);
-  assert.equal((details.match(/周一 08:00 — 09:40/g) ?? []).length, 1);
+  const qqButton = qq.type(qq.props);
+  const copyPulses = app.pulses;
+  groupNumber.props.onLongPress();
+  qqButton.props.onLongPress();
+  assert.equal(qqButton.props.accessibilityActions[0].name, 'longpress');
+  qqButton.props.onAccessibilityAction({ nativeEvent: { actionName: 'longpress' } });
+  assert.deepEqual(app.copied, ['123456789', '123456789', '123456789']);
+  assert.equal(app.pulses, copyPulses + 3);
+  assert.deepEqual(app.toasts.slice(-3), ['已复制', '已复制', '已复制']);
+  assert.deepEqual(app.openedUrls, []);
+  const start = { nativeEvent: { pageX: 100, pageY: 100 } };
+  const dragged = { nativeEvent: { pageX: 120, pageY: 100 } };
+  groupNumber.props.onTouchStart(start);
+  groupNumber.props.onTouchMove(dragged);
+  groupNumber.props.onPress(dragged);
+  assert.deepEqual(app.openedUrls, [], 'dragging from the number does not launch QQ');
+  groupNumber.props.onTouchStart(start);
+  groupNumber.props.onPress(start);
+  qqButton.props.onPress();
+  const groupUrl = 'mqqapi://card/show_pslcard?src_type=internal&version=1&uin=123456789&card_type=group&source=qrcode';
+  assert.deepEqual(app.openedUrls, [groupUrl, groupUrl]);
+  assert.equal(app.copied.length, 3);
+  assert.match(details, /张老师/);
+  assert.equal((details.match(/周一 8:00 — 9:40/g) ?? []).length, 1);
   assert.equal((details.match(/周三 10:10 — 11:50/g) ?? []).length, 1);
-  assert.equal((details.match(/8周、10周/g) ?? []).length, 1);
-  assert.equal((details.match(/8-10周，双周/g) ?? []).length, 1);
-  assert.match(details, /第 1-2 节 · 学校教室 101/);
-  assert.match(details, /第 3-4 节 · 学校教室 102/);
+  const monday = app.find(detail, props => props?.children?.[0]?.props?.children === '周一 8:00 — 9:40');
+  const wednesdayDetails = app.find(detail, props => props?.children?.[0]?.props?.children === '周三 10:10 — 11:50');
+  assert.deepEqual(Array.from(monday.props.children, line => line.props.children), ['周一 8:00 — 9:40', '学校教室 101', '8周、10周 第1-2节']);
+  assert.deepEqual(Array.from(wednesdayDetails.props.children, line => line.props.children), ['周三 10:10 — 11:50', '西部片区2号楼109/102', '8-10周，双周 第3-4节']);
   assert.equal(context.data.schedule.name, englishTermName);
   assert.match(details, /2026-2027学年 第1学期/);
   assert.doesNotMatch(details, /Fall semester|教学班代码|001-A/);
@@ -2969,7 +2991,7 @@ test('school timetable reaches today, selected weeks and conflict details throug
   const otherRoute = app.navigations.at(-1)[1];
   const otherDetail = JSON.stringify(app.courseDetail(otherRoute.params.id, otherRoute.params.session, otherRoute.params.week));
   assert.match(otherDetail, /学校教室 202/); assert.match(otherDetail, /李老师/);
-  assert.doesNotMatch(otherDetail, /学校教室 101|学校教室 102|打开 QQ 群名片/);
+  assert.doesNotMatch(otherDetail, /学校教室 101|西部片区2号楼|打开 QQ 群名片/);
   assert.match(otherDetail, /课程群号.*群号待定，联系 123456789 或 ９８７６５４３２１/);
   const pagerFor = page => app.find(page, props => typeof props?.children === 'function');
   assert.equal(app.schedulePage().props.headerAction, false);
@@ -3033,7 +3055,7 @@ test('course list details retain the original fields and linked teacher outside 
   const empty = app.find(schoolBlock.type(schoolBlock.props), props => props?.title === '今天没有课程');
   assert.ok(empty, 'a lesson-free today shows the empty card when the term has schedule rows');
   const details = JSON.stringify(app.courseDetail('3'));
-  assert.match(details, /周二 08:00 — 08:45/); assert.match(details, /1-15周，单周/);
+  assert.match(details, /周二 8:00 — 8:45/); assert.match(details, /1-15周，单周 第1节/);
   assert.doesNotMatch(details, /课程群号/);
   assert.doesNotMatch(details, /授课周|1、3、5、7、9、11、13、15|教学班代码|001-A/);
   assert.match(JSON.stringify(app.courseList()), /王老师/);

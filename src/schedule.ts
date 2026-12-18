@@ -179,14 +179,46 @@ export function nextReminderWindow(schedule: SchoolSchedule | null, now: number)
 function lessonSlot(row: SchoolScheduleRow) {
   return { day: row.XQ - 1, start: row.KSJCDM - 1, length: row.JSJCDM - row.KSJCDM + 1, time: row.KSSJ + ' — ' + row.JSSJ };
 }
-function courseArrangements(rows: SchoolScheduleRow[]) {
-  const groups = new Map<string, ReturnType<typeof lessonSlot> & { room: string; weeks: string[] }>();
+function classroomLabel(rooms: Set<string>) {
+  const buildings = new Map<string, string[]>();
+  const locations: string[][] = [];
+  for (const room of rooms) {
+    const match = /^(.+[楼馆](?:[（(][^（）()]+[）)])?)\s*([A-Za-z]?\d+[A-Za-z]?)$/.exec(room);
+    if (match) {
+      const existing = buildings.get(match[1]);
+      if (existing) {
+        existing.push(match[2]);
+        continue;
+      }
+    }
+    const location = [room];
+    if (match) buildings.set(match[1], location);
+    locations.push(location);
+  }
+  return locations.map(location => location.join('/')).join(' / ');
+}
+
+function courseArrangements(rows: SchoolScheduleRow[], weeksByExpression: Map<string, number[]>) {
+  type Slot = ReturnType<typeof lessonSlot>;
+  const weeklySlots = new Map<string, { slot: Slot; rooms: Set<string>; weekText: string }>();
   for (const row of rows) {
     const slot = lessonSlot(row);
-    const key = JSON.stringify([slot.day, slot.start, slot.length, slot.time, row.JASMC]);
+    const weeks = weeksByExpression.get(row.ZCMC)!;
+    const key = JSON.stringify([slot, weeks.length ? weeks : row.ZCMC]);
+    let arrangement = weeklySlots.get(key);
+    if (!arrangement) {
+      arrangement = { slot, rooms: new Set(), weekText: row.ZCMC };
+      weeklySlots.set(key, arrangement);
+    }
+    const room = row.JASMC.trim();
+    if (room) arrangement.rooms.add(room);
+  }
+  const groups = new Map<string, Slot & { room: string; weeks: string[] }>();
+  for (const { slot, rooms, weekText } of weeklySlots.values()) {
+    const key = JSON.stringify([slot, [...rooms].sort()]);
     const previous = groups.get(key);
-    if (!previous) groups.set(key, { ...slot, room: row.JASMC, weeks: [row.ZCMC] });
-    else if (!previous.weeks.includes(row.ZCMC)) previous.weeks.push(row.ZCMC);
+    if (previous) previous.weeks.push(weekText);
+    else groups.set(key, { ...slot, room: classroomLabel(rooms), weeks: [weekText] });
   }
   return [...groups.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time) || a.start - b.start);
 }
@@ -278,7 +310,7 @@ export function schoolScheduleView(data: Pick<LearningSnapshot, 'courses' | 'sch
     sessions, periods,
     name, currentWeek: weekFor(now), weekFor, minWeek: schedule?.weeks[0] ?? 1, weeks: schedule?.weeks.at(-1) ?? 1,
     sessionsForWeek(week: number): Session[] { return sessionsByWeek.get(week)?.slice() ?? []; },
-    courseArrangements: (id: string) => courseArrangements(arrangements.get(id) ?? []),
+    courseArrangements: (id: string) => courseArrangements(arrangements.get(id) ?? [], weeksByExpression),
     courseFor(id: string, session?: Session): Course | undefined {
       const candidate = session ? bySession.get(session.id) : byCourse.get(id);
       const course = candidate?.id === id ? candidate : lntCourses.get(id);

@@ -120,6 +120,7 @@ test('grid uses default sections while lessons retain actual plan times and cach
   const view = scheduleModule.schoolScheduleView(makeData([{ ...row, JCFADM: 'b', KSSJ: '0900', JSSJ: '1040' }]), new Date('2026-11-02T12:00:00+08:00'));
   assert.equal(view.currentWeek, 9);
   assert.deepEqual(view.periods, defaultPeriods);
+  assert.deepEqual(view.periods.slice(6, 8), [['16:40', '17:25'], ['17:35', '18:20']]);
   assert.equal(view.sessionsForWeek(9)[0].planId, 'b');
   assert.equal(view.sessionsForWeek(9)[0].time, '09:00 — 10:40');
   assert.equal(view.weekDays(9)[0].today, true);
@@ -132,9 +133,9 @@ test('grid uses default sections while lessons retain actual plan times and cach
 test('even-week Tuesday night classrooms share one session and keep real course conflicts', () => {
   const night = { ...row, KCMC: '数据仓库', XQ: 2, KSJCDM: 9, JSJCDM: 10, KSSJ: '1910', JSSJ: '2050', ZCMC: '1-16周，双周' };
   const view = scheduleModule.schoolScheduleView(makeData([
-    { ...night, WID: 'room-one', JASMC: '学校教室 101' },
-    { ...night, WID: 'room-two', JASMC: '学校教室 202', ZCMC: '2-16周，双周' },
-    { ...night, WID: 'room-repeat', JASMC: '学校教室 101' },
+    { ...night, WID: 'room-one', JASMC: '西部片区2号楼109' },
+    { ...night, WID: 'room-two', JASMC: '西部片区2号楼102', ZCMC: '2-16周，双周' },
+    { ...night, WID: 'room-repeat', JASMC: '西部片区2号楼109' },
     { ...night, WID: 'other-course', BJDM: '001-A ', KCMC: '另一门课程', JASMC: '学校教室 303' },
   ]), new Date(at));
   const sessions = view.sessionsForWeek(8);
@@ -142,14 +143,30 @@ test('even-week Tuesday night classrooms share one session and keep real course 
   const merged = sessions.find(session => session.courseId === '3');
   assert.equal(merged.day, 1);
   assert.equal(merged.time, '19:10 — 20:50');
-  assert.equal(merged.room, '学校教室 101、学校教室 202');
+  assert.equal(merged.room, '西部片区2号楼109、西部片区2号楼102');
   assert.equal(view.courseFor('3', merged).room, merged.room);
   assert.deepEqual(view.courseArrangements('3').map(({ room, weeks }) => ({ room, weeks })), [
-    { room: '学校教室 101', weeks: ['1-16周，双周'] },
-    { room: '学校教室 202', weeks: ['2-16周，双周'] },
+    { room: '西部片区2号楼109/102', weeks: ['1-16周，双周'] },
   ]);
   assert.equal(groupSessions(sessions)[0].sessions.length, 2, 'the real conflicting course remains reachable');
   assert.deepEqual(view.sessionsForWeek(9), [], 'even-week classes never appear on odd weeks');
+});
+
+test('course details keep room sets separate across weeks and keep different building names', () => {
+  const friday = { ...row, XQ: 5, KSJCDM: 7, JSJCDM: 8, KSSJ: '1640', JSSJ: '1820', ZCMC: '1-15周，单周' };
+  const view = scheduleModule.schoolScheduleView(makeData([
+    { ...friday, JASMC: '西部片区2号楼109' },
+    { ...friday, WID: 'room-102', JASMC: '西部片区2号楼102' },
+    { ...friday, WID: 'other-building', JASMC: '西部片区3号楼101' },
+    { ...friday, WID: 'parentheses-201', JASMC: '教学楼（1号楼）A201' },
+    { ...friday, WID: 'parentheses-202', JASMC: '教学楼（1号楼）A202' },
+    { ...friday, WID: 'no-room', JASMC: null },
+    { ...friday, WID: 'even-weeks', JASMC: '西部片区2号楼109', ZCMC: '2-16周，双周' },
+  ]), new Date(at));
+  assert.deepEqual(view.courseArrangements('3'), [
+    { day: 4, start: 6, length: 2, time: '16:40 — 18:20', room: '西部片区2号楼109/102 / 西部片区3号楼101 / 教学楼（1号楼）A201/A202', weeks: ['1-15周，单周'] },
+    { day: 4, start: 6, length: 2, time: '16:40 — 18:20', room: '西部片区2号楼109', weeks: ['2-16周，双周'] },
+  ]);
 });
 
 test('different teaching weeks, days, times, sections and plans stay distinct', () => {
