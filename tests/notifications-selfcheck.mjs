@@ -210,7 +210,7 @@ for (const newerError of [false, true]) test(`the next poll retries a failed rec
   assert.equal(saves, 1);
   assert.equal(fixture.files.get('learning'), before);
   assert.match(schoolLearning.getSnapshot().message, /本机保存失败/);
-  schoolLearning.attendanceDismissed({ ids: ['81'] });
+  schoolLearning.attendanceDismissed({ openIds: [] });
   assert.deepEqual(schoolLearning.getSnapshot().rollcalls, []);
   if (newerError) {
     fixture.readTerms = () => { throw Error('NETWORK'); };
@@ -254,7 +254,7 @@ for (const stage of ['submitting', 'receipt open', 'receipt dismissed']) {
       complete();
       assert.equal((await submitted).result, 'success');
     }
-    if (stage === 'receipt dismissed') fixture.schoolLearning.attendanceDismissed({ ids: ['81'] });
+    if (stage === 'receipt dismissed') fixture.schoolLearning.attendanceDismissed({ openIds: [] });
 
     permission.resolve({ granted: true });
     await flush();
@@ -526,7 +526,7 @@ for (const result of ['success', 'ended', 'failed']) test(`an attendance notice 
   await flush();
   const expected = result === 'failed' ? [] : ['school-attendance:41:81'];
   assert.deepEqual(fixture.dismissed, expected, 'confirmed receipts clear the notice while its sheet is open');
-  fixture.schoolLearning.attendanceDismissed({ ids: ['81'] });
+  fixture.schoolLearning.attendanceDismissed({ openIds: [] });
   await fixture.advance(monday(10, 1));
   assert.deepEqual(fixture.dismissed, expected);
   assert.equal(fixture.notices.length, 1);
@@ -841,7 +841,7 @@ test('permission refusal prevents jobs and disabling stops an in-flight read and
   const fixture = schoolFixture();
   await fixture.schoolLearning.restore();
   fixture.permission = false;
-  assert.equal(await fixture.setSchoolReminders(true), false);
+  assert.equal(await fixture.setSchoolReminders(true), null);
   assert.deepEqual(fixture.scheduled, []);
   fixture.permission = true;
   await fixture.setSchoolReminders(true);
@@ -1386,12 +1386,13 @@ async function foregroundFixture(rows = [], { examCache = null, attendance = fal
   fixture.selectAccount = async () => ({ ...other, accounts, settings: (await loadAccount()).settings });
   await fixture.schoolLearning.restore();
   const listeners = new Set();
+  const toasts = [];
   const states = [];
   const effects = [];
   let stateIndex, effectIndex;
   const provider = load('../src/learning-context.tsx', {
     './demo': demo,
-    './system-toast': { showSystemToast() {} },
+    './system-toast': { showSystemToast: message => toasts.push(message) },
     './school-reminder-device': fixture, './learning': learning, './learning-model': learningModel, './schedule': schedule,
     react: { createContext: () => ({}), useMemo: fn => fn(), useCallback: fn => fn,
       useEffect(fn, deps) {
@@ -1415,7 +1416,7 @@ async function foregroundFixture(rows = [], { examCache = null, attendance = fal
   const context = render();
   await flush();
   reads.length = 0;
-  return { fixture, api, reads, planned, shown, context, render,
+  return { fixture, api, reads, planned, shown, toasts, context, render,
     active: () => { for (const listener of listeners) listener('active'); } };
 }
 
@@ -1430,7 +1431,7 @@ test('initial reminder enable leaves disabled settings untouched when authorizat
     let prompts = 0;
     f.api.getPermissionsAsync = async () => permission;
     f.api.requestPermissionsAsync = async () => { prompts++; return permission; };
-    assert.equal(await switchOn(), false);
+    assert.equal(await switchOn(), null);
     assert.equal(f.fixture.schoolLearning.getSnapshot()[key], false);
     assert.equal(f.fixture.files.get('settings'), before);
     assert.equal(prompts, 1);
@@ -1440,21 +1441,29 @@ test('initial reminder enable leaves disabled settings untouched when authorizat
     settings[0].onPress();
     assert.equal(f.fixture.settingsOpened, 1);
     permission = { granted: true, status: 'denied', canAskAgain: false };
-    assert.equal(await switchOn(), false, 'app-wide notifications are disabled despite the granted runtime permission');
+    assert.equal(await switchOn(), null, 'app-wide notifications are disabled despite the granted runtime permission');
     assert.equal(prompts, 1);
     assert.equal(f.fixture.alerts.length, 2);
     permission = { granted: true, status: 'granted', canAskAgain: true };
     f.api.getNotificationChannelAsync = async id => ({ importance: id === 'school-' + kind ? 0 : 3 });
-    assert.equal(await switchOn(), false);
+    assert.equal(await switchOn(), null);
     assert.equal(f.fixture.schoolLearning.getSnapshot()[key], false);
     assert.equal(f.fixture.files.get('settings'), before);
     assert.equal(f.planned.size, 0);
     assert.equal(f.fixture.scheduled.length, 0);
     assert.equal(f.fixture.alerts.length, 3);
+    assert.deepEqual(f.toasts, [], 'the permission dialog owns the refusal feedback');
     f.api.getNotificationChannelAsync = async () => ({ importance: 3 });
+    f.api.getPermissionsAsync = async () => { throw Error('PERMISSION_CHECK_FAILED'); };
+    assert.equal(await switchOn(), null);
+    assert.equal(f.fixture.schoolLearning.getSnapshot()[key], false);
+    assert.equal(f.fixture.alerts.length, 4);
+    assert.match(f.fixture.alerts[3][1], /无法检查通知权限/);
+    assert.deepEqual(f.toasts, []);
+    f.api.getPermissionsAsync = async () => permission;
     assert.equal(await switchOn(), true);
     assert.equal(f.fixture.schoolLearning.getSnapshot()[key], true);
-    assert.equal(f.fixture.alerts.length, 3);
+    assert.equal(f.fixture.alerts.length, 4);
   }
 });
 
@@ -1462,9 +1471,10 @@ test('attempting any reminder on API 24 or 25 shows the Android version requirem
   for (const androidVersion of [24, 25]) {
     const f = await foregroundFixture([lesson('course', '10:00', '10:50')], { attendance: true, androidVersion });
     f.api.getNotificationChannelAsync = async () => null;
-    assert.equal(await f.context.changeSchoolReminders(true), false);
-    assert.equal(await f.context.changeExamReminders(true), false);
-    assert.equal(await f.context.setSettings({ classReminders: true }), false);
+    assert.equal(await f.context.changeSchoolReminders(true), null);
+    assert.equal(await f.context.changeExamReminders(true), null);
+    assert.equal(await f.context.setSettings({ classReminders: true }), null);
+    assert.deepEqual(f.toasts, []);
     const snapshot = f.fixture.schoolLearning.getSnapshot();
     assert.deepEqual([snapshot.reminders, snapshot.examReminders, snapshot.classReminders], [false, false, false]);
     assert.equal(f.fixture.alerts.length, 3);

@@ -82,6 +82,7 @@ export async function requestReminderAccess(kind: ReminderKind) {
     ]);
   } catch (error) {
     void logRuntime('notification', 'failed', error);
+    Alert.alert('无法开启提醒', '无法检查通知权限，请重试。');
   }
   return false;
 }
@@ -194,7 +195,8 @@ export function syncSchoolReminders() {
 }
 
 export async function setSchoolReminders(enabled: boolean) {
-  if (!schoolRemindersAvailable || enabled && !await requestReminderAccess('attendance')) return false;
+  if (!schoolRemindersAvailable) return false;
+  if (enabled && !await requestReminderAccess('attendance')) return null;
   if (!await schoolLearning.setSettings({ reminders: enabled })) return false;
   await syncSchoolReminders();
   return true;

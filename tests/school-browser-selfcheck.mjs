@@ -1842,7 +1842,7 @@ test('QR PUT preserves opaque data and only confirmed receipts settle the activi
     assert.equal(payload.data, opaque);
     assert.match(payload.deviceId, /^[0-9a-f-]{36}$/);
     assert.deepEqual(f.learning.getSnapshot().rollcalls, [rollcall]);
-    f.learning.attendanceDismissed({ ids: [rollcall.id] }); await tick();
+    f.learning.attendanceDismissed({ openIds: [] }); await tick();
     const remaining = expected.result === 'failed' ? [rollcall] : [];
     assert.deepEqual(f.learning.getSnapshot().rollcalls, remaining);
     assert.deepEqual(selectedEntry(f).learning.rollcalls, remaining);
@@ -3760,7 +3760,7 @@ test('closing a successful attendance updates the school course selection and hi
   assert.strictEqual(app.render().todayDate, context.todayDate);
   f.handler = async url => url.includes('/api/course/3/student/42/rollcalls') ? response(url, { rollcalls: [{ rollcall_id: 81, rollcall_time: '2026-11-16T09:15:00+08:00', title: '本人签到', student_status: 'on_call', status: 'on_call_fine', student_status_detail: null, is_number: true }] }) : undefined;
   const requestCount = f.calls.length;
-  app.render().attendanceDismissed({ ids: ['81'] });
+  app.render().attendanceDismissed({ openIds: [] });
   assert.equal(f.learning.getSnapshot().refreshing, true);
   assert.equal(await f.learning.refresh(), true);
   const refreshed = app.render();
@@ -3770,7 +3770,7 @@ test('closing a successful attendance updates the school course selection and hi
   assert.equal(scrolls.at(-1).x, 312);
   assert.deepEqual(cards.map(card => card.props.children.props.attendance), ['signed', 'not-started']);
   assert.equal(app.attendanceEntry('测试签到'), undefined);
-  refreshed.attendanceDismissed({ ids: ['81'] }); await tick();
+  refreshed.attendanceDismissed({ openIds: [] }); await tick();
   assert.strictEqual(app.render().todayDate, refreshed.todayDate);
   assert.deepEqual(f.calls.slice(requestCount).map(call => new URL(call.url).pathname).sort(), [...ordinaryPaths, '/api/course/3/student/42/rollcalls'].sort());
 });
@@ -4234,6 +4234,53 @@ test('full login waits for LNT, overlaps both JW resources and saves exams with 
   const page = readFileSync(new URL('../app/exams.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(page, /useFocusEffect|useEffect/);
   assert.match(page, /onPress=\{refreshExams\}/);
+});
+
+test('refused reminder access leaves the switches usable and retries appear only for setting failures', async () => {
+  const f = fixture();
+  await f.learning.restore();
+  const calls = [];
+  let allowed = false, synced = false;
+  f.requestReminderAccess = async kind => { calls.push(['permission', kind]); return allowed; };
+  for (const kind of ['exam', 'class']) {
+    f[kind === 'exam' ? 'syncExamReminders' : 'syncClassReminders'] = async () => { calls.push(['sync', kind]); return synced; };
+  }
+  const app = pages(f);
+  function controls(kind, title) {
+    app.render();
+    const settings = app.settings();
+    const component = app.find(settings, (_, node) => node.type?.name === 'ClassReminderSettingsRows');
+    const rows = kind === 'class' ? component.type(component.props) : settings;
+    const toggle = app.find(rows, props => props?.title === title).props.trailing.props;
+    const retry = app.find(rows, props => props?.label === '重试' + title + '设置');
+    return { toggle, retry };
+  }
+  for (const [kind, title] of [['exam', '考试提醒'], ['class', '课前提醒']]) {
+    allowed = synced = false;
+    calls.length = 0;
+    app.toasts.length = 0;
+    controls(kind, title).toggle.onValueChange(true);
+    await tick();
+    let current = controls(kind, title);
+    assert.equal(current.toggle.value, false);
+    assert.equal(current.toggle.disabled, false);
+    assert.equal(current.retry, undefined);
+    assert.deepEqual(calls, [['permission', kind]]);
+    assert.deepEqual(app.toasts, []);
+
+    allowed = true;
+    current.toggle.onValueChange(true);
+    await tick();
+    current = controls(kind, title);
+    assert.equal(current.toggle.value, true);
+    assert.ok(current.retry);
+    assert.deepEqual(app.toasts, ['提醒设置失败']);
+    synced = true;
+    current.retry.props.onPress();
+    await tick();
+    assert.equal(controls(kind, title).retry, undefined);
+    assert.deepEqual(calls, [['permission', kind], ['permission', kind], ['sync', kind], ['sync', kind]]);
+  }
 });
 
 test('real reminder settings report failed scheduling and retry the saved preferences', async () => {

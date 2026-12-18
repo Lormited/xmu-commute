@@ -15,7 +15,7 @@ export function ClassReminderSettingsRows() {
     const version = ++request.current;
     setRetry(null);
     const ok = await setSettings(change);
-    if (version === request.current) setRetry(ok ? null : change);
+    if (version === request.current) setRetry(ok === false ? change : null);
   }
   async function toggle(enabled: boolean) {
     setChanging(true);

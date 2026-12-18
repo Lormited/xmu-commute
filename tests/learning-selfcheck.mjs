@@ -1321,7 +1321,7 @@ test('refresh and reopen do not revive an activity with a local ended receipt', 
   assert.deepEqual(JSON.parse(stored()).rollcalls.map(item => item.id), ['82', '83']);
   assert.deepEqual(learning.getSnapshot().rollcalls.map(item => item.id), ['81', '82', '83']);
 
-  learning.attendanceDismissed({ ids: ['81'] });
+  learning.attendanceDismissed({ openIds: [] });
   assert.deepEqual(learning.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
   assert.equal(await learning.refresh(), true);
   assert.deepEqual(learning.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
@@ -1351,7 +1351,7 @@ test('number submission validates the activity, keeps leading zeroes and sends o
   assert.equal(f.learning.getSnapshot().attendance['81'], undefined, 'the entry stays until dismissal');
   assert.deepEqual(f.learning.getSnapshot().pendingAttendance, { '81': 'success' });
   assert.equal((await f.learning.submitNumber('81', '0007')).result, 'failed');
-  f.learning.attendanceDismissed({ ids: ['81', '82', '83'] });
+  f.learning.attendanceDismissed({ openIds: [] });
   assert.equal(f.learning.getSnapshot().attendance['81'], 'success');
   assert.equal(f.learning.getSnapshot().attendance['82'], undefined);
   await tick();
@@ -1376,7 +1376,7 @@ test('location submission passes device coordinates to its activity and applies 
   assert.equal((await answer).message, '学校确认定位签到');
   assert.deepEqual(f.learning.getSnapshot().pendingAttendance, { '82': 'success' });
   assert.equal(f.learning.getSnapshot().attendance['82'], undefined);
-  f.learning.attendanceDismissed({ ids: ['81', '82', '83'] });
+  f.learning.attendanceDismissed({ openIds: [] });
   assert.deepEqual(f.learning.getSnapshot().attendance, { '82': 'success' });
   await tick();
   assert.doesNotMatch(f.stored(), /24\.441|118\.103|latitude|longitude|altitude|accuracy/);
@@ -1390,10 +1390,10 @@ test('multiple school receipts remain saved when another result is received or o
   assert.deepEqual(f.learning.getSnapshot().pendingAttendance, { '81': 'success', '83': 'ended' });
   await tick();
   assert.deepEqual(JSON.parse(f.stored()).attendance, { '81': 'success', '83': 'ended' });
-  f.learning.attendanceDismissed({ ids: ['83'] });
+  f.learning.attendanceDismissed({ openIds: ['81'] });
   assert.deepEqual(f.learning.getSnapshot().attendance, { '83': 'ended' });
   assert.deepEqual(f.learning.getSnapshot().pendingAttendance, { '81': 'success' });
-  f.learning.attendanceDismissed({ ids: ['81'] });
+  f.learning.attendanceDismissed({ openIds: [] });
   assert.deepEqual(f.learning.getSnapshot().attendance, { '81': 'success', '83': 'ended' });
   const reopened = createLearning(f.device); await reopened.restore();
   assert.deepEqual(reopened.getSnapshot().attendance, { '81': 'success', '83': 'ended' });
@@ -1416,11 +1416,11 @@ test('uncertain results keep the activity available; late ended receipts update 
   const f = await attendanceFixture();
   f.device.answerNumber = async () => { throw Error('NETWORK'); };
   assert.match((await f.learning.submitNumber('81', '0001')).message, /提交结果未知/);
-  f.learning.attendanceDismissed({ ids: ['81', '82', '83'] });
+  f.learning.attendanceDismissed({ openIds: [] });
   assert.deepEqual(f.learning.getSnapshot().attendance, {});
   const gate = deferred(); f.device.answerNumber = async () => gate.promise;
   const answer = f.learning.submitNumber('81', '0002');
-  f.learning.attendanceDismissed({ ids: ['81', '82', '83'] });
+  f.learning.attendanceDismissed({ openIds: [] });
   gate.resolve({ result: 'ended', message: '学校确认结束' }); await answer;
   assert.deepEqual(f.learning.getSnapshot().pendingAttendance, {});
   assert.deepEqual(f.learning.getSnapshot().attendance, { '81': 'ended' });
@@ -1446,7 +1446,7 @@ test('refresh and cache failures cannot undo an accepted school write', async ()
   f.device.save = async value => { if (firstSave) { firstSave = false; await gate.promise; } await save(value); };
   const refresh = f.learning.refresh(); await tick();
   assert.equal((await f.learning.submitNumber('81', '0206')).result, 'success');
-  f.learning.attendanceDismissed({ ids: ['81', '82', '83'] }); gate.resolve(); assert.equal(await refresh, true); await tick();
+  f.learning.attendanceDismissed({ openIds: [] }); gate.resolve(); assert.equal(await refresh, true); await tick();
   assert.equal(f.learning.getSnapshot().attendance['81'], 'success');
   assert.deepEqual(f.learning.getSnapshot().rollcalls.map(item => item.id), ['82', '83']);
   assert.equal(JSON.parse(f.stored()).attendance['81'], 'success');
@@ -1456,7 +1456,7 @@ test('refresh and cache failures cannot undo an accepted school write', async ()
   const broken = await attendanceFixture();
   broken.device.save = async () => { throw Error('DISK'); };
   assert.equal((await broken.learning.submitNumber('81', '0206')).result, 'success');
-  broken.learning.attendanceDismissed({ ids: ['81'] }); await tick();
+  broken.learning.attendanceDismissed({ openIds: [] }); await tick();
   assert.equal(broken.learning.getSnapshot().attendance['81'], 'success');
   assert.match(broken.learning.getSnapshot().message, /本机保存失败/);
 });
@@ -1514,7 +1514,7 @@ test('school p QR submits exact opaque data once and retains the reminder until 
   assert.equal((await answer).result, 'success');
   assert.deepEqual(f.learning.getSnapshot().pendingAttendance, { '83': 'success' });
   assert.equal(f.learning.getSnapshot().attendance['83'], undefined);
-  f.learning.attendanceDismissed({ ids: ['81', '82', '83'] });
+  f.learning.attendanceDismissed({ openIds: [] });
   assert.equal(f.learning.getSnapshot().attendance['83'], 'success');
   await tick();
   assert.doesNotMatch(f.stored(), /opaque|second scan/);

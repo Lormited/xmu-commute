@@ -391,7 +391,7 @@ test('login history and save failures retain the batch only for the same account
   for (const account of [saved.account, otherAccount]) for (const failure of ['read', 'parse', 'save', 'expired']) {
     const f = await combinedFixture(true);
     assert.equal((await f.learning.submitNumber('81', '0007')).result, 'success');
-    f.learning.attendanceDismissed({ ids: ['81'] }); await tick();
+    f.learning.attendanceDismissed({ openIds: [] }); await tick();
     const previous = f.stored(), before = f.learning.getSnapshot(), late = deferred(), read = f.device.read;
     f.loginAs(account);
     f.calls.length = 0;
@@ -682,11 +682,11 @@ test('a confirmed receipt refreshes once after the sheet closes, including a lat
     const gate = deferred();
     f.device.answerNumber = async () => { await gate.promise; return { result: 'success', message: '学校确认' }; };
     const answer = f.learning.submitNumber('81', '0007');
-    if (closedEarly) f.learning.attendanceDismissed({ ids: ['81'] });
+    if (closedEarly) f.learning.attendanceDismissed({ openIds: [] });
     gate.resolve(); await answer; await tick();
     if (!closedEarly) {
       assert.deepEqual(f.calls, []);
-      f.learning.attendanceDismissed({ ids: ['81'] });
+      f.learning.attendanceDismissed({ openIds: [] });
     }
     f.learning.attendanceDismissed({ openIds: [] });
     await tick();
@@ -707,7 +707,7 @@ test('a queued receipt refresh cannot run for the replacement account', async ()
   f.calls.length = 0;
   const ordinary = f.learning.refresh(); await tick();
   assert.equal((await f.learning.submitNumber('81', '0007')).result, 'success');
-  f.learning.attendanceDismissed({ ids: ['81'] });
+  f.learning.attendanceDismissed({ openIds: [] });
   f.loginAs(otherAccount);
   assert.equal(await f.learning.login(loginCredentials), true);
   const replacementAt = f.learning.getSnapshot().homeRefreshAt;

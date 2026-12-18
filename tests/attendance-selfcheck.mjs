@@ -114,7 +114,7 @@ function screen(learning, params, { location = {}, platform = 'android', parent,
     require(name) {
       if (name === 'react') return react;
       if (name === 'react-native') return { Keyboard: { dismiss() { } }, Platform: { OS: platform }, ScrollView: 'ScrollView', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: value => value },
-        Linking: { openSettings: async () => { settingsRequests++; } },
+        Linking: { openSettings: async () => { settingsRequests++; await location.openSettings?.(); } },
       };
       if (name === 'expo-router') return { useLocalSearchParams: () => route.params, useNavigation: () => navigation, useIsFocused: () => focused };
       if (name === 'expo-location') return { Accuracy: { High: 4 }, ...location };
@@ -830,6 +830,46 @@ test('permanent location denial offers system settings and requires a new tap af
   tap(); await app.flush();
   assert.equal(reads, 1);
   assert.deepEqual(answers, [{ id: '81', position }]);
+});
+
+test('a pending settings jump keeps its location request locked and stale failure stays silent', async () => {
+  for (const leave of [false, true]) {
+    const pending = Promise.withResolvers();
+    let permissions = 0, reads = 0;
+    const { app, answers } = await realScreen(undefined, 'radar', '81', {
+      requestForegroundPermissions: async () => {
+        permissions++;
+        return { granted: false, canAskAgain: false };
+      },
+      getPosition: async () => { reads++; return null; },
+      openSettings: () => pending.promise,
+    });
+    const start = app.find(node => node.props?.label === '获取位置并签到').props.onPress;
+    start(); await app.flush();
+    const open = app.find(node => node.props?.label === '打开系统设置').props.onPress;
+    const cancel = app.find(node => node.props?.label === '取消').props.onPress;
+    open(); open(); cancel(); start(); await app.flush();
+    assert.equal(app.settingsRequests, 1);
+    assert.equal(permissions, 1);
+    assert.equal(app.find(node => node.props?.label === '获取位置并签到'), undefined);
+    if (leave) {
+      app.blur(); app.focus();
+      app.find(node => node.props?.label === '获取位置并签到').props.onPress();
+      await app.flush();
+      assert.equal(permissions, 2);
+    }
+    pending.reject(Error('settings unavailable'));
+    await app.flush();
+    assert.deepEqual(app.toasts, leave ? [] : ['无法打开系统设置']);
+    if (leave) {
+      assert.ok(app.find(node => node.props?.label === '打开系统设置'));
+      app.find(node => node.props?.label === '取消').props.onPress();
+      await app.flush();
+    }
+    assert.ok(app.find(node => node.props?.label === '获取位置并签到'));
+    assert.equal(reads, 0);
+    assert.deepEqual(answers, []);
+  }
 });
 
 test('approximate location needs explicit consent before one fix and submission', async () => {

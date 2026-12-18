@@ -1065,10 +1065,10 @@ export function createLearning(device: SchoolDevice, now = Date.now, pollingRoll
     submitLocation(id: string, position: Position): Promise<AttendanceReceipt> {
       return submitAttendance(id, 'radar', isPosition(position), account => device.submitLocation(id, position, account));
     },
-    attendanceDismissed(context: { ids: string[] } | { openIds: string[] }) {
+    attendanceDismissed({ openIds }: { openIds: string[] }) {
       const pendingIds = Object.keys(state.pendingAttendance);
       if (!pendingIds.length && !submissions.size) return;
-      const isDismissed = (id: string) => 'openIds' in context ? !context.openIds.includes(id) : context.ids.includes(id);
+      const isDismissed = (id: string) => !openIds.includes(id);
       for (const [id, submission] of submissions) {
         if (isDismissed(id)) submission.dismissed = true;
       }

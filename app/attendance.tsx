@@ -60,8 +60,7 @@ export default function Attendance() {
     request.cancelled = true;
     request.choose?.(false);
     if (androidFix === request) return;
-    locationRequest.current = null;
-    busyRef.current = false; setPhase('input');
+    clearLocationRequest(true);
   }), [navigation]);
   useEffect(() => {
     if (!focused || closing.current || phase !== 'success' && phase !== 'ended') return;
@@ -103,11 +102,10 @@ export default function Attendance() {
       endSimulation(local.id);
     }
   }
-  function confirmLocationChoice(request: LocationRequest, choice: 'approximateLocation' | 'locationSettings') {
-    return new Promise<boolean>(resolve => {
-      request.choose = resolve;
-      setPhase(choice);
-    });
+  function clearLocationRequest(resetPhase: boolean) {
+    locationRequest.current = null;
+    busyRef.current = false;
+    if (resetPhase && mounted.current && !closing.current) setPhase('input');
   }
   async function locate() {
     if (demo || !mounted.current || !navigation.isFocused() || !eligible || busyRef.current || phase !== 'input' || closing.current) return;
@@ -127,20 +125,30 @@ export default function Attendance() {
       if (!mounted.current || closing.current || request.cancelled) return;
       if (!permission.granted) {
         if (permission.canAskAgain === false) {
-          const open = await confirmLocationChoice(request, 'locationSettings');
-          if (!mounted.current || closing.current || request.cancelled) return;
-          if (open) {
-            try { await Linking.openSettings(); }
-            catch { if (mounted.current && !closing.current && !request.cancelled) showSystemToast('无法打开系统设置'); }
-          }
-        } else showSystemToast('定位权限未允许');
-        if (!mounted.current || closing.current || request.cancelled) return;
+          request.choose = async open => {
+            if (!request.choose || !mounted.current || closing.current || !navigation.isFocused() || locationRequest.current !== request || request.cancelled) return;
+            request.choose = undefined;
+            try { if (open) await Linking.openSettings(); }
+            catch {
+              if (mounted.current && !closing.current && !request.cancelled) showSystemToast('无法打开系统设置');
+            } finally {
+              if (locationRequest.current === request) clearLocationRequest(true);
+            }
+          };
+          setPhase('locationSettings');
+          return;
+        }
+        showSystemToast('定位权限未允许');
         setPhase('input');
         return;
       }
       const approximate = 'accuracy' in permission ? permission.accuracy === 'reduced' : permission.ios?.accuracy === 'reduced';
       if (approximate) {
-        const proceed = await confirmLocationChoice(request, 'approximateLocation');
+        const proceed = await new Promise<boolean>(resolve => {
+          request.choose = resolve;
+          setPhase('approximateLocation');
+        });
+        request.choose = undefined;
         if (!mounted.current || closing.current || request.cancelled) return;
         if (!proceed) { setPhase('input'); return; }
         setPhase('locating');
@@ -179,10 +187,9 @@ export default function Attendance() {
         showSystemToast('无法获取当前位置');
       }
     } finally {
-      if (!request.cancelled || locationRequest.current === request) {
-        locationRequest.current = null;
-        busyRef.current = false;
-        if (request.cancelled && mounted.current && !closing.current) setPhase('input');
+      // The settings prompt retains its request until a choice or navigation away.
+      if (!request.choose && (!request.cancelled || locationRequest.current === request)) {
+        clearLocationRequest(request.cancelled);
       }
     }
   }

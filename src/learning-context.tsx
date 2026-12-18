@@ -84,17 +84,14 @@ function useLearningValue() {
   async function changeSchoolReminders(enabled: boolean) {
     const previousMessage = learning.getSnapshot().message;
     const updated = await setSchoolReminders(enabled).catch(() => false);
-    if (!updated && learning.getSnapshot().message === previousMessage) showSystemToast('签到提醒设置失败');
+    if (updated === false && learning.getSnapshot().message === previousMessage) showSystemToast('签到提醒设置失败');
     return updated;
   }
   async function setSettings(patch: Partial<GlobalSettings>) {
     const current = learning.getSnapshot();
     const enablingExam = patch.examReminders === true && !current.examReminders;
     const enablingClass = patch.classReminders === true && !current.classReminders;
-    if (enablingExam && !await requestReminderAccess('exam') || enablingClass && !await requestReminderAccess('class')) {
-      showSystemToast('提醒设置失败');
-      return false;
-    }
+    if (enablingExam && !await requestReminderAccess('exam') || enablingClass && !await requestReminderAccess('class')) return null;
     const saved = await learning.setSettings(patch);
     if (!saved) return false;
     const examSynced = !('examReminders' in patch || 'examOffsets' in patch) || await syncExamReminders();

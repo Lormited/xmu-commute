@@ -31,7 +31,7 @@ export default function Settings() {
     if (examSave === 'saving') return;
     setExamSave('saving');
     const updated = await changeExamReminders(enabled);
-    setExamSave(updated ? null : enabled);
+    setExamSave(updated === false ? enabled : null);
   }
   return <DetailScreen title="设置">
     <Text accessibilityRole="header" style={s.sectionTitle}>通知</Text>
