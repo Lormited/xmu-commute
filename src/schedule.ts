@@ -179,11 +179,13 @@ export function nextReminderWindow(schedule: SchoolSchedule | null, now: number)
 function lessonSlot(row: SchoolScheduleRow) {
   return { day: row.XQ - 1, start: row.KSJCDM - 1, length: row.JSJCDM - row.KSJCDM + 1, time: row.KSSJ + ' — ' + row.JSSJ };
 }
-function classroomLabel(rooms: Set<string>) {
+const classroomName = /^(.+[楼馆](?:[（(][^（）()]+[）)])?)\s*([A-Za-z]?\d+[A-Za-z]?)$/;
+
+function classroomLabel(rooms: Iterable<string>) {
   const buildings = new Map<string, string[]>();
   const locations: string[][] = [];
   for (const room of rooms) {
-    const match = /^(.+[楼馆](?:[（(][^（）()]+[）)])?)\s*([A-Za-z]?\d+[A-Za-z]?)$/.exec(room);
+    const match = classroomName.exec(room);
     if (match) {
       const existing = buildings.get(match[1]);
       if (existing) {
@@ -200,27 +202,34 @@ function classroomLabel(rooms: Set<string>) {
 
 function courseArrangements(rows: SchoolScheduleRow[], weeksByExpression: Map<string, number[]>) {
   type Slot = ReturnType<typeof lessonSlot>;
-  const weeklySlots = new Map<string, { slot: Slot; rooms: Set<string>; weekText: string }>();
+  const weeklySlots = new Map<string, { slot: Slot; rooms: Map<string, string>; weekTexts: Set<string> }>();
   for (const row of rows) {
     const slot = lessonSlot(row);
     const weeks = weeksByExpression.get(row.ZCMC)!;
     const key = JSON.stringify([slot, weeks.length ? weeks : row.ZCMC]);
     let arrangement = weeklySlots.get(key);
     if (!arrangement) {
-      arrangement = { slot, rooms: new Set(), weekText: row.ZCMC };
+      arrangement = { slot, rooms: new Map(), weekTexts: new Set() };
       weeklySlots.set(key, arrangement);
     }
+    arrangement.weekTexts.add(row.ZCMC);
     const room = row.JASMC.trim();
-    if (room) arrangement.rooms.add(room);
+    if (room) {
+      const match = classroomName.exec(room);
+      const roomKey = match ? match[1] + match[2] : room;
+      if (!arrangement.rooms.has(roomKey)) arrangement.rooms.set(roomKey, room);
+    }
   }
-  const groups = new Map<string, Slot & { room: string; weeks: string[] }>();
-  for (const { slot, rooms, weekText } of weeklySlots.values()) {
-    const key = JSON.stringify([slot, [...rooms].sort()]);
+  const groups = new Map<string, Slot & { room: string; weeks: Set<string> }>();
+  for (const { slot, rooms, weekTexts } of weeklySlots.values()) {
+    const key = JSON.stringify([slot, [...rooms.keys()].sort()]);
     const previous = groups.get(key);
-    if (previous) previous.weeks.push(weekText);
-    else groups.set(key, { ...slot, room: classroomLabel(rooms), weeks: [weekText] });
+    if (previous) {
+      for (const text of weekTexts) previous.weeks.add(text);
+    } else groups.set(key, { ...slot, room: classroomLabel(rooms.values()), weeks: weekTexts });
   }
-  return [...groups.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time) || a.start - b.start);
+  return [...groups.values()].sort((a, b) => a.day - b.day || a.time.localeCompare(b.time) || a.start - b.start)
+    .map(({ weeks, ...arrangement }) => ({ ...arrangement, weeks: [...weeks] }));
 }
 
 function courseIdsByClass(courses: SchoolCourse[]) {

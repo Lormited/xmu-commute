@@ -1231,6 +1231,12 @@ test('cold and warm taps wait for readiness and accept only the current account 
   assert.equal(removed, 1);
   listener(makeResponse('after-cleanup', { source: 'school', rollcallId: '100' })); await flush();
   assert.equal(routes.length, 6);
+  last = makeResponse('school-class:41:cold', { source: 'school-class', accountId: 41 });
+  bridge.NotificationBridge(); await flush();
+  assert.equal(last, null, 'cold start consumes the saved class reminder response');
+  assert.deepEqual(dismissed, [], 'cold start keeps the class reminder presented');
+  assert.equal(routes.length, 6);
+  cleanup();
 });
 
 for (const action of ['switch', 'logout', 'login', 'cancel-login', 'failed-login', 'failed-switch', 'failed-logout', 'cleanup-switch']) {

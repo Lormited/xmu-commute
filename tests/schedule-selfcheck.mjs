@@ -146,7 +146,7 @@ test('even-week Tuesday night classrooms share one session and keep real course 
   assert.equal(merged.room, '西部片区2号楼109、西部片区2号楼102');
   assert.equal(view.courseFor('3', merged).room, merged.room);
   assert.deepEqual(view.courseArrangements('3').map(({ room, weeks }) => ({ room, weeks })), [
-    { room: '西部片区2号楼109/102', weeks: ['1-16周，双周'] },
+    { room: '西部片区2号楼109/102', weeks: ['1-16周，双周', '2-16周，双周'] },
   ]);
   assert.equal(groupSessions(sessions)[0].sessions.length, 2, 'the real conflicting course remains reachable');
   assert.deepEqual(view.sessionsForWeek(9), [], 'even-week classes never appear on odd weeks');
@@ -159,6 +159,7 @@ test('course details keep room sets separate across weeks and keep different bui
     { ...friday, WID: 'room-102', JASMC: '西部片区2号楼102' },
     { ...friday, WID: 'other-building', JASMC: '西部片区3号楼101' },
     { ...friday, WID: 'parentheses-201', JASMC: '教学楼（1号楼）A201' },
+    { ...friday, WID: 'parentheses-201-space', JASMC: '教学楼（1号楼） A201' },
     { ...friday, WID: 'parentheses-202', JASMC: '教学楼（1号楼）A202' },
     { ...friday, WID: 'no-room', JASMC: null },
     { ...friday, WID: 'even-weeks', JASMC: '西部片区2号楼109', ZCMC: '2-16周，双周' },
