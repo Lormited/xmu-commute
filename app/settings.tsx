@@ -8,14 +8,14 @@ import { withLightFeedback } from '@/haptics';
 import { homeworkLimitLabel, usePendingHomeworkLimit } from '@/homework-limit';
 import { ClassReminderSettingsRows } from '@/class-reminder-settings';
 import { isBatteryOptimizationExempt } from '@/school-reminder-device';
-import { getBlockedReminderChannels } from '@/scheduled-reminder-queue';
+import { getBlockedReminderChannels, type ReminderName } from '@/scheduled-reminder-queue';
 
 export default function Settings() {
   const { setSettings, data, schoolRemindersAvailable, changeSchoolReminders, changeExamReminders } = useLearning();
   const homeworkLimit = usePendingHomeworkLimit() ?? data.homeworkLimit;
   const [batteryExempt, setBatteryExempt] = useState(() => isBatteryOptimizationExempt());
-  const [blockedReminders, setBlockedReminders] = useState<string[]>([]);
-  const [attemptedReminders, setAttemptedReminders] = useState<string[]>([]);
+  const [blockedReminders, setBlockedReminders] = useState<ReminderName[]>([]);
+  const [attemptedReminders, setAttemptedReminders] = useState<ReminderName[]>([]);
   const accessRequest = useRef(0);
   const checkNotificationAccess = useCallback(async () => {
     const request = ++accessRequest.current;
@@ -39,7 +39,7 @@ export default function Settings() {
     const subscription = AppState.addEventListener('change', status => { if (status === 'active') check(); });
     return () => subscription.remove();
   }, [checkNotificationAccess]));
-  async function finishToggle(name: string, enabled: boolean, updated: boolean) {
+  async function finishToggle(name: ReminderName, enabled: boolean, updated: boolean) {
     if (!updated && enabled) setAttemptedReminders(current => current.includes(name) ? current : [...current, name]);
     else if (updated) setAttemptedReminders(current => current.filter(item => item !== name));
     return enabled && (await checkNotificationAccess()).includes(name);

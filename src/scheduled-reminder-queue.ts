@@ -9,6 +9,7 @@ export const reminderChannels = {
 } as const;
 
 export type ReminderKind = keyof typeof reminderChannels;
+export type ReminderName = (typeof reminderChannels)[ReminderKind]['name'];
 
 function authorized(permission: Awaited<ReturnType<Notifications['getPermissionsAsync']>>) {
   return permission.granted && permission.status !== 'denied';
