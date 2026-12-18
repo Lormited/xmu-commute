@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Keyboard, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router';
 import * as LegacyLocation from 'expo-location';
 import { useLearning } from '@/learning-context';
@@ -12,10 +12,11 @@ import { AttendanceMark } from '@/status-motion';
 import { QrAttendance } from '@/qr-attendance';
 import { lightFeedback } from '@/haptics';
 
-type Phase = 'input' | 'locating' | 'submitting' | AttendanceResult;
-type LocationRequest = { cancelled: boolean };
+type Phase = 'input' | 'locating' | 'approximateLocation' | 'locationSettings' | 'submitting' | AttendanceResult;
+type LocationRequest = { cancelled: boolean; choose?: (confirmed: boolean) => void };
 const maxLocationAgeSeconds = 3;
 let androidFix: LocationRequest | null = null;
+
 export default function Attendance() {
   const { demo, simulation, endSimulation, data, timetable, submitNumber, submitQr, submitLocation } = useLearning();
   const { id, simulationId } = useLocalSearchParams<{ id?: string; simulationId?: string }>();
@@ -38,6 +39,7 @@ export default function Attendance() {
   const mounted = useRef(true);
   const closing = useRef(false);
   const locationRequest = useRef<LocationRequest | null>(null);
+  const chooseLocation = locationRequest.current?.choose;
   const busy = phase === 'submitting' || phase === 'locating';
   const receiptTitle = phase === 'success' ? '签到成功' : phase === 'ended' ? '签到已结束' : null;
   const eligible = simulated ? !!local : !!rollcall && data.authenticated && !data.loggingIn && !data.pendingAttendance[rollcallId] && !data.attendance[rollcallId];
@@ -48,6 +50,7 @@ export default function Attendance() {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      locationRequest.current?.choose?.(false);
       if (queryTimer.current) clearTimeout(queryTimer.current);
     };
   }, []);
@@ -55,6 +58,7 @@ export default function Attendance() {
     const request = locationRequest.current;
     if (!request) return;
     request.cancelled = true;
+    request.choose?.(false);
     if (androidFix === request) return;
     locationRequest.current = null;
     busyRef.current = false; setPhase('input');
@@ -99,10 +103,16 @@ export default function Attendance() {
       endSimulation(local.id);
     }
   }
+  function confirmLocationChoice(request: LocationRequest, choice: 'approximateLocation' | 'locationSettings') {
+    return new Promise<boolean>(resolve => {
+      request.choose = resolve;
+      setPhase(choice);
+    });
+  }
   async function locate() {
     if (demo || !mounted.current || !navigation.isFocused() || !eligible || busyRef.current || phase !== 'input' || closing.current) return;
     if (Platform.OS === 'android' && androidFix) return;
-    const request = { cancelled: false };
+    const request: LocationRequest = { cancelled: false };
     locationRequest.current = request;
     busyRef.current = true;
     setPhase('locating'); setMessage('');
@@ -116,9 +126,24 @@ export default function Attendance() {
         : LegacyLocation.requestForegroundPermissionsAsync());
       if (!mounted.current || closing.current || request.cancelled) return;
       if (!permission.granted) {
+        if (permission.canAskAgain === false) {
+          const open = await confirmLocationChoice(request, 'locationSettings');
+          if (!mounted.current || closing.current || request.cancelled) return;
+          if (open) {
+            try { await Linking.openSettings(); }
+            catch { if (mounted.current && !closing.current && !request.cancelled) showSystemToast('无法打开系统设置'); }
+          }
+        } else showSystemToast('定位权限未允许');
+        if (!mounted.current || closing.current || request.cancelled) return;
         setPhase('input');
-        showSystemToast('定位权限未允许');
         return;
+      }
+      const approximate = 'accuracy' in permission ? permission.accuracy === 'reduced' : permission.ios?.accuracy === 'reduced';
+      if (approximate) {
+        const proceed = await confirmLocationChoice(request, 'approximateLocation');
+        if (!mounted.current || closing.current || request.cancelled) return;
+        if (!proceed) { setPhase('input'); return; }
+        setPhase('locating');
       }
       let coords: LegacyLocation.LocationObjectCoords;
       if (systemLocation) {
@@ -238,9 +263,18 @@ export default function Attendance() {
             <Button secondary busy={querying} disabled={busy || querying || !eligible} label="查询签到码" onPress={() => void queryCode()} />
           </>}
         </> : !simulated && method === 'radar' ? <>
-          <View style={a.scanner}><Icon name="locate-outline" size={76} color="#a08bad" /></View>
-          <Button label="获取位置并签到" onPress={() => void locate()} />
-          <Text style={a.hint}>获取设备当前位置后提交到本次签到</Text>
+          {phase === 'approximateLocation' || phase === 'locationSettings' ? focused && <>
+            <View style={a.result}>
+              <Icon name="locate-outline" size={40} color="#a08bad" />
+              <Text accessibilityLiveRegion="polite" style={[s.rowLabel, { textAlign: 'center' }]}>{phase === 'approximateLocation' ? '近似位置可能影响签到范围判断，是否继续签到？' : '请在系统设置中允许定位权限，再重新签到。'}</Text>
+            </View>
+            <Button label={phase === 'approximateLocation' ? '继续签到' : '打开系统设置'} onPress={() => chooseLocation?.(true)} />
+            <Button secondary label="取消" onPress={() => chooseLocation?.(false)} />
+          </> : <>
+            <View style={a.scanner}><Icon name="locate-outline" size={76} color="#a08bad" /></View>
+            <Button label="获取位置并签到" onPress={() => void locate()} />
+            <Text style={a.hint}>获取设备当前位置后提交到本次签到</Text>
+          </>}
         </> : !simulated && method === 'qr' ? <>
           {focused && <QrAttendance onScan={submit} />}
         </> : <>
